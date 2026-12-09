@@ -748,13 +748,6 @@ Win32ApiInstallResult registerFileWin32Apis(
             return true;
         }
 
-        if (distanceHighAddress != 0U &&
-            !guestMemory.canWrite(
-                distanceHighAddress, sizeof(std::uint32_t))) {
-            environment.setLastError(kErrorNoAccess);
-            setEax(state, kInvalidFileHandle);
-            return true;
-        }
         std::int32_t highDistance = 0;
         if (distanceHighAddress != 0U) {
             std::uint32_t rawHigh = 0U;

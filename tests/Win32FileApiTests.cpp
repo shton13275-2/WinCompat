@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/Win32MemoryApi.hpp"
 
 #include <array>
 #include <cstdint>
