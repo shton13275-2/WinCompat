@@ -83,9 +83,9 @@ std::vector<std::uint8_t> makeImportPE(bool is64Bit) {
     writeU32(bytes, sectionOffset + 36U, 0x40000040U);
 
     // IMAGE_IMPORT_DESCRIPTOR at RVA 0x1100.
-    writeU32(bytes, 0x300U, 0x1120U); // OriginalFirstThunk
+    writeU32(bytes, 0x300U, 0x1180U); // OriginalFirstThunk
     writeU32(bytes, 0x30CU, 0x1140U); // Name
-    writeU32(bytes, 0x310U, 0x1130U); // FirstThunk
+    writeU32(bytes, 0x310U, 0x1160U); // FirstThunk
     // Null descriptor at RVA 0x1114 is already zero.
 
     const std::string moduleName = "KERNEL32.dll";
@@ -96,20 +96,20 @@ std::vector<std::uint8_t> makeImportPE(bool is64Bit) {
 
     // Lookup table at RVA 0x1120: named import, ordinal import, terminator.
     if (is64Bit) {
-        writeU64(bytes, 0x320U, 0x1160U);
-        writeU64(bytes, 0x328U, 0x8000000000000007ULL);
-        writeU64(bytes, 0x330U, 0U);
+        writeU64(bytes, 0x380U, 0x11A0U);
+        writeU64(bytes, 0x388U, 0x8000000000000007ULL);
+        writeU64(bytes, 0x390U, 0U);
     } else {
-        writeU32(bytes, 0x320U, 0x1160U);
-        writeU32(bytes, 0x324U, 0x80000007U);
-        writeU32(bytes, 0x328U, 0U);
+        writeU32(bytes, 0x380U, 0x11A0U);
+        writeU32(bytes, 0x384U, 0x80000007U);
+        writeU32(bytes, 0x388U, 0U);
     }
 
     // IMAGE_IMPORT_BY_NAME at RVA 0x1160.
-    writeU16(bytes, 0x360U, 3U);
+    writeU16(bytes, 0x3A0U, 3U);
     const std::string functionName = "ExitProcess";
     for (std::size_t index = 0; index < functionName.size(); ++index) {
-        bytes[0x362U + index] =
+        bytes[0x3A2U + index] =
             static_cast<std::uint8_t>(functionName[index]);
     }
     return bytes;
@@ -180,15 +180,15 @@ int main() {
     {
         auto file = makeImportPE(false);
         writeU32(file, 0x300U, 0U);
-        writeU32(file, 0x330U, 0x1160U);
-        writeU32(file, 0x334U, 0x80000007U);
-        writeU32(file, 0x338U, 0U);
+        writeU32(file, 0x360U, 0x11A0U);
+        writeU32(file, 0x364U, 0x80000007U);
+        writeU32(file, 0x368U, 0U);
         const auto metadata = wincompat::pe::loadMetadata(file);
         const auto imports =
             wincompat::pe::loadImports(file, metadata.image);
         ok &= expect(metadata.valid && imports.valid &&
                          imports.modules.size() == 1U &&
-                         imports.modules[0].lookupTableRva == 0x1130U,
+                         imports.modules[0].lookupTableRva == 0x1160U,
                      "uses FirstThunk when OriginalFirstThunk is absent");
     }
 
@@ -226,7 +226,7 @@ int main() {
 
     {
         auto file = makeImportPE(false);
-        writeU32(file, 0x320U, 0x1FF0U);
+        writeU32(file, 0x380U, 0x1FF0U);
         const auto metadata = wincompat::pe::loadMetadata(file);
         const auto imports =
             wincompat::pe::loadImports(file, metadata.image);
@@ -236,7 +236,7 @@ int main() {
 
     {
         auto file = makeImportPE(false);
-        writeU32(file, 0x324U, 0x80010007U);
+        writeU32(file, 0x384U, 0x80010007U);
         const auto metadata = wincompat::pe::loadMetadata(file);
         const auto imports =
             wincompat::pe::loadImports(file, metadata.image);
@@ -257,10 +257,10 @@ int main() {
 
     {
         auto file = makeImportPE(false);
-        writeU32(file, 0x300U, 0x1180U);
-        for (std::size_t offset = 0x380U; offset + 4U <= 0x400U;
+        writeU32(file, 0x300U, 0x11C0U);
+        for (std::size_t offset = 0x3C0U; offset + 4U <= 0x400U;
              offset += 4U) {
-            writeU32(file, offset, 0x1160U);
+            writeU32(file, offset, 0x11A0U);
         }
         const auto metadata = wincompat::pe::loadMetadata(file);
         const auto imports =
@@ -271,7 +271,7 @@ int main() {
 
     {
         auto file = makeImportPE(false);
-        for (std::size_t offset = 0x362U; offset < 0x400U; ++offset) {
+        for (std::size_t offset = 0x3A2U; offset < 0x400U; ++offset) {
             file[offset] = static_cast<std::uint8_t>('A');
         }
         const auto metadata = wincompat::pe::loadMetadata(file);
