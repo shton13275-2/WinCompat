@@ -22,8 +22,9 @@ inline constexpr std::uint32_t kErrorProcedureNotFound = 127U;
 inline constexpr std::uint32_t kErrorBadExeFormat = 193U;
 inline constexpr std::uint32_t kErrorInsufficientBuffer = 122U;
 
-// Loads PE32 DLL images from the guest virtual filesystem. Dependencies must
-// already be registered, and DllMain is intentionally not invoked yet.
+// Loads PE32 DLL images and recursively discovers dependencies in the
+// importing DLL's virtual folder, then the virtual filesystem root. DllMain
+// is intentionally not invoked yet.
 class GuestModuleManager {
 public:
     GuestModuleManager(cpu::Memory32& memory,
