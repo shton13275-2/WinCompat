@@ -129,6 +129,26 @@ ApiResolution ApiRegistry::resolve(
     return ApiResolution{ApiLookupStatus::found, found->second};
 }
 
+
+bool ApiRegistry::hasModule(std::string_view moduleName) const {
+    const auto normalizedName = normalizeModuleName(moduleName);
+    return !normalizedName.empty() &&
+        findModule(normalizedName) != modules_.size();
+}
+
+bool ApiRegistry::unregisterModule(std::string_view moduleName) {
+    const auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty()) {
+        return false;
+    }
+    const auto index = findModule(normalizedName);
+    if (index == modules_.size()) {
+        return false;
+    }
+    modules_.erase(modules_.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
 std::size_t ApiRegistry::moduleCount() const noexcept {
     return modules_.size();
 }

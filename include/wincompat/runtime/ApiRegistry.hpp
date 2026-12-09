@@ -36,6 +36,8 @@ public:
         std::string_view moduleName,
         const pe::ImportedSymbol& symbol) const;
 
+    [[nodiscard]] bool hasModule(std::string_view moduleName) const;
+    [[nodiscard]] bool unregisterModule(std::string_view moduleName);
     [[nodiscard]] std::size_t moduleCount() const noexcept;
 
 private:

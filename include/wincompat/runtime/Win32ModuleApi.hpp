@@ -1,0 +1,88 @@
+#pragma once
+
+#include "wincompat/cpu/Memory32.hpp"
+#include "wincompat/pe/PEImage.hpp"
+#include "wincompat/pe/PELoader.hpp"
+#include "wincompat/runtime/ApiRegistry.hpp"
+#include "wincompat/runtime/GuestApiDispatcher.hpp"
+#include "wincompat/runtime/Win32FileApi.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace wincompat::runtime {
+
+inline constexpr std::size_t kModuleWin32ApiCount = 4U;
+inline constexpr std::uint32_t kErrorModuleNotFound = 126U;
+inline constexpr std::uint32_t kErrorProcedureNotFound = 127U;
+inline constexpr std::uint32_t kErrorBadExeFormat = 193U;
+inline constexpr std::uint32_t kErrorInsufficientBuffer = 122U;
+
+// Loads PE32 DLL images from the guest virtual filesystem. Dependencies must
+// already be registered, and DllMain is intentionally not invoked yet.
+class GuestModuleManager {
+public:
+    GuestModuleManager(cpu::Memory32& memory,
+                       VirtualFileSystem& fileSystem,
+                       ApiRegistry& registry) noexcept;
+
+    [[nodiscard]] bool loadLibrary(std::string_view path,
+                                   std::uint32_t& moduleHandle,
+                                   std::uint32_t& error);
+    [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
+                                       std::uint32_t& moduleHandle,
+                                       std::uint32_t& error) const;
+    [[nodiscard]] bool getProcAddress(
+        std::uint32_t moduleHandle,
+        const pe::ImportedSymbol& symbol,
+        std::uint32_t& procedureAddress,
+        std::uint32_t& error) const noexcept;
+    [[nodiscard]] bool getModuleFileName(
+        std::uint32_t moduleHandle,
+        std::span<char> destination,
+        std::uint32_t& length,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
+
+private:
+    struct LoadedModule {
+        std::string name;
+        std::string path;
+        pe::LoadedImage32 image;
+        std::vector<pe::ExportedSymbol> exports;
+    };
+
+    [[nodiscard]] static std::string moduleNameFromPath(
+        std::string_view path);
+    [[nodiscard]] const LoadedModule* findByHandle(
+        std::uint32_t handle) const noexcept;
+    [[nodiscard]] const LoadedModule* findByName(
+        std::string_view moduleName) const;
+    [[nodiscard]] bool mapImage(
+        std::span<const std::uint8_t> file,
+        const pe::ImageMetadata& metadata,
+        pe::LoadedImage32& loaded,
+        std::uint32_t& error);
+    void rollbackImage(const pe::ImageMetadata& metadata,
+                       const pe::LoadedImage32& loaded) noexcept;
+
+    cpu::Memory32* memory_{nullptr};
+    VirtualFileSystem* fileSystem_{nullptr};
+    ApiRegistry* registry_{nullptr};
+    std::vector<LoadedModule> modules_;
+};
+
+[[nodiscard]] Win32ApiInstallResult registerModuleWin32Apis(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    cpu::Memory32& memory,
+    Win32ApiEnvironment& environment,
+    GuestModuleManager& moduleManager,
+    std::uint32_t thunkBase);
+
+} // namespace wincompat::runtime

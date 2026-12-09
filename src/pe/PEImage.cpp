@@ -508,4 +508,186 @@ ImportTableResult loadImports(std::span<const std::uint8_t> bytes,
     return result;
 }
 
+
+ExportTableResult loadExports(std::span<const std::uint8_t> bytes,
+                              const ImageMetadata& image) {
+    constexpr std::size_t kExportDirectoryIndex = 0U;
+    constexpr std::size_t kExportDirectorySize = 40U;
+    constexpr std::uint32_t kMaximumExportFunctions = 32768U;
+    constexpr std::uint32_t kMaximumExportNames = 32768U;
+
+    const auto failure = [](const char* message) {
+        ExportTableResult result{};
+        result.error = message;
+        return result;
+    };
+
+    if (image.dataDirectories.size() <= kExportDirectoryIndex) {
+        ExportTableResult result{};
+        result.valid = true;
+        return result;
+    }
+
+    const auto directory = image.dataDirectories[kExportDirectoryIndex];
+    if ((directory.address == 0U) != (directory.size == 0U)) {
+        return failure("Export directory has an invalid address/size pair");
+    }
+    if (directory.address == 0U) {
+        ExportTableResult result{};
+        result.valid = true;
+        return result;
+    }
+    if (directory.size < kExportDirectorySize ||
+        static_cast<std::uint64_t>(directory.address) + directory.size >
+            image.sizeOfImage) {
+        return failure("Export directory exceeds image bounds");
+    }
+
+    std::uint32_t nameRva = 0U;
+    std::uint32_t ordinalBase = 0U;
+    std::uint32_t functionCount = 0U;
+    std::uint32_t nameCount = 0U;
+    std::uint32_t functionsRva = 0U;
+    std::uint32_t namesRva = 0U;
+    std::uint32_t nameOrdinalsRva = 0U;
+    if (!readRvaU32(bytes, image, directory.address + 12U, nameRva) ||
+        !readRvaU32(bytes, image, directory.address + 16U, ordinalBase) ||
+        !readRvaU32(bytes, image, directory.address + 20U, functionCount) ||
+        !readRvaU32(bytes, image, directory.address + 24U, nameCount) ||
+        !readRvaU32(bytes, image, directory.address + 28U, functionsRva) ||
+        !readRvaU32(bytes, image, directory.address + 32U, namesRva) ||
+        !readRvaU32(bytes, image, directory.address + 36U, nameOrdinalsRva)) {
+        return failure("Export directory is not fully file-backed");
+    }
+
+    if (functionCount > kMaximumExportFunctions ||
+        nameCount > kMaximumExportNames ||
+        (functionCount != 0U && functionsRva == 0U) ||
+        (nameCount != 0U && (namesRva == 0U || nameOrdinalsRva == 0U)) ||
+        static_cast<std::uint64_t>(ordinalBase) + functionCount >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+        return failure("Export table counts or RVAs are invalid");
+    }
+
+    ExportTableResult result{};
+    if (nameRva != 0U && !readRvaString(bytes, image, nameRva,
+                                        result.moduleName)) {
+        return failure("Export module name is invalid or unterminated");
+    }
+
+    std::vector<std::vector<std::string>> namesByIndex;
+    try {
+        namesByIndex.resize(functionCount);
+    } catch (...) {
+        return failure("Could not allocate export-name table");
+    }
+
+    if (nameCount != 0U) {
+        const auto nameArrayBytes =
+            static_cast<std::uint64_t>(nameCount) * 4ULL;
+        const auto ordinalArrayBytes =
+            static_cast<std::uint64_t>(nameCount) * 2ULL;
+        if (nameArrayBytes > std::numeric_limits<std::size_t>::max() ||
+            ordinalArrayBytes > std::numeric_limits<std::size_t>::max()) {
+            return failure("Export name arrays exceed host size limits");
+        }
+        std::size_t ignoredOffset = 0U;
+        if (!rvaToFileOffset(bytes, image, namesRva,
+                             static_cast<std::size_t>(nameArrayBytes),
+                             ignoredOffset) ||
+            !rvaToFileOffset(bytes, image, nameOrdinalsRva,
+                             static_cast<std::size_t>(ordinalArrayBytes),
+                             ignoredOffset)) {
+            return failure("Export name arrays are not fully file-backed");
+        }
+
+        for (std::uint32_t index = 0U; index < nameCount; ++index) {
+            std::uint32_t exportNameRva = 0U;
+            std::uint16_t ordinalIndex = 0U;
+            const auto nameEntryRva =
+                static_cast<std::uint64_t>(namesRva) +
+                static_cast<std::uint64_t>(index) * 4ULL;
+            const auto ordinalEntryRva =
+                static_cast<std::uint64_t>(nameOrdinalsRva) +
+                static_cast<std::uint64_t>(index) * 2ULL;
+            if (nameEntryRva > std::numeric_limits<std::uint32_t>::max() ||
+                ordinalEntryRva > std::numeric_limits<std::uint32_t>::max() ||
+                !readRvaU32(bytes, image,
+                            static_cast<std::uint32_t>(nameEntryRva),
+                            exportNameRva) ||
+                !readRvaU16(bytes, image,
+                            static_cast<std::uint32_t>(ordinalEntryRva),
+                            ordinalIndex) ||
+                ordinalIndex >= functionCount) {
+                return failure("Export name entry contains an invalid ordinal index");
+            }
+            std::string exportName;
+            if (!readRvaString(bytes, image, exportNameRva, exportName)) {
+                return failure("Export name is invalid or unterminated");
+            }
+            namesByIndex[ordinalIndex].push_back(std::move(exportName));
+        }
+    }
+
+    if (functionCount != 0U) {
+        const auto functionArrayBytes =
+            static_cast<std::uint64_t>(functionCount) * 4ULL;
+        if (functionArrayBytes > std::numeric_limits<std::size_t>::max()) {
+            return failure("Export function array exceeds host size limits");
+        }
+        std::size_t ignoredOffset = 0U;
+        if (!rvaToFileOffset(bytes, image, functionsRva,
+                             static_cast<std::size_t>(functionArrayBytes),
+                             ignoredOffset)) {
+            return failure("Export function array is not fully file-backed");
+        }
+    }
+
+    const auto directoryEnd =
+        static_cast<std::uint64_t>(directory.address) + directory.size;
+    try {
+        result.symbols.reserve(functionCount);
+        for (std::uint32_t index = 0U; index < functionCount; ++index) {
+            std::uint32_t functionRva = 0U;
+            const auto entryRva =
+                static_cast<std::uint64_t>(functionsRva) +
+                static_cast<std::uint64_t>(index) * 4ULL;
+            if (entryRva > std::numeric_limits<std::uint32_t>::max() ||
+                !readRvaU32(bytes, image,
+                            static_cast<std::uint32_t>(entryRva),
+                            functionRva)) {
+                return failure("Export function entry is invalid");
+            }
+            if (functionRva == 0U) {
+                continue;
+            }
+            if (functionRva >= image.sizeOfImage) {
+                return failure("Export function RVA exceeds SizeOfImage");
+            }
+
+            ExportedSymbol symbol{};
+            symbol.ordinal = ordinalBase + index;
+            symbol.names = std::move(namesByIndex[index]);
+            symbol.functionRva = functionRva;
+            const auto functionRva64 =
+                static_cast<std::uint64_t>(functionRva);
+            if (functionRva64 >= directory.address &&
+                functionRva64 < directoryEnd) {
+                symbol.forwarded = true;
+                if (!readRvaString(bytes, image, functionRva,
+                                   symbol.forwarder)) {
+                    return failure("Forwarded export string is invalid");
+                }
+            }
+            result.symbols.push_back(std::move(symbol));
+        }
+    } catch (...) {
+        return failure("Could not allocate parsed export symbols");
+    }
+
+    result.valid = true;
+    return result;
+}
+
 } // namespace wincompat::pe

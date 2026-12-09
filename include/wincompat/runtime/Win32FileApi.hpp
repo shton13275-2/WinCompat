@@ -77,6 +77,11 @@ public:
         std::uint64_t& newPosition,
         std::uint32_t& error) noexcept;
 
+    [[nodiscard]] bool readWholeFile(
+        std::string_view path,
+        std::vector<std::uint8_t>& bytes,
+        std::string& normalizedPath) const noexcept;
+
     [[nodiscard]] std::size_t fileCount() const noexcept;
     [[nodiscard]] std::size_t openHandleCount() const noexcept;
 

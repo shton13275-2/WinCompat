@@ -1,0 +1,655 @@
+#include "wincompat/runtime/Win32ModuleApi.hpp"
+
+#include "wincompat/runtime/ImportBinder.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace wincompat::runtime {
+namespace {
+
+using cpu::CpuState32;
+using cpu::Memory32;
+using cpu::MemoryPermissions;
+using cpu::Register32;
+using cpu::Stack32;
+
+constexpr std::uint32_t kThunkStride = 16U;
+constexpr std::uint32_t kThunkBytes =
+    static_cast<std::uint32_t>(kModuleWin32ApiCount) * kThunkStride;
+constexpr std::uint16_t kImageFileDll = 0x2000U;
+constexpr std::uint32_t kBuiltinKernel32Handle = 0x7FFB0000U;
+constexpr std::uint32_t kBuiltinKernelbaseHandle = 0x7FFC0000U;
+constexpr std::uint32_t kMaximumAnsiStringLength = 1024U;
+
+void setEax(CpuState32& state, std::uint32_t value) noexcept {
+    state.registers[static_cast<std::size_t>(Register32::eax)] = value;
+}
+
+bool readArgument(const Memory32& memory,
+                  const Stack32& stack,
+                  std::size_t index,
+                  std::uint32_t& value) noexcept {
+    const auto address = static_cast<std::uint64_t>(stack.stackPointer()) +
+        4ULL + static_cast<std::uint64_t>(index) * 4ULL;
+    return address <= std::numeric_limits<std::uint32_t>::max() &&
+        memory.read32(static_cast<std::uint32_t>(address), value);
+}
+
+bool readGuestAnsiString(const Memory32& memory,
+                         std::uint32_t address,
+                         std::string& value) {
+    if (address == 0U) {
+        return false;
+    }
+    value.clear();
+    value.reserve(kMaximumAnsiStringLength);
+    for (std::uint32_t index = 0U;
+         index < kMaximumAnsiStringLength; ++index) {
+        const auto current =
+            static_cast<std::uint64_t>(address) + index;
+        if (current > std::numeric_limits<std::uint32_t>::max()) {
+            return false;
+        }
+        std::uint8_t character = 0U;
+        if (!memory.read8(static_cast<std::uint32_t>(current), character)) {
+            return false;
+        }
+        if (character == 0U) {
+            return !value.empty();
+        }
+        if (character < 0x20U || character > 0x7EU) {
+            return false;
+        }
+        value.push_back(static_cast<char>(character));
+    }
+    return false;
+}
+
+struct Definition {
+    const char* name;
+    std::uint32_t cleanup;
+    GuestApiHandler handler;
+};
+
+} // namespace
+
+GuestModuleManager::GuestModuleManager(
+    cpu::Memory32& memory,
+    VirtualFileSystem& fileSystem,
+    ApiRegistry& registry) noexcept
+    : memory_(&memory), fileSystem_(&fileSystem), registry_(&registry) {}
+
+std::string GuestModuleManager::moduleNameFromPath(std::string_view path) {
+    const auto separator = path.find_last_of("/\\");
+    const auto name = separator == std::string_view::npos
+        ? path
+        : path.substr(separator + 1U);
+    std::string normalized;
+    normalized.reserve(name.size());
+    for (const char raw : name) {
+        normalized.push_back(static_cast<char>(
+            std::tolower(static_cast<unsigned char>(raw))));
+    }
+    return normalized;
+}
+
+const GuestModuleManager::LoadedModule* GuestModuleManager::findByHandle(
+    std::uint32_t handle) const noexcept {
+    for (const auto& module : modules_) {
+        if (module.image.imageBase == handle) {
+            return &module;
+        }
+    }
+    return nullptr;
+}
+
+const GuestModuleManager::LoadedModule* GuestModuleManager::findByName(
+    std::string_view moduleName) const {
+    const auto name = moduleNameFromPath(moduleName);
+    for (const auto& module : modules_) {
+        if (module.name == name || module.path == moduleName) {
+            return &module;
+        }
+    }
+    return nullptr;
+}
+
+bool GuestModuleManager::mapImage(
+    std::span<const std::uint8_t> file,
+    const pe::ImageMetadata& metadata,
+    pe::LoadedImage32& loaded,
+    std::uint32_t& error) {
+    if (memory_ == nullptr) {
+        error = kErrorBadExeFormat;
+        return false;
+    }
+
+    loaded = pe::loadPE32(file, *memory_);
+    if (loaded.valid) {
+        return true;
+    }
+
+    const bool hasRelocations =
+        metadata.dataDirectories.size() > 5U &&
+        metadata.dataDirectories[5U].address != 0U &&
+        metadata.dataDirectories[5U].size != 0U;
+    if (!hasRelocations) {
+        error = kErrorBadExeFormat;
+        return false;
+    }
+
+    constexpr std::uint32_t kFirstFallbackBase = 0x50000000U;
+    constexpr std::uint32_t kLastFallbackBase = 0x6F000000U;
+    constexpr std::uint32_t kAllocationGranularity = 0x10000U;
+    for (std::uint64_t candidate = kFirstFallbackBase;
+         candidate <= kLastFallbackBase;
+         candidate += kAllocationGranularity) {
+        loaded = pe::loadPE32(
+            file, *memory_,
+            pe::PE32LoadOptions{
+                static_cast<std::uint32_t>(candidate)
+            });
+        if (loaded.valid) {
+            return true;
+        }
+    }
+    error = kErrorBadExeFormat;
+    return false;
+}
+
+void GuestModuleManager::rollbackImage(
+    const pe::ImageMetadata& metadata,
+    const pe::LoadedImage32& loaded) noexcept {
+    if (memory_ == nullptr || !loaded.valid) {
+        return;
+    }
+    static_cast<void>(memory_->unmap(
+        loaded.imageBase, metadata.sizeOfHeaders));
+    for (const auto& section : loaded.sections) {
+        if (section.mappedSize != 0U) {
+            static_cast<void>(memory_->unmap(
+                section.base, section.mappedSize));
+        }
+    }
+}
+
+bool GuestModuleManager::loadLibrary(
+    std::string_view path,
+    std::uint32_t& moduleHandle,
+    std::uint32_t& error) {
+    moduleHandle = 0U;
+    error = 0U;
+    if (memory_ == nullptr || fileSystem_ == nullptr || registry_ == nullptr) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    const auto requestedName = moduleNameFromPath(path);
+    if (requestedName == "kernel32.dll") {
+        moduleHandle = kBuiltinKernel32Handle;
+        return true;
+    }
+    if (requestedName == "kernelbase.dll") {
+        moduleHandle = kBuiltinKernelbaseHandle;
+        return true;
+    }
+
+    std::vector<std::uint8_t> file;
+    std::string normalizedPath;
+    if (!fileSystem_->readWholeFile(path, file, normalizedPath)) {
+        error = kErrorModuleNotFound;
+        return false;
+    }
+
+    const auto moduleName = moduleNameFromPath(normalizedPath);
+    if (moduleName.empty()) {
+        error = kErrorModuleNotFound;
+        return false;
+    }
+    if (const auto* existing = findByName(moduleName)) {
+        moduleHandle = existing->image.imageBase;
+        return true;
+    }
+
+    const auto metadata = pe::loadMetadata(file);
+    if (!metadata.valid ||
+        metadata.image.architecture != pe::Architecture::x86 ||
+        (metadata.image.fileCharacteristics & kImageFileDll) == 0U) {
+        error = kErrorBadExeFormat;
+        return false;
+    }
+
+    const auto exports = pe::loadExports(file, metadata.image);
+    if (!exports.valid) {
+        error = kErrorBadExeFormat;
+        return false;
+    }
+
+    if (registry_->hasModule(moduleName)) {
+        error = kErrorModuleNotFound;
+        return false;
+    }
+
+    pe::LoadedImage32 loaded{};
+    if (!mapImage(file, metadata.image, loaded, error)) {
+        return false;
+    }
+
+    if (!registry_->registerModule(moduleName)) {
+        rollbackImage(metadata.image, loaded);
+        error = kErrorModuleNotFound;
+        return false;
+    }
+
+    bool exportsRegistered = true;
+    for (const auto& symbol : exports.symbols) {
+        if (symbol.forwarded) {
+            continue;
+        }
+        const auto address64 =
+            static_cast<std::uint64_t>(loaded.imageBase) +
+            symbol.functionRva;
+        if (address64 > std::numeric_limits<std::uint32_t>::max()) {
+            exportsRegistered = false;
+            break;
+        }
+        const auto address = static_cast<std::uint32_t>(address64);
+        for (const auto& name : symbol.names) {
+            if (!registry_->registerFunction(moduleName, name, address)) {
+                exportsRegistered = false;
+                break;
+            }
+        }
+        if (!exportsRegistered) {
+            break;
+        }
+        if (symbol.ordinal != 0U && symbol.ordinal <= 0xFFFFU &&
+            !registry_->registerOrdinal(
+                moduleName, static_cast<std::uint16_t>(symbol.ordinal),
+                address)) {
+            exportsRegistered = false;
+            break;
+        }
+    }
+
+    if (!exportsRegistered) {
+        static_cast<void>(registry_->unregisterModule(moduleName));
+        rollbackImage(metadata.image, loaded);
+        error = kErrorBadExeFormat;
+        return false;
+    }
+
+    const auto bound = bindPE32Imports(file, loaded, *registry_, *memory_);
+    if (!bound.valid) {
+        static_cast<void>(registry_->unregisterModule(moduleName));
+        rollbackImage(metadata.image, loaded);
+        error = kErrorModuleNotFound;
+        return false;
+    }
+
+    try {
+        LoadedModule record{};
+        record.name = moduleName;
+        record.path = std::move(normalizedPath);
+        record.image = loaded;
+        record.exports = exports.symbols;
+        modules_.push_back(std::move(record));
+    } catch (...) {
+        static_cast<void>(registry_->unregisterModule(moduleName));
+        rollbackImage(metadata.image, loaded);
+        error = 8U;
+        return false;
+    }
+
+    moduleHandle = modules_.back().image.imageBase;
+    return true;
+}
+
+bool GuestModuleManager::getModuleHandle(
+    std::string_view moduleName,
+    std::uint32_t& moduleHandle,
+    std::uint32_t& error) const {
+    moduleHandle = 0U;
+    error = 0U;
+    const auto name = moduleNameFromPath(moduleName);
+    if (name.empty()) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (const auto* module = findByName(name)) {
+        moduleHandle = module->image.imageBase;
+        return true;
+    }
+    if (registry_ != nullptr && registry_->hasModule(name)) {
+        if (name == "kernel32.dll") {
+            moduleHandle = kBuiltinKernel32Handle;
+            return true;
+        }
+        if (name == "kernelbase.dll") {
+            moduleHandle = kBuiltinKernelbaseHandle;
+            return true;
+        }
+    }
+    error = kErrorModuleNotFound;
+    return false;
+}
+
+bool GuestModuleManager::getProcAddress(
+    std::uint32_t moduleHandle,
+    const pe::ImportedSymbol& symbol,
+    std::uint32_t& procedureAddress,
+    std::uint32_t& error) const noexcept {
+    procedureAddress = 0U;
+    error = 0U;
+    if (const auto* module = findByHandle(moduleHandle)) {
+        for (const auto& exported : module->exports) {
+            const bool matches = symbol.byOrdinal
+                ? exported.ordinal == symbol.ordinal
+                : std::find(exported.names.begin(), exported.names.end(),
+                            symbol.name) != exported.names.end();
+            if (matches && !exported.forwarded) {
+                const auto address =
+                    static_cast<std::uint64_t>(module->image.imageBase) +
+                    exported.functionRva;
+                if (address <= std::numeric_limits<std::uint32_t>::max()) {
+                    procedureAddress = static_cast<std::uint32_t>(address);
+                    return true;
+                }
+                break;
+            }
+        }
+        error = kErrorProcedureNotFound;
+        return false;
+    }
+
+    std::string_view builtinName;
+    if (moduleHandle == kBuiltinKernel32Handle) {
+        builtinName = "kernel32.dll";
+    } else if (moduleHandle == kBuiltinKernelbaseHandle) {
+        builtinName = "kernelbase.dll";
+    } else {
+        error = kErrorProcedureNotFound;
+        return false;
+    }
+    if (registry_ == nullptr) {
+        error = kErrorProcedureNotFound;
+        return false;
+    }
+    const auto resolution = registry_->resolve(builtinName, symbol);
+    if (resolution.status != ApiLookupStatus::found) {
+        error = kErrorProcedureNotFound;
+        return false;
+    }
+    procedureAddress = resolution.guestAddress;
+    return true;
+}
+
+bool GuestModuleManager::getModuleFileName(
+    std::uint32_t moduleHandle,
+    std::span<char> destination,
+    std::uint32_t& length,
+    std::uint32_t& error) const noexcept {
+    length = 0U;
+    error = 0U;
+    if (destination.empty()) {
+        error = kErrorInsufficientBuffer;
+        return false;
+    }
+
+    std::string_view path;
+    if (const auto* module = findByHandle(moduleHandle)) {
+        path = module->path;
+    } else if (moduleHandle == kBuiltinKernel32Handle) {
+        path = "kernel32.dll";
+    } else if (moduleHandle == kBuiltinKernelbaseHandle) {
+        path = "kernelbase.dll";
+    } else {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+
+    const auto copyCount = std::min(path.size(), destination.size() - 1U);
+    std::copy_n(path.begin(), copyCount, destination.begin());
+    destination[copyCount] = '\0';
+    length = static_cast<std::uint32_t>(copyCount);
+    if (copyCount != path.size()) {
+        length = static_cast<std::uint32_t>(destination.size());
+        error = kErrorInsufficientBuffer;
+    }
+    return true;
+}
+
+std::size_t GuestModuleManager::loadedModuleCount() const noexcept {
+    return modules_.size();
+}
+
+Win32ApiInstallResult registerModuleWin32Apis(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    Memory32& memory,
+    Win32ApiEnvironment& environment,
+    GuestModuleManager& moduleManager,
+    std::uint32_t thunkBase) {
+    Win32ApiInstallResult result{};
+    result.thunkBase = thunkBase;
+    if (thunkBase % kThunkStride != 0U ||
+        static_cast<std::uint64_t>(thunkBase) + kThunkBytes >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+        result.error = "Module API thunk range is invalid or misaligned";
+        return result;
+    }
+
+    constexpr std::array<const char*, kModuleWin32ApiCount> names{
+        "LoadLibraryA", "GetModuleHandleA",
+        "GetProcAddress", "GetModuleFileNameA"
+    };
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        if (dispatcher.hasHandler(address)) {
+            result.error = "A module API thunk address is already registered";
+            return result;
+        }
+        pe::ImportedSymbol symbol{};
+        symbol.name = names[index];
+        if (registry.resolve("kernel32.dll", symbol).status ==
+                ApiLookupStatus::found ||
+            registry.resolve("kernelbase.dll", symbol).status ==
+                ApiLookupStatus::found) {
+            result.error = "A module API name is already registered";
+            return result;
+        }
+    }
+
+    if (!memory.map(
+            thunkBase, kThunkBytes,
+            MemoryPermissions{true, true, false})) {
+        result.error = "Could not map module API thunk slots";
+        return result;
+    }
+    std::vector<std::uint8_t> thunkBytes(kThunkBytes, 0x90U);
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto offset = index * static_cast<std::size_t>(kThunkStride);
+        thunkBytes[offset] = 0x0FU;
+        thunkBytes[offset + 1U] = 0x0BU;
+    }
+    if (!memory.writeBytes(thunkBase, thunkBytes) ||
+        !memory.protect(
+            thunkBase, kThunkBytes,
+            MemoryPermissions{true, false, true})) {
+        static_cast<void>(memory.unmap(thunkBase, kThunkBytes));
+        result.error = "Could not initialize module API thunks";
+        return result;
+    }
+
+    const auto loadLibrary = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t pathAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, pathAddress)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::string path;
+        if (!readGuestAnsiString(guestMemory, pathAddress, path)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t handle = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.loadLibrary(path, handle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, handle);
+        return true;
+    };
+
+    const auto getModuleHandle = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t nameAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, nameAddress)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::string name;
+        if (!readGuestAnsiString(guestMemory, nameAddress, name)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t handle = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.getModuleHandle(name, handle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, handle);
+        return true;
+    };
+
+    const auto getProcAddress = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t moduleHandle = 0U;
+        std::uint32_t nameOrOrdinal = 0U;
+        if (!readArgument(guestMemory, stack, 0U, moduleHandle) ||
+            !readArgument(guestMemory, stack, 1U, nameOrOrdinal)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        pe::ImportedSymbol symbol{};
+        if (nameOrOrdinal != 0U && nameOrOrdinal <= 0xFFFFU) {
+            symbol.byOrdinal = true;
+            symbol.ordinal = static_cast<std::uint16_t>(nameOrOrdinal);
+        } else {
+            if (!readGuestAnsiString(guestMemory, nameOrOrdinal,
+                                     symbol.name)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+        }
+        std::uint32_t address = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.getProcAddress(
+                moduleHandle, symbol, address, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, address);
+        return true;
+    };
+
+    const auto getModuleFileName = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t moduleHandle = 0U;
+        std::uint32_t outputAddress = 0U;
+        std::uint32_t outputSize = 0U;
+        if (!readArgument(guestMemory, stack, 0U, moduleHandle) ||
+            !readArgument(guestMemory, stack, 1U, outputAddress) ||
+            !readArgument(guestMemory, stack, 2U, outputSize)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (outputAddress == 0U || outputSize == 0U ||
+            !guestMemory.canWrite(outputAddress, outputSize)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        std::vector<char> buffer;
+        try {
+            buffer.resize(outputSize);
+        } catch (...) {
+            environment.setLastError(8U);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t length = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.getModuleFileName(
+                moduleHandle, buffer, length, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        if (!guestMemory.writeBytes(
+                outputAddress,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(buffer.data()),
+                    buffer.size()))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        if (error != 0U) {
+            environment.setLastError(error);
+        }
+        setEax(state, length);
+        return true;
+    };
+
+    const std::array<Definition, kModuleWin32ApiCount> definitions{{
+        {"LoadLibraryA", 4U, loadLibrary},
+        {"GetModuleHandleA", 4U, getModuleHandle},
+        {"GetProcAddress", 8U, getProcAddress},
+        {"GetModuleFileNameA", 12U, getModuleFileName}
+    }};
+
+    for (std::size_t index = 0U; index < definitions.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        const auto& definition = definitions[index];
+        if (!dispatcher.registerHandler(
+                address, definition.cleanup, definition.handler) ||
+            !registry.registerFunction(
+                "kernel32.dll", definition.name, address) ||
+            !registry.registerFunction(
+                "kernelbase.dll", definition.name, address)) {
+            result.error = "Could not register a module API handler";
+            return result;
+        }
+    }
+
+    result.success = true;
+    result.apiCount = definitions.size();
+    return result;
+}
+
+} // namespace wincompat::runtime

@@ -1,0 +1,240 @@
+#include "wincompat/runtime/Win32ModuleApi.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+using namespace wincompat;
+constexpr std::size_t kPeOffset=0x80U;
+constexpr std::size_t kOptionalOffset=0x98U;
+constexpr std::size_t kSectionOffset=kOptionalOffset+0xE0U;
+constexpr std::size_t kExportDirectoryOffset=kOptionalOffset+96U;
+constexpr std::uint32_t kIat=0x3000U;
+constexpr std::uint32_t kCode=0x4000U;
+constexpr std::uint32_t kData=0x5000U;
+constexpr std::uint32_t kPath=0x5100U;
+constexpr std::uint32_t kProcName=0x15200U;
+constexpr std::uint32_t kOutput=0x5300U;
+constexpr std::uint32_t kModuleThunk=0x7600U;
+constexpr std::uint32_t kStackBase=0x8000U;
+constexpr std::uint32_t kStackSize=512U;
+constexpr std::uint32_t kStackTop=kStackBase+kStackSize;
+
+void writeU16(std::vector<std::uint8_t>& data,std::size_t off,std::uint16_t v){
+ data[off]=static_cast<std::uint8_t>(v&0xFFU);
+ data[off+1U]=static_cast<std::uint8_t>((v>>8U)&0xFFU);
+}
+void writeU32(std::vector<std::uint8_t>& data,std::size_t off,std::uint32_t v){
+ for(unsigned i=0;i<4U;++i)data[off+i]=static_cast<std::uint8_t>((v>>(i*8U))&0xFFU);
+}
+void writeText(std::vector<std::uint8_t>& data,std::size_t off,std::string_view v){
+ for(std::size_t i=0;i<v.size();++i)data[off+i]=static_cast<std::uint8_t>(v[i]);
+ data[off+v.size()]=0U;
+}
+std::vector<std::uint8_t> makeDll(){
+ std::vector<std::uint8_t> b(0x600U,0U);
+ b[0]='M';b[1]='Z';writeU32(b,0x3CU,static_cast<std::uint32_t>(kPeOffset));
+ b[kPeOffset]='P';b[kPeOffset+1U]='E';
+ writeU16(b,kPeOffset+4U,0x014CU);writeU16(b,kPeOffset+6U,2U);
+ writeU16(b,kPeOffset+20U,0x00E0U);writeU16(b,kPeOffset+22U,0x210FU);
+ writeU16(b,kOptionalOffset,0x010BU);
+ writeU32(b,kOptionalOffset+16U,0U);
+ writeU32(b,kOptionalOffset+28U,0x00600000U);
+ writeU32(b,kOptionalOffset+32U,0x1000U);
+ writeU32(b,kOptionalOffset+36U,0x0200U);
+ writeU32(b,kOptionalOffset+56U,0x3000U);
+ writeU32(b,kOptionalOffset+60U,0x0200U);
+ writeU32(b,kOptionalOffset+92U,16U);
+ writeU32(b,kExportDirectoryOffset,0x2000U);
+ writeU32(b,kExportDirectoryOffset+4U,0x100U);
+ const std::string textName=".text",dataName=".rdata";
+ writeText(b,kSectionOffset,textName);
+ writeU32(b,kSectionOffset+8U,0x0200U);
+ writeU32(b,kSectionOffset+12U,0x1000U);
+ writeU32(b,kSectionOffset+16U,0x0200U);
+ writeU32(b,kSectionOffset+20U,0x0200U);
+ writeU32(b,kSectionOffset+36U,0x60000020U);
+ const auto second=kSectionOffset+40U;
+ writeText(b,second,dataName);
+ writeU32(b,second+8U,0x0200U);
+ writeU32(b,second+12U,0x2000U);
+ writeU32(b,second+16U,0x0200U);
+ writeU32(b,second+20U,0x0400U);
+ writeU32(b,second+36U,0x40000040U);
+ // Export directory at RVA 0x2000 / file offset 0x400.
+ writeU32(b,0x40CU,0x2080U); // Name
+ writeU32(b,0x410U,1U);      // Base ordinal
+ writeU32(b,0x414U,1U);      // NumberOfFunctions
+ writeU32(b,0x418U,1U);      // NumberOfNames
+ writeU32(b,0x41CU,0x2040U); // AddressOfFunctions
+ writeU32(b,0x420U,0x2044U); // AddressOfNames
+ writeU32(b,0x424U,0x2048U); // AddressOfNameOrdinals
+ writeU32(b,0x440U,0x1000U);
+ writeU32(b,0x444U,0x2090U);
+ writeU16(b,0x448U,0U);
+ writeText(b,0x480U,"sample.dll");
+ writeText(b,0x490U,"SampleFunction");
+ b[0x200U]=0x90U;
+ return b;
+}
+bool expect(bool v,const char* label){
+ if(!v)std::cerr<<"FAILED: "<<label<<'\n';
+ return v;
+}
+std::uint32_t reg(const cpu::CpuState32& s,cpu::Register32 r){
+ return s.registers[static_cast<std::size_t>(r)];
+}
+bool prepare(cpu::Memory32& m){
+ const std::array<std::uint8_t,7> c{0xFFU,0x15U,0x00U,0x30U,0x00U,0x00U,0x90U};
+ return m.map(kIat,4U,{true,true,false})&&
+  m.map(kCode,static_cast<std::uint32_t>(c.size()),{true,true,false})&&
+  m.map(kData,0x1000U,{true,true,false})&&
+  m.map(0x15000U,0x1000U,{true,true,false})&&m.writeBytes(kCode,c)&&
+  m.protect(kCode,static_cast<std::uint32_t>(c.size()),{true,false,true});
+}
+std::uint32_t resolve(const runtime::ApiRegistry& r,std::string_view name){
+ pe::ImportedSymbol s{};s.name=std::string(name);
+ const auto out=r.resolve("kernel32.dll",s);
+ return out.status==runtime::ApiLookupStatus::found?out.guestAddress:0U;
+}
+bool setIat(cpu::Memory32& m,std::uint32_t target){
+ return m.protect(kIat,4U,{true,true,false})&&m.write32(kIat,target)&&
+  m.protect(kIat,4U,{true,false,false});
+}
+cpu::ExecutionResult invoke(cpu::Memory32& m,cpu::Stack32& st,
+ const runtime::GuestApiDispatcher& d,std::uint32_t thunk,
+ const std::vector<std::uint32_t>& args={}){
+ if(!setIat(m,thunk)||!st.setStackPointer(kStackTop)){
+  cpu::ExecutionResult x{};x.reason=cpu::StopReason::invalidState;return x;
+ }
+ for(auto i=args.rbegin();i!=args.rend();++i)if(!st.push32(*i)){
+  cpu::ExecutionResult x{};x.reason=cpu::StopReason::stackFault;return x;
+ }
+ return runtime::run32WithApiDispatch(m,st,kCode,7U,{},d);
+}
+}
+int main(){
+ bool ok=true;
+ cpu::Memory32 memory(2U*1024U*1024U);
+ cpu::Stack32 stack(memory,kStackBase,kStackSize);
+ runtime::ApiRegistry registry;runtime::GuestApiDispatcher dispatcher;
+ runtime::Win32ApiEnvironment environment(21U,22U);
+ runtime::VirtualFileSystem vfs(1024U*1024U);
+ runtime::GuestModuleManager modules(memory,vfs,registry);
+
+ ok&=expect(stack.valid()&&prepare(memory),"creates test guest memory");
+ const auto module=makeDll();
+ std::uint32_t fileHandle=0U,error=0U;
+ ok&=expect(vfs.createFile("C:\\Apps\\Sample.dll",
+  runtime::kGenericRead|runtime::kGenericWrite,runtime::kCreateAlways,
+  fileHandle,error),"creates virtual DLL file");
+ std::uint32_t bytesWritten=0U;
+ ok&=expect(vfs.writeFile(fileHandle,module,bytesWritten,error)&&
+  bytesWritten==module.size(),"stores the PE32 DLL in the virtual filesystem");
+ ok&=expect(vfs.closeHandle(fileHandle,error),"closes the setup file handle");
+
+ const auto apis=runtime::registerModuleWin32Apis(
+  registry,dispatcher,memory,environment,modules,kModuleThunk);
+ ok&=expect(apis.success&&apis.apiCount==4U,"installs four module APIs");
+ const auto load=resolve(registry,"LoadLibraryA");
+ const auto getModule=resolve(registry,"GetModuleHandleA");
+ const auto getProc=resolve(registry,"GetProcAddress");
+ const auto getFileName=resolve(registry,"GetModuleFileNameA");
+ ok&=expect(load&&getModule&&getProc&&getFileName,
+  "registers module APIs in kernel32");
+
+
+ cpu::ExecutionResult result{};
+ const char kernel32Name[]="kernel32.dll";
+ const auto kernel32Bytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(kernel32Name),sizeof(kernel32Name));
+ ok&=expect(memory.writeBytes(kPath,kernel32Bytes),"writes built-in module name");
+ result=invoke(memory,stack,dispatcher,getModule,{kPath});
+ const auto kernel32Handle=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&kernel32Handle==0x7FFB0000U,
+  "GetModuleHandleA returns the built-in kernel32 module handle");
+ const char apiName[]="LoadLibraryA";
+ const auto apiNameBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(apiName),sizeof(apiName));
+ ok&=expect(memory.writeBytes(kProcName,apiNameBytes),
+  "writes a built-in API name for GetProcAddress");
+ result=invoke(memory,stack,dispatcher,getProc,{kernel32Handle,kProcName});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==load,
+  "GetProcAddress resolves built-in kernel32 exports");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==kernel32Handle,
+  "LoadLibraryA returns the built-in kernel32 module handle");
+
+ const char dllPath[]="C:\\Apps\\Sample.dll";
+ const auto dllPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(dllPath),sizeof(dllPath));
+ ok&=expect(memory.writeBytes(kPath,dllPathBytes),"writes DLL path for guest");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto base=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&base==0x00600000U,
+  "LoadLibraryA maps the PE32 DLL at its preferred ImageBase");
+ ok&=expect(modules.loadedModuleCount()==1U&&
+  memory.canExecute(base+0x1000U,1U),
+  "tracks the loaded module and executable section");
+
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==base&&
+  modules.loadedModuleCount()==1U,
+  "LoadLibraryA returns an existing module without mapping it twice");
+
+ const char baseName[]="sample.dll";
+ const auto baseBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(baseName),sizeof(baseName));
+ ok&=expect(memory.writeBytes(kPath,baseBytes),"writes module base name");
+ result=invoke(memory,stack,dispatcher,getModule,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==base,
+  "GetModuleHandleA finds the loaded module by base name");
+
+ const char functionName[]="SampleFunction";
+ const auto functionBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(functionName),sizeof(functionName));
+ ok&=expect(memory.writeBytes(kProcName,functionBytes),
+  "writes exported function name");
+ result=invoke(memory,stack,dispatcher,getProc,{base,kProcName});
+ const auto byName=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&byName==base+0x1000U&&
+  memory.canExecute(byName,1U),
+  "GetProcAddress resolves an exported function by name");
+
+ result=invoke(memory,stack,dispatcher,getProc,{base,1U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==byName,
+  "GetProcAddress resolves an exported function by ordinal");
+
+ result=invoke(memory,stack,dispatcher,getProc,{base,2U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+  environment.lastError()==runtime::kErrorProcedureNotFound,
+  "GetProcAddress rejects an unknown ordinal");
+
+ result=invoke(memory,stack,dispatcher,getFileName,{base,kOutput,128U});
+ ok&=expect(result.completed()&&
+  reg(result.state,cpu::Register32::eax)==std::string("c:/apps/sample.dll").size(),
+  "GetModuleFileNameA returns the normalized virtual path length");
+ std::array<std::uint8_t,32> pathBuffer{};
+ ok&=expect(memory.readBytes(kOutput,pathBuffer)&&
+  std::string(reinterpret_cast<const char*>(pathBuffer.data()))=="c:/apps/sample.dll",
+  "GetModuleFileNameA writes a null-terminated guest path");
+
+ result=invoke(memory,stack,dispatcher,getModule,{0U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U,
+  "GetModuleHandleA rejects a null name when no main-module handle is configured");
+
+ result=invoke(memory,stack,dispatcher,load,{0xDEAD0000U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+  environment.lastError()==runtime::kWin32ErrorInvalidParameter,
+  "LoadLibraryA rejects an inaccessible guest path");
+
+ ok&=expect(vfs.fileCount()==1U&&vfs.openHandleCount()==0U,
+  "leaves the virtual DLL file persistent with no open setup handles");
+ return ok?EXIT_SUCCESS:EXIT_FAILURE;
+}

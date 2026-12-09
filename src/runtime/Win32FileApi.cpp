@@ -452,6 +452,31 @@ bool VirtualFileSystem::setFilePointer(
     return true;
 }
 
+bool VirtualFileSystem::readWholeFile(
+    std::string_view path,
+    std::vector<std::uint8_t>& bytes,
+    std::string& normalizedPath) const noexcept {
+    bytes.clear();
+    normalizedPath.clear();
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        return false;
+    }
+    const auto found = files_.find(normalized);
+    if (found == files_.end()) {
+        return false;
+    }
+    try {
+        bytes = found->second;
+        normalizedPath = std::move(normalized);
+        return true;
+    } catch (...) {
+        bytes.clear();
+        normalizedPath.clear();
+        return false;
+    }
+}
+
 std::size_t VirtualFileSystem::fileCount() const noexcept {
     return files_.size();
 }

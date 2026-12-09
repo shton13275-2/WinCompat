@@ -64,6 +64,21 @@ struct ImportTableResult {
     std::string error;
 };
 
+struct ExportedSymbol {
+    std::uint32_t ordinal{0U};
+    std::vector<std::string> names;
+    std::uint32_t functionRva{0U};
+    bool forwarded{false};
+    std::string forwarder;
+};
+
+struct ExportTableResult {
+    bool valid{false};
+    std::string moduleName;
+    std::vector<ExportedSymbol> symbols;
+    std::string error;
+};
+
 // Reads PE metadata and validates file-backed section ranges.
 // This function does not map sections, resolve imports, or execute code.
 [[nodiscard]] ImageMetadataResult loadMetadata(std::span<const std::uint8_t> bytes);
@@ -71,6 +86,12 @@ struct ImportTableResult {
 // Reads normal import descriptors and PE32/PE32+ lookup thunks. It reports
 // imported module/symbol names but does not load DLLs or resolve addresses.
 [[nodiscard]] ImportTableResult loadImports(
+    std::span<const std::uint8_t> bytes,
+    const ImageMetadata& image);
+
+// Reads the PE export directory. Forwarded exports are reported but are not
+// resolved by this parser.
+[[nodiscard]] ExportTableResult loadExports(
     std::span<const std::uint8_t> bytes,
     const ImageMetadata& image);
 
