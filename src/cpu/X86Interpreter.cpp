@@ -152,13 +152,13 @@ void updateSubFlags(CpuState32& state,
             }
             const auto registerIndex =
                 static_cast<std::size_t>(opcode - 0xB8U);
-            state.registers[registerIndex] =
-                readU32(code, instructionOffset + 1U);
+            const auto immediate = readU32(code, instructionOffset + 1U);
             if (memory != nullptr && registerIndex == kEsp &&
-                state.registers[kEsp] != stack->stackPointer()) {
+                immediate != stack->stackPointer()) {
                 return failure(state, StopReason::invalidState, executed,
-                               "MOV ESP,imm is outside the supported stack model");
+                               "MOV ESP,imm is outside the current stack");
             }
+            state.registers[registerIndex] = immediate;
             state.eip += 5U;
         } else if (opcode == 0x05U || opcode == 0x2DU || opcode == 0x3DU) {
             // ADD/SUB/CMP EAX, imm32

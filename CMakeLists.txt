@@ -45,14 +45,18 @@ if(BUILD_TESTING)
     add_executable(wincompat_memory_tests tests/Memory32Tests.cpp)
     target_link_libraries(wincompat_memory_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_cpu_memory_tests
+        tests/CpuMemoryIntegrationTests.cpp)
+    target_link_libraries(wincompat_cpu_memory_tests PRIVATE wincompat_core)
+
     if(MSVC)
-        foreach(target wincompat_core wincompat_tests
-                       wincompat_cpu_tests wincompat_memory_tests)
+        foreach(target wincompat_core wincompat_tests wincompat_cpu_tests
+                       wincompat_memory_tests wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
     else()
-        foreach(target wincompat_core wincompat_tests
-                       wincompat_cpu_tests wincompat_memory_tests)
+        foreach(target wincompat_core wincompat_tests wincompat_cpu_tests
+                       wincompat_memory_tests wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
         endforeach()
@@ -61,4 +65,5 @@ if(BUILD_TESTING)
     add_test(NAME wincompat_tests COMMAND wincompat_tests)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
     add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
+    add_test(NAME wincompat_cpu_memory_tests COMMAND wincompat_cpu_memory_tests)
 endif()
