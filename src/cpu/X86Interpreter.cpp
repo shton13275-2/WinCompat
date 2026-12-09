@@ -8,8 +8,8 @@ namespace wincompat::cpu {
 namespace {
 
 constexpr std::uint32_t kArithmeticFlags =
-    eflags::carry | eflags::parity | eflags::auxiliaryCarry |
-    eflags::zero | eflags::sign | eflags::overflow;
+    flags::carry | flags::parity | flags::auxiliaryCarry |
+    flags::zero | flags::sign | flags::overflow;
 
 [[nodiscard]] bool hasRange(std::span<const std::uint8_t> bytes,
                             std::size_t offset,
@@ -35,13 +35,13 @@ constexpr std::uint32_t kArithmeticFlags =
 
 void updateCommonFlags(CpuState32& state, std::uint32_t result) noexcept {
     if (result == 0U) {
-        state.eflags |= eflags::zero;
+        state.eflags |= flags::zero;
     }
     if ((result & 0x80000000U) != 0U) {
-        state.eflags |= eflags::sign;
+        state.eflags |= flags::sign;
     }
     if (hasEvenParity(result)) {
-        state.eflags |= eflags::parity;
+        state.eflags |= flags::parity;
     }
 }
 
@@ -51,17 +51,17 @@ void updateAddFlags(CpuState32& state,
                     std::uint32_t result,
                     bool carryOut) noexcept {
     state.eflags &= ~kArithmeticFlags;
-    state.eflags |= eflags::reserved;
+    state.eflags |= flags::reserved;
     updateCommonFlags(state, result);
 
     if (carryOut) {
-        state.eflags |= eflags::carry;
+        state.eflags |= flags::carry;
     }
     if (((left ^ right ^ result) & 0x10U) != 0U) {
-        state.eflags |= eflags::auxiliaryCarry;
+        state.eflags |= flags::auxiliaryCarry;
     }
     if (((~(left ^ right) & (left ^ result)) & 0x80000000U) != 0U) {
-        state.eflags |= eflags::overflow;
+        state.eflags |= flags::overflow;
     }
 }
 
@@ -70,17 +70,17 @@ void updateSubFlags(CpuState32& state,
                     std::uint32_t right,
                     std::uint32_t result) noexcept {
     state.eflags &= ~kArithmeticFlags;
-    state.eflags |= eflags::reserved;
+    state.eflags |= flags::reserved;
     updateCommonFlags(state, result);
 
     if (left < right) {
-        state.eflags |= eflags::carry;
+        state.eflags |= flags::carry;
     }
     if (((left ^ right ^ result) & 0x10U) != 0U) {
-        state.eflags |= eflags::auxiliaryCarry;
+        state.eflags |= flags::auxiliaryCarry;
     }
     if ((((left ^ right) & (left ^ result)) & 0x80000000U) != 0U) {
-        state.eflags |= eflags::overflow;
+        state.eflags |= flags::overflow;
     }
 }
 
@@ -110,7 +110,7 @@ ExecutionResult run32(std::span<const std::uint8_t> code,
                        "Initial EIP is outside the code buffer");
     }
 
-    initialState.eflags |= eflags::reserved;
+    initialState.eflags |= flags::reserved;
     auto state = initialState;
     std::uint64_t executed = 0;
 
