@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata and map PE32 x86 headers/sections into bounded guest memory. It has a bounded 32-bit x86 interpreter prototype with virtual memory and stack integration. It does not yet load or run arbitrary Windows applications.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, map PE32 x86 images into bounded guest memory, and apply PE32 HIGHLOW base relocations. It has a bounded 32-bit x86 interpreter prototype with virtual memory and stack integration. It does not yet load or run arbitrary Windows applications.
 
 ## Goals
 
@@ -15,7 +15,9 @@ An experimental iOS-oriented Windows compatibility layer.
 
 The PE inspection layer identifies executable architecture and reads structural metadata, including image base, entry-point RVA, alignment and image sizes, data directories, and section headers. It rejects a range of malformed layouts.
 
-The PE32 x86 loader maps the headers and section contents to their preferred guest addresses, zero-fills virtual section space that has no file-backed bytes, checks image/section ranges and overlapping mappings, and applies read/write/execute permissions after copying. Writable-and-executable sections are rejected. Mapping failures roll back regions created by the loader. This milestone does not perform base relocations or import resolution.
+The PE32 x86 loader maps headers and section contents into bounded guest memory, zero-fills virtual section space without file-backed bytes, checks image/section ranges and overlapping mappings, and applies read/write/execute permissions after copying. Writable-and-executable sections are rejected. Mapping failures roll back regions created by the loader.
+
+The loader can optionally place an image at a requested 64 KiB-aligned base. When the requested base differs from the preferred ImageBase, it parses the base-relocation directory and applies PE32 HIGHLOW relocations. ABSOLUTE entries are treated as padding. Unsupported relocation types, malformed relocation blocks, out-of-image targets, and targets outside mapped memory are rejected. Rebase attempts without a relocation directory fail without leaving partial mappings. This is still limited relocation support, not full PE loader compatibility.
 
 The 32-bit CPU prototype supports NOP, immediate MOV, ADD/SUB/CMP, ModRM register and memory operands, MOV between registers and memory, AND/OR/XOR/TEST, PUSH/POP, and short and near JMP/Jcc forms. The ModRM decoder handles register-direct, base-plus-displacement, SIB scaled-index, and absolute disp32 addressing. Effective addresses are checked before guest-memory access. Arithmetic and logic flags support the implemented condition codes. Each run has an instruction budget.
 
@@ -49,7 +51,7 @@ An iOS build workflow will be added after an Xcode project and signing strategy 
 
 ## Security
 
-Treat all EXE/DLL files as untrusted input. The parser reads and validates metadata. The PE32 loader only copies validated file ranges into bounded guest memory; it does not execute guest code, resolve imports, or call operating-system APIs. Section memory permissions are applied after copying, and writable-plus-executable sections are rejected. The interpreter runs only the documented instruction subset from an explicit byte buffer; it never executes guest bytes as host machine code or calls operating-system APIs. ModRM/SIB effective addresses are calculated with checked 32-bit bounds and all data accesses pass through guest-memory permission checks. The instruction budget and memory capacity constrain work and storage. These components are not a complete emulator or a security sandbox; relocations, import resolution, instruction fetch from mapped pages, a limited API environment, and broader compatibility still require additional design and testing.
+Treat all EXE/DLL files as untrusted input. The parser reads and validates metadata. The PE32 loader only copies validated file ranges into bounded guest memory, applies only the supported PE32 HIGHLOW relocation form, and does not execute guest code, resolve imports, or call operating-system APIs. Section memory permissions are applied after copying and relocation, and writable-plus-executable sections are rejected. The interpreter runs only the documented instruction subset from an explicit byte buffer; it never executes guest bytes as host machine code or calls operating-system APIs. ModRM/SIB effective addresses are calculated with checked 32-bit bounds and all data accesses pass through guest-memory permission checks. The instruction budget and memory capacity constrain work and storage. These components are not a complete emulator or a security sandbox; import resolution, instruction fetch from mapped pages, a limited API environment, and broader compatibility still require additional design and testing.
 
 ## License
 

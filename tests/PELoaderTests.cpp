@@ -11,6 +11,8 @@ namespace {
 constexpr std::size_t kPeOffset = 0x80U;
 constexpr std::size_t kOptionalOffset = 0x98U;
 constexpr std::size_t kSectionOffset = kOptionalOffset + 0xE0U;
+constexpr std::size_t kRelocationDirectoryOffset =
+    kOptionalOffset + 96U + 5U * 8U;
 
 void writeU16(std::vector<std::uint8_t>& data,
               std::size_t offset,
@@ -64,6 +66,38 @@ std::vector<std::uint8_t> makePE32() {
         bytes[0x200U + index] =
             static_cast<std::uint8_t>(index & 0xFFU);
     }
+    return bytes;
+}
+
+std::vector<std::uint8_t> makeRelocatablePE32() {
+    auto bytes = makePE32();
+    bytes.resize(0x600U, 0U);
+    writeU16(bytes, kPeOffset + 6U, 2U);
+    writeU32(bytes, kOptionalOffset + 56U, 0x3000U);
+    writeU32(bytes, kOptionalOffset + 92U, 16U);
+
+    // The pointer at RVA 0x1010 is adjusted by a HIGHLOW relocation.
+    writeU32(bytes, 0x210U, 0x00401234U);
+    writeU32(bytes, kRelocationDirectoryOffset, 0x2000U);
+    writeU32(bytes, kRelocationDirectoryOffset + 4U, 12U);
+
+    const auto secondSection = kSectionOffset + 40U;
+    const std::string relocationName = ".reloc";
+    for (std::size_t index = 0; index < relocationName.size(); ++index) {
+        bytes[secondSection + index] =
+            static_cast<std::uint8_t>(relocationName[index]);
+    }
+    writeU32(bytes, secondSection + 8U, 0x0100U);
+    writeU32(bytes, secondSection + 12U, 0x2000U);
+    writeU32(bytes, secondSection + 16U, 0x0200U);
+    writeU32(bytes, secondSection + 20U, 0x0400U);
+    writeU32(bytes, secondSection + 36U, 0x42000040U);
+
+    // One 4 KiB page block with HIGHLOW at offset 0x10 and ABSOLUTE padding.
+    writeU32(bytes, 0x400U, 0x1000U);
+    writeU32(bytes, 0x404U, 12U);
+    writeU16(bytes, 0x408U, 0x3010U);
+    writeU16(bytes, 0x40AU, 0x0000U);
     return bytes;
 }
 
@@ -178,6 +212,98 @@ int main() {
                      "rejects a preferred image range that wraps 32-bit memory");
         ok &= expect(memory.mappedBytes() == 0U,
                      "does not map an overflowing image");
+    }
+
+    {
+        auto file = makeRelocatablePE32();
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const wincompat::pe::PE32LoadOptions options{0x00500000U};
+        const auto loaded = wincompat::pe::loadPE32(file, memory, options);
+        ok &= expect(loaded.valid,
+                     "loads a relocatable PE32 image at a requested base");
+        ok &= expect(loaded.imageBase == 0x00500000U,
+                     "reports the requested image base");
+        ok &= expect(loaded.entryPoint == 0x00501000U,
+                     "rebases the entry point");
+        ok &= expect(loaded.sections.size() == 2U &&
+                         loaded.sections[0].base == 0x00501000U &&
+                         loaded.sections[1].base == 0x00502000U,
+                     "rebases section addresses");
+        std::uint32_t relocatedPointer = 0U;
+        ok &= expect(memory.read32(0x00501010U, relocatedPointer) &&
+                         relocatedPointer == 0x00501234U,
+                     "applies the PE32 HIGHLOW base relocation");
+        ok &= expect(!memory.write32(0x00501010U, 0U),
+                     "restores final section permissions after relocation");
+    }
+
+    {
+        auto file = makeRelocatablePE32();
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const auto loaded = wincompat::pe::loadPE32(file, memory);
+        std::uint32_t pointer = 0U;
+        ok &= expect(loaded.valid &&
+                         memory.read32(0x00401010U, pointer) &&
+                         pointer == 0x00401234U,
+                     "keeps preferred-base pointers unchanged");
+    }
+
+    {
+        auto file = makePE32();
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const wincompat::pe::PE32LoadOptions options{0x00500000U};
+        const auto loaded = wincompat::pe::loadPE32(file, memory, options);
+        ok &= expect(!loaded.valid,
+                     "rejects rebasing when the image has no relocation directory");
+        ok &= expect(memory.mappedBytes() == 0U,
+                     "rolls back mappings when rebasing is unsupported");
+    }
+
+    {
+        auto file = makeRelocatablePE32();
+        writeU16(file, 0x408U, 0x2010U);
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const wincompat::pe::PE32LoadOptions options{0x00500000U};
+        const auto loaded = wincompat::pe::loadPE32(file, memory, options);
+        ok &= expect(!loaded.valid,
+                     "rejects unsupported relocation types");
+        ok &= expect(memory.mappedBytes() == 0U,
+                     "rolls back after an unsupported relocation type");
+    }
+
+    {
+        auto file = makeRelocatablePE32();
+        writeU32(file, 0x404U, 11U);
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const wincompat::pe::PE32LoadOptions options{0x00500000U};
+        const auto loaded = wincompat::pe::loadPE32(file, memory, options);
+        ok &= expect(!loaded.valid,
+                     "rejects malformed relocation block sizes");
+        ok &= expect(memory.mappedBytes() == 0U,
+                     "rolls back after a malformed relocation block");
+    }
+
+    {
+        auto file = makeRelocatablePE32();
+        writeU32(file, 0x400U, 0x1001U);
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const wincompat::pe::PE32LoadOptions options{0x00500000U};
+        const auto loaded = wincompat::pe::loadPE32(file, memory, options);
+        ok &= expect(!loaded.valid,
+                     "rejects a relocation block with an unaligned page RVA");
+        ok &= expect(memory.mappedBytes() == 0U,
+                     "rolls back after an invalid page RVA");
+    }
+
+    {
+        auto file = makePE32();
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const wincompat::pe::PE32LoadOptions options{0x00500001U};
+        const auto loaded = wincompat::pe::loadPE32(file, memory, options);
+        ok &= expect(!loaded.valid,
+                     "rejects a requested image base without 64 KiB alignment");
+        ok &= expect(memory.mappedBytes() == 0U,
+                     "does not map an incorrectly aligned image");
     }
 
     {

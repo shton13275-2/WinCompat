@@ -4,11 +4,18 @@
 #include "wincompat/pe/PEImage.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 namespace wincompat::pe {
+
+struct PE32LoadOptions {
+    // When unset, the image is mapped at its preferred PE ImageBase.
+    // A different base requires a valid PE32 base-relocation directory.
+    std::optional<std::uint32_t> requestedImageBase;
+};
 
 struct LoadedSection32 {
     std::string name;
@@ -28,11 +35,12 @@ struct LoadedImage32 {
     std::string error;
 };
 
-// Maps a PE32 x86 image into bounded guest memory. This only places bytes and
-// applies memory permissions; it does not relocate the image, resolve imports,
-// create a process, or execute guest code.
+// Maps a PE32 x86 image into bounded guest memory. PE32 HIGHLOW base
+// relocations are applied when requestedImageBase differs from ImageBase.
+// This does not resolve imports, create a process, or execute guest code.
 [[nodiscard]] LoadedImage32 loadPE32(
     std::span<const std::uint8_t> file,
-    cpu::Memory32& memory);
+    cpu::Memory32& memory,
+    const PE32LoadOptions& options = {});
 
 } // namespace wincompat::pe

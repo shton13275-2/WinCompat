@@ -1,6 +1,7 @@
 #include "wincompat/pe/PELoader.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <utility>
@@ -12,6 +13,10 @@ namespace {
 constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 constexpr std::uint32_t kSectionMemRead = 0x40000000U;
 constexpr std::uint32_t kSectionMemWrite = 0x80000000U;
+constexpr std::size_t kBaseRelocationDirectoryIndex = 5U;
+constexpr std::uint32_t kRelocationAbsolute = 0U;
+constexpr std::uint32_t kRelocationHighLow = 3U;
+constexpr std::uint32_t kAllocationGranularity = 0x10000U;
 
 struct RegionPlan {
     std::uint32_t base{0};
@@ -28,10 +33,146 @@ struct RegionPlan {
     return result;
 }
 
+[[nodiscard]] bool applyBaseRelocations(
+    cpu::Memory32& memory,
+    const ImageMetadata& image,
+    std::uint32_t actualImageBase,
+    std::uint32_t relocationDelta,
+    std::string& error) {
+    if (image.dataDirectories.size() <= kBaseRelocationDirectoryIndex) {
+        if (relocationDelta != 0U) {
+            error = "Image has no base-relocation directory";
+            return false;
+        }
+        return true;
+    }
+
+    const auto directory =
+        image.dataDirectories[kBaseRelocationDirectoryIndex];
+    if ((directory.address == 0U) != (directory.size == 0U)) {
+        error = "Base-relocation directory has an invalid address/size pair";
+        return false;
+    }
+    if (directory.address == 0U) {
+        if (relocationDelta != 0U) {
+            error = "Image has no base-relocation directory";
+            return false;
+        }
+        return true;
+    }
+
+    const auto directoryEnd =
+        static_cast<std::uint64_t>(directory.address) + directory.size;
+    if (directoryEnd > image.sizeOfImage) {
+        error = "Base-relocation directory exceeds SizeOfImage";
+        return false;
+    }
+
+    std::uint64_t cursor = directory.address;
+    while (cursor < directoryEnd) {
+        const auto blockAddress =
+            static_cast<std::uint64_t>(actualImageBase) + cursor;
+        if (blockAddress > std::numeric_limits<std::uint32_t>::max() ||
+            blockAddress + 8U >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<std::uint32_t>::max()) + 1U) {
+            error = "Base-relocation block address exceeds the 32-bit space";
+            return false;
+        }
+
+        std::uint32_t pageRva = 0U;
+        std::uint32_t blockSize = 0U;
+        if (!memory.read32(static_cast<std::uint32_t>(blockAddress), pageRva) ||
+            !memory.read32(static_cast<std::uint32_t>(blockAddress + 4U),
+                           blockSize)) {
+            error = "Base-relocation block is not present in mapped memory";
+            return false;
+        }
+
+        const auto remaining = directoryEnd - cursor;
+        if (blockSize < 8U || ((blockSize - 8U) % 2U) != 0U ||
+            blockSize > remaining) {
+            error = "Base-relocation block has an invalid size";
+            return false;
+        }
+        if ((pageRva & 0x0FFFU) != 0U ||
+            pageRva >= image.sizeOfImage) {
+            error = "Base-relocation block has an invalid page RVA";
+            return false;
+        }
+
+        for (std::uint32_t offset = 8U; offset < blockSize; offset += 2U) {
+            const auto entryAddress = blockAddress + offset;
+            if (entryAddress + 2U >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<std::uint32_t>::max()) + 1U) {
+                error = "Base-relocation entry exceeds the 32-bit space";
+                return false;
+            }
+
+            std::array<std::uint8_t, 2> encodedEntry{};
+            if (!memory.readBytes(
+                    static_cast<std::uint32_t>(entryAddress), encodedEntry)) {
+                error = "Could not read a base-relocation entry";
+                return false;
+            }
+            const auto entry =
+                static_cast<std::uint16_t>(encodedEntry[0]) |
+                static_cast<std::uint16_t>(
+                    static_cast<std::uint16_t>(encodedEntry[1]) << 8U);
+            const auto type = static_cast<std::uint32_t>(entry >> 12U);
+            const auto withinPage =
+                static_cast<std::uint32_t>(entry & 0x0FFFU);
+
+            if (type == kRelocationAbsolute) {
+                continue;
+            }
+            if (type != kRelocationHighLow) {
+                error = "Unsupported PE32 base-relocation type";
+                return false;
+            }
+
+            const auto targetRva =
+                static_cast<std::uint64_t>(pageRva) + withinPage;
+            if (targetRva + 4U > image.sizeOfImage) {
+                error = "Base-relocation target exceeds SizeOfImage";
+                return false;
+            }
+            const auto targetAddress =
+                static_cast<std::uint64_t>(actualImageBase) + targetRva;
+            if (targetAddress >
+                std::numeric_limits<std::uint32_t>::max()) {
+                error = "Base-relocation target exceeds the 32-bit space";
+                return false;
+            }
+
+            std::uint32_t originalValue = 0U;
+            if (!memory.read32(static_cast<std::uint32_t>(targetAddress),
+                               originalValue)) {
+                error = "Base-relocation target is not in mapped memory";
+                return false;
+            }
+            if (relocationDelta != 0U &&
+                !memory.write32(
+                    static_cast<std::uint32_t>(targetAddress),
+                    static_cast<std::uint32_t>(originalValue +
+                                               relocationDelta))) {
+                error = "Could not apply a PE32 HIGHLOW relocation";
+                return false;
+            }
+        }
+
+        cursor += blockSize;
+    }
+
+    return cursor == directoryEnd;
+}
+
 } // namespace
 
 LoadedImage32 loadPE32(std::span<const std::uint8_t> file,
-                       cpu::Memory32& memory) {
+                       cpu::Memory32& memory,
+                       const PE32LoadOptions& options) {
     const auto metadata = loadMetadata(file);
     if (!metadata.valid) {
         return failure(metadata.error.c_str());
@@ -44,17 +185,26 @@ LoadedImage32 loadPE32(std::span<const std::uint8_t> file,
         return failure("PE32 image base exceeds the 32-bit address space");
     }
 
+    const auto preferredBase =
+        static_cast<std::uint32_t>(metadata.image.imageBase);
+    const auto base = options.requestedImageBase.value_or(preferredBase);
+    if (options.requestedImageBase.has_value() &&
+        (base == 0U || (base % kAllocationGranularity) != 0U)) {
+        return failure("Requested PE32 image base must be nonzero and 64 KiB aligned");
+    }
+
     constexpr auto kAddressSpaceEnd =
         static_cast<std::uint64_t>(
             std::numeric_limits<std::uint32_t>::max()) + 1U;
-    const auto imageBase = metadata.image.imageBase;
+    const auto imageBase = static_cast<std::uint64_t>(base);
     const auto imageEnd =
         imageBase + static_cast<std::uint64_t>(metadata.image.sizeOfImage);
     if (imageEnd > kAddressSpaceEnd) {
         return failure("PE32 image range exceeds the 32-bit address space");
     }
 
-    const auto base = static_cast<std::uint32_t>(imageBase);
+    const auto relocationDelta =
+        static_cast<std::uint32_t>(base - preferredBase);
     std::vector<RegionPlan> plans;
     plans.reserve(metadata.image.sections.size() + 1U);
     plans.push_back(RegionPlan{
@@ -185,6 +335,13 @@ LoadedImage32 loadPE32(std::span<const std::uint8_t> file,
                 return failure("Could not copy a PE section into guest memory");
             }
         }
+    }
+
+    std::string relocationError;
+    if (!applyBaseRelocations(memory, metadata.image, base,
+                              relocationDelta, relocationError)) {
+        rollback();
+        return failure(relocationError.c_str());
     }
 
     for (const auto& plan : plans) {
