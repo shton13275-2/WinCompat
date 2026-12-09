@@ -19,7 +19,7 @@ enum class Register32 : std::size_t {
     edi = 7
 };
 
-namespace eflags {
+namespace flags {
 inline constexpr std::uint32_t carry = 1U << 0U;
 inline constexpr std::uint32_t reserved = 1U << 1U;
 inline constexpr std::uint32_t parity = 1U << 2U;
@@ -27,12 +27,12 @@ inline constexpr std::uint32_t auxiliaryCarry = 1U << 4U;
 inline constexpr std::uint32_t zero = 1U << 6U;
 inline constexpr std::uint32_t sign = 1U << 7U;
 inline constexpr std::uint32_t overflow = 1U << 11U;
-} // namespace eflags
+} // namespace flags
 
 struct CpuState32 {
     std::array<std::uint32_t, 8> registers{};
     std::uint32_t eip{0};
-    std::uint32_t eflags{eflags::reserved};
+    std::uint32_t eflags{flags::reserved};
 };
 
 enum class StopReason {
