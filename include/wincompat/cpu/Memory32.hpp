@@ -67,7 +67,6 @@ private:
 };
 
 // A downward-growing 32-bit stack backed by a mapped read/write guest region.
-// The caller can copy stackPointer() into the emulated ESP register.
 class Stack32 {
 public:
     Stack32(Memory32& memory,
@@ -80,9 +79,11 @@ public:
     Stack32& operator=(Stack32&&) = delete;
 
     [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] bool usesMemory(const Memory32& memory) const noexcept;
     [[nodiscard]] std::uint32_t stackPointer() const noexcept;
     [[nodiscard]] bool push32(std::uint32_t value) noexcept;
     [[nodiscard]] bool pop32(std::uint32_t& value) noexcept;
+    [[nodiscard]] bool pop32ToStackPointer() noexcept;
 
 private:
     Memory32* memory_{nullptr};
