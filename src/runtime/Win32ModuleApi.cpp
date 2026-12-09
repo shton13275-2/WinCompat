@@ -80,6 +80,92 @@ struct Definition {
     GuestApiHandler handler;
 };
 
+bool parseForwarder(std::string_view forwarder,
+                     std::string& moduleName,
+                     pe::ImportedSymbol& symbol) {
+    try {
+        if (forwarder.empty() || forwarder.size() > 1024U) {
+            return false;
+        }
+
+        std::size_t separator = std::string_view::npos;
+        for (std::size_t index = 0U; index + 5U <= forwarder.size(); ++index) {
+            if (forwarder[index] != '.') {
+                continue;
+            }
+            const auto matchesDll =
+                std::tolower(static_cast<unsigned char>(forwarder[index + 1U])) == 'd' &&
+                std::tolower(static_cast<unsigned char>(forwarder[index + 2U])) == 'l' &&
+                std::tolower(static_cast<unsigned char>(forwarder[index + 3U])) == 'l' &&
+                forwarder[index + 4U] == '.';
+            if (matchesDll) {
+                separator = index + 4U;
+                break;
+            }
+        }
+        if (separator == std::string_view::npos) {
+            separator = forwarder.find('.');
+        }
+        if (separator == std::string_view::npos ||
+            separator == 0U || separator + 1U >= forwarder.size()) {
+            return false;
+        }
+
+        const auto modulePart = forwarder.substr(0U, separator);
+        const auto procedurePart = forwarder.substr(separator + 1U);
+        if (modulePart.empty() || modulePart.size() > 260U ||
+            modulePart.find_first_of("/\\:") != std::string_view::npos ||
+            procedurePart.empty() || procedurePart.size() > 1024U) {
+            return false;
+        }
+
+        moduleName.assign(modulePart);
+        if (!moduleName.ends_with(".dll") &&
+            !moduleName.ends_with(".DLL")) {
+            moduleName.append(".dll");
+        }
+
+        symbol = pe::ImportedSymbol{};
+        if (procedurePart.front() == '#') {
+            if (procedurePart.size() == 1U) {
+                return false;
+            }
+            std::uint32_t ordinal = 0U;
+            for (std::size_t index = 1U; index < procedurePart.size(); ++index) {
+                const auto character =
+                    static_cast<unsigned char>(procedurePart[index]);
+                if (character < static_cast<unsigned char>('0') ||
+                    character > static_cast<unsigned char>('9')) {
+                    return false;
+                }
+                ordinal = ordinal * 10U +
+                    static_cast<std::uint32_t>(
+                        character - static_cast<unsigned char>('0'));
+                if (ordinal > 0xFFFFU) {
+                    return false;
+                }
+            }
+            if (ordinal == 0U) {
+                return false;
+            }
+            symbol.byOrdinal = true;
+            symbol.ordinal = static_cast<std::uint16_t>(ordinal);
+        } else {
+            for (const char rawCharacter : procedurePart) {
+                const auto character =
+                    static_cast<unsigned char>(rawCharacter);
+                if (character < 0x20U || character > 0x7EU) {
+                    return false;
+                }
+            }
+            symbol.name.assign(procedurePart);
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 } // namespace
 
 GuestModuleManager::GuestModuleManager(
@@ -186,16 +272,119 @@ bool GuestModuleManager::loadLibrary(
     std::string_view path,
     std::uint32_t& moduleHandle,
     std::uint32_t& error) {
+    moduleHandle = 0U;
+    error = 0U;
     std::vector<std::string> transactionModules;
-    if (!loadLibraryInternal(
-            path, moduleHandle, error, transactionModules)) {
+
+    const auto rollbackTransaction = [this, &transactionModules]() {
         for (auto module = transactionModules.rbegin();
              module != transactionModules.rend(); ++module) {
             rollbackLoadedModule(*module);
         }
+    };
+
+    try {
+        if (!loadLibraryInternal(
+                path, moduleHandle, error, transactionModules)) {
+            rollbackTransaction();
+            moduleHandle = 0U;
+            return false;
+        }
+
+        // All modules are staged before resolving forwarders. This lets a
+        // forwarder traverse chains and cycles across the complete graph.
+        for (const auto& moduleName : transactionModules) {
+            const auto* module = findByName(moduleName);
+            if (module == nullptr) {
+                error = kErrorModuleNotFound;
+                rollbackTransaction();
+                moduleHandle = 0U;
+                return false;
+            }
+
+            for (const auto& exported : module->exports) {
+                if (!exported.forwarded) {
+                    continue;
+                }
+
+                pe::ImportedSymbol lookup{};
+                if (!exported.names.empty()) {
+                    lookup.name = exported.names.front();
+                } else if (exported.ordinal != 0U &&
+                           exported.ordinal <= 0xFFFFU) {
+                    lookup.byOrdinal = true;
+                    lookup.ordinal =
+                        static_cast<std::uint16_t>(exported.ordinal);
+                } else {
+                    continue;
+                }
+
+                std::vector<std::string> resolutionPath;
+                std::uint32_t address = 0U;
+                if (!resolveExportAddress(
+                        module->name, lookup, address, error,
+                        resolutionPath)) {
+                    rollbackTransaction();
+                    moduleHandle = 0U;
+                    return false;
+                }
+
+                for (const auto& name : exported.names) {
+                    if (!registry_->registerFunction(
+                            module->name, name, address)) {
+                        error = kErrorBadExeFormat;
+                        rollbackTransaction();
+                        moduleHandle = 0U;
+                        return false;
+                    }
+                }
+                if (exported.ordinal != 0U &&
+                    exported.ordinal <= 0xFFFFU &&
+                    !registry_->registerOrdinal(
+                        module->name,
+                        static_cast<std::uint16_t>(exported.ordinal),
+                        address)) {
+                    error = kErrorBadExeFormat;
+                    rollbackTransaction();
+                    moduleHandle = 0U;
+                    return false;
+                }
+            }
+        }
+
+        // Only bind IATs after every module's forwarded exports have been
+        // registered, so import descriptors can target a forwarded symbol.
+        for (const auto& moduleName : transactionModules) {
+            const auto* module = findByName(moduleName);
+            if (module == nullptr) {
+                error = kErrorModuleNotFound;
+                rollbackTransaction();
+                moduleHandle = 0U;
+                return false;
+            }
+            const auto bound = bindPE32Imports(
+                module->file, module->image, *registry_, *memory_);
+            if (!bound.valid) {
+                error = kErrorProcedureNotFound;
+                for (const auto& unresolved : bound.unresolved) {
+                    if (unresolved.reason ==
+                        ApiLookupStatus::moduleNotRegistered) {
+                        error = kErrorModuleNotFound;
+                        break;
+                    }
+                }
+                rollbackTransaction();
+                moduleHandle = 0U;
+                return false;
+            }
+        }
+    } catch (...) {
+        error = 8U;
+        rollbackTransaction();
         moduleHandle = 0U;
         return false;
     }
+
     return true;
 }
 
@@ -237,6 +426,14 @@ bool GuestModuleManager::loadLibraryInternal(
         moduleHandle = existing->image.imageBase;
         return true;
     }
+    if (registry_->hasModule(moduleName)) {
+        error = kErrorModuleNotFound;
+        return false;
+    }
+    if (modules_.size() >= kMaximumRegisteredModules) {
+        error = 8U;
+        return false;
+    }
 
     const auto metadata = pe::loadMetadata(file);
     if (!metadata.valid ||
@@ -247,14 +444,22 @@ bool GuestModuleManager::loadLibraryInternal(
     }
 
     const auto exports = pe::loadExports(file, metadata.image);
-    if (!exports.valid) {
+    const auto imports = pe::loadImports(file, metadata.image);
+    if (!exports.valid || !imports.valid) {
         error = kErrorBadExeFormat;
         return false;
     }
 
-    if (registry_->hasModule(moduleName)) {
-        error = kErrorModuleNotFound;
-        return false;
+    for (const auto& exported : exports.symbols) {
+        if (exported.forwarded) {
+            std::string targetModule;
+            pe::ImportedSymbol targetSymbol{};
+            if (!parseForwarder(
+                    exported.forwarder, targetModule, targetSymbol)) {
+                error = kErrorBadExeFormat;
+                return false;
+            }
+        }
     }
 
     pe::LoadedImage32 loaded{};
@@ -269,19 +474,19 @@ bool GuestModuleManager::loadLibraryInternal(
     }
 
     bool exportsRegistered = true;
-    for (const auto& symbol : exports.symbols) {
-        if (symbol.forwarded) {
+    for (const auto& exported : exports.symbols) {
+        if (exported.forwarded) {
             continue;
         }
         const auto address64 =
             static_cast<std::uint64_t>(loaded.imageBase) +
-            symbol.functionRva;
+            exported.functionRva;
         if (address64 > std::numeric_limits<std::uint32_t>::max()) {
             exportsRegistered = false;
             break;
         }
         const auto address = static_cast<std::uint32_t>(address64);
-        for (const auto& name : symbol.names) {
+        for (const auto& name : exported.names) {
             if (!registry_->registerFunction(moduleName, name, address)) {
                 exportsRegistered = false;
                 break;
@@ -290,9 +495,9 @@ bool GuestModuleManager::loadLibraryInternal(
         if (!exportsRegistered) {
             break;
         }
-        if (symbol.ordinal != 0U && symbol.ordinal <= 0xFFFFU &&
+        if (exported.ordinal != 0U && exported.ordinal <= 0xFFFFU &&
             !registry_->registerOrdinal(
-                moduleName, static_cast<std::uint16_t>(symbol.ordinal),
+                moduleName, static_cast<std::uint16_t>(exported.ordinal),
                 address)) {
             exportsRegistered = false;
             break;
@@ -306,57 +511,69 @@ bool GuestModuleManager::loadLibraryInternal(
         return false;
     }
 
-    if (registry_->moduleCount() > kMaximumRegisteredModules) {
+    try {
+        LoadedModule record{};
+        record.name = moduleName;
+        record.path = std::move(normalizedPath);
+        record.image = loaded;
+        record.metadata = metadata.image;
+        record.file = std::move(file);
+        record.sizeOfHeaders = metadata.image.sizeOfHeaders;
+        record.exports = exports.symbols;
+        modules_.push_back(std::move(record));
+        try {
+            transactionModules.push_back(moduleName);
+        } catch (...) {
+            modules_.pop_back();
+            throw;
+        }
+    } catch (...) {
         static_cast<void>(registry_->unregisterModule(moduleName));
         rollbackImage(metadata.image, loaded);
         error = 8U;
         return false;
     }
 
-    const auto imports = pe::loadImports(file, metadata.image);
-    if (!imports.valid) {
-        static_cast<void>(registry_->unregisterModule(moduleName));
-        rollbackImage(metadata.image, loaded);
-        error = kErrorBadExeFormat;
-        return false;
-    }
-
-    for (const auto& importedModule : imports.modules) {
-        if (registry_->hasModule(importedModule.name)) {
-            continue;
-        }
-        if (importedModule.name.empty() ||
-            importedModule.name.size() > 260U ||
-            importedModule.name.find_first_of("/\\:") !=
-                std::string::npos) {
-            static_cast<void>(registry_->unregisterModule(moduleName));
-            rollbackImage(metadata.image, loaded);
+    const auto loadDependency = [this, &normalizedPath,
+                                 &transactionModules, &error](
+        std::string_view requestedDependency) {
+        auto dependencyName = moduleNameFromPath(requestedDependency);
+        if (dependencyName.empty() || dependencyName.size() > 260U ||
+            dependencyName.find_first_of("/\\:") != std::string::npos) {
             error = kErrorBadExeFormat;
             return false;
+        }
+        if (dependencyName != "kernel32.dll" &&
+            dependencyName != "kernelbase.dll" &&
+            !dependencyName.ends_with(".dll")) {
+            dependencyName.append(".dll");
+        }
+
+        if (findByName(dependencyName) != nullptr ||
+            registry_->hasModule(dependencyName)) {
+            return true;
         }
 
         std::string siblingPath;
         const auto separator = normalizedPath.find_last_of('/');
         if (separator != std::string::npos) {
             siblingPath = normalizedPath.substr(0U, separator + 1U);
-            siblingPath.append(importedModule.name);
+            siblingPath.append(dependencyName);
         }
 
-        std::string dependencyPath;
         std::vector<std::uint8_t> dependencyBytes;
         std::string dependencyNormalizedPath;
+        std::string dependencyPath;
         if (!siblingPath.empty() &&
             fileSystem_->readWholeFile(
                 siblingPath, dependencyBytes, dependencyNormalizedPath)) {
             dependencyPath = siblingPath;
         } else if (fileSystem_->readWholeFile(
-                       importedModule.name,
+                       dependencyName,
                        dependencyBytes,
                        dependencyNormalizedPath)) {
-            dependencyPath = importedModule.name;
+            dependencyPath = dependencyName;
         } else {
-            static_cast<void>(registry_->unregisterModule(moduleName));
-            rollbackImage(metadata.image, loaded);
             error = kErrorModuleNotFound;
             return false;
         }
@@ -366,46 +583,37 @@ bool GuestModuleManager::loadLibraryInternal(
         if (!loadLibraryInternal(
                 dependencyPath, dependencyHandle, dependencyError,
                 transactionModules)) {
-            static_cast<void>(registry_->unregisterModule(moduleName));
-            rollbackImage(metadata.image, loaded);
             error = dependencyError;
             return false;
         }
-    }
+        return true;
+    };
 
-    const auto bound = bindPE32Imports(file, loaded, *registry_, *memory_);
-    if (!bound.valid) {
-        static_cast<void>(registry_->unregisterModule(moduleName));
-        rollbackImage(metadata.image, loaded);
-        error = kErrorModuleNotFound;
-        return false;
-    }
-
-    try {
-        LoadedModule record{};
-        record.name = moduleName;
-        record.path = std::move(normalizedPath);
-        record.image = loaded;
-        record.sizeOfHeaders = metadata.image.sizeOfHeaders;
-        record.exports = exports.symbols;
-        modules_.push_back(std::move(record));
-        try {
-            transactionModules.push_back(moduleName);
-        } catch (...) {
-            modules_.pop_back();
-            static_cast<void>(registry_->unregisterModule(moduleName));
-            rollbackImage(metadata.image, loaded);
-            error = 8U;
+    // Load all modules referenced by forwarder strings, not just those listed
+    // in the normal import directory.
+    for (const auto& exported : exports.symbols) {
+        if (!exported.forwarded) {
+            continue;
+        }
+        std::string targetModule;
+        pe::ImportedSymbol targetSymbol{};
+        if (!parseForwarder(
+                exported.forwarder, targetModule, targetSymbol) ||
+            !loadDependency(targetModule)) {
+            if (error == 0U) {
+                error = kErrorBadExeFormat;
+            }
             return false;
         }
-    } catch (...) {
-        static_cast<void>(registry_->unregisterModule(moduleName));
-        rollbackImage(metadata.image, loaded);
-        error = 8U;
-        return false;
     }
 
-    moduleHandle = modules_.back().image.imageBase;
+    for (const auto& importedModule : imports.modules) {
+        if (!loadDependency(importedModule.name)) {
+            return false;
+        }
+    }
+
+    moduleHandle = loaded.imageBase;
     return true;
 }
 
@@ -434,6 +642,117 @@ void GuestModuleManager::rollbackLoadedModule(
         static_cast<void>(registry_->unregisterModule(found->name));
     }
     modules_.erase(found);
+}
+
+bool GuestModuleManager::resolveExportAddress(
+    std::string_view moduleName,
+    const pe::ImportedSymbol& symbol,
+    std::uint32_t& address,
+    std::uint32_t& error,
+    std::vector<std::string>& resolutionPath) const {
+    address = 0U;
+    error = 0U;
+
+    const auto normalizedModule = moduleNameFromPath(moduleName);
+    if (normalizedModule.empty()) {
+        error = kErrorModuleNotFound;
+        return false;
+    }
+
+    std::string key;
+    try {
+        key = normalizedModule;
+        key.push_back('!');
+        if (symbol.byOrdinal) {
+            key.push_back('#');
+            key.append(std::to_string(symbol.ordinal));
+        } else {
+            key.append(symbol.name);
+        }
+    } catch (...) {
+        error = 8U;
+        return false;
+    }
+
+    if (resolutionPath.size() >= 32U ||
+        std::find(resolutionPath.begin(), resolutionPath.end(), key) !=
+            resolutionPath.end()) {
+        error = kErrorProcedureNotFound;
+        return false;
+    }
+
+    try {
+        resolutionPath.push_back(key);
+    } catch (...) {
+        error = 8U;
+        return false;
+    }
+
+    const auto popPath = [&resolutionPath]() {
+        resolutionPath.pop_back();
+    };
+
+    const auto* module = findByName(normalizedModule);
+    if (module == nullptr) {
+        if (registry_ == nullptr) {
+            error = kErrorModuleNotFound;
+            popPath();
+            return false;
+        }
+        const auto resolution = registry_->resolve(normalizedModule, symbol);
+        if (resolution.status == ApiLookupStatus::found) {
+            address = resolution.guestAddress;
+            popPath();
+            return true;
+        }
+        error = resolution.status == ApiLookupStatus::moduleNotRegistered
+            ? kErrorModuleNotFound
+            : kErrorProcedureNotFound;
+        popPath();
+        return false;
+    }
+
+    const auto found = std::find_if(
+        module->exports.begin(), module->exports.end(),
+        [&symbol](const pe::ExportedSymbol& exported) {
+            return symbol.byOrdinal
+                ? exported.ordinal == symbol.ordinal
+                : std::find(
+                    exported.names.begin(), exported.names.end(),
+                    symbol.name) != exported.names.end();
+        });
+    if (found == module->exports.end()) {
+        error = kErrorProcedureNotFound;
+        popPath();
+        return false;
+    }
+
+    if (found->forwarded) {
+        std::string targetModule;
+        pe::ImportedSymbol targetSymbol{};
+        if (!parseForwarder(
+                found->forwarder, targetModule, targetSymbol)) {
+            error = kErrorBadExeFormat;
+            popPath();
+            return false;
+        }
+        const bool resolved = resolveExportAddress(
+            targetModule, targetSymbol, address, error, resolutionPath);
+        popPath();
+        return resolved;
+    }
+
+    const auto address64 =
+        static_cast<std::uint64_t>(module->image.imageBase) +
+        found->functionRva;
+    if (address64 > std::numeric_limits<std::uint32_t>::max()) {
+        error = kErrorProcedureNotFound;
+        popPath();
+        return false;
+    }
+    address = static_cast<std::uint32_t>(address64);
+    popPath();
+    return true;
 }
 
 bool GuestModuleManager::getModuleHandle(
@@ -473,24 +792,15 @@ bool GuestModuleManager::getProcAddress(
     procedureAddress = 0U;
     error = 0U;
     if (const auto* module = findByHandle(moduleHandle)) {
-        for (const auto& exported : module->exports) {
-            const bool matches = symbol.byOrdinal
-                ? exported.ordinal == symbol.ordinal
-                : std::find(exported.names.begin(), exported.names.end(),
-                            symbol.name) != exported.names.end();
-            if (matches && !exported.forwarded) {
-                const auto address =
-                    static_cast<std::uint64_t>(module->image.imageBase) +
-                    exported.functionRva;
-                if (address <= std::numeric_limits<std::uint32_t>::max()) {
-                    procedureAddress = static_cast<std::uint32_t>(address);
-                    return true;
-                }
-                break;
-            }
+        try {
+            std::vector<std::string> resolutionPath;
+            return resolveExportAddress(
+                module->name, symbol, procedureAddress, error,
+                resolutionPath);
+        } catch (...) {
+            error = kErrorProcedureNotFound;
+            return false;
         }
-        error = kErrorProcedureNotFound;
-        return false;
     }
 
     std::string_view builtinName;
