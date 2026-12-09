@@ -522,7 +522,7 @@ bool GuestModuleManager::loadLibraryInternal(
     try {
         LoadedModule record{};
         record.name = moduleName;
-        record.path = std::move(normalizedPath);
+        record.path = normalizedPath;
         record.image = loaded;
         record.metadata = metadata.image;
         record.file = std::move(file);
