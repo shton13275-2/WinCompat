@@ -54,6 +54,7 @@ private:
         std::string name;
         std::string path;
         pe::LoadedImage32 image;
+        std::uint32_t sizeOfHeaders{0U};
         std::vector<pe::ExportedSymbol> exports;
     };
 
@@ -63,6 +64,12 @@ private:
         std::uint32_t handle) const noexcept;
     [[nodiscard]] const LoadedModule* findByName(
         std::string_view moduleName) const;
+    [[nodiscard]] bool loadLibraryInternal(
+        std::string_view path,
+        std::uint32_t& moduleHandle,
+        std::uint32_t& error,
+        std::vector<std::string>& transactionModules);
+    void rollbackLoadedModule(std::string_view moduleName) noexcept;
     [[nodiscard]] bool mapImage(
         std::span<const std::uint8_t> file,
         const pe::ImageMetadata& metadata,

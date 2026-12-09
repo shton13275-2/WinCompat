@@ -28,6 +28,7 @@ constexpr std::uint16_t kImageFileDll = 0x2000U;
 constexpr std::uint32_t kBuiltinKernel32Handle = 0x7FFB0000U;
 constexpr std::uint32_t kBuiltinKernelbaseHandle = 0x7FFC0000U;
 constexpr std::uint32_t kMaximumAnsiStringLength = 1024U;
+constexpr std::size_t kMaximumRegisteredModules = 128U;
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
     state.registers[static_cast<std::size_t>(Register32::eax)] = value;
@@ -185,6 +186,24 @@ bool GuestModuleManager::loadLibrary(
     std::string_view path,
     std::uint32_t& moduleHandle,
     std::uint32_t& error) {
+    std::vector<std::string> transactionModules;
+    if (!loadLibraryInternal(
+            path, moduleHandle, error, transactionModules)) {
+        for (auto module = transactionModules.rbegin();
+             module != transactionModules.rend(); ++module) {
+            rollbackLoadedModule(*module);
+        }
+        moduleHandle = 0U;
+        return false;
+    }
+    return true;
+}
+
+bool GuestModuleManager::loadLibraryInternal(
+    std::string_view path,
+    std::uint32_t& moduleHandle,
+    std::uint32_t& error,
+    std::vector<std::string>& transactionModules) {
     moduleHandle = 0U;
     error = 0U;
     if (memory_ == nullptr || fileSystem_ == nullptr || registry_ == nullptr) {
@@ -287,6 +306,73 @@ bool GuestModuleManager::loadLibrary(
         return false;
     }
 
+    if (registry_->moduleCount() > kMaximumRegisteredModules) {
+        static_cast<void>(registry_->unregisterModule(moduleName));
+        rollbackImage(metadata.image, loaded);
+        error = 8U;
+        return false;
+    }
+
+    const auto imports = pe::loadImports(file, metadata.image);
+    if (!imports.valid) {
+        static_cast<void>(registry_->unregisterModule(moduleName));
+        rollbackImage(metadata.image, loaded);
+        error = kErrorBadExeFormat;
+        return false;
+    }
+
+    for (const auto& importedModule : imports.modules) {
+        if (registry_->hasModule(importedModule.name)) {
+            continue;
+        }
+        if (importedModule.name.empty() ||
+            importedModule.name.size() > 260U ||
+            importedModule.name.find_first_of("/\\:") !=
+                std::string::npos) {
+            static_cast<void>(registry_->unregisterModule(moduleName));
+            rollbackImage(metadata.image, loaded);
+            error = kErrorBadExeFormat;
+            return false;
+        }
+
+        std::string siblingPath;
+        const auto separator = normalizedPath.find_last_of('/');
+        if (separator != std::string::npos) {
+            siblingPath = normalizedPath.substr(0U, separator + 1U);
+            siblingPath.append(importedModule.name);
+        }
+
+        std::string dependencyPath;
+        std::vector<std::uint8_t> dependencyBytes;
+        std::string dependencyNormalizedPath;
+        if (!siblingPath.empty() &&
+            fileSystem_->readWholeFile(
+                siblingPath, dependencyBytes, dependencyNormalizedPath)) {
+            dependencyPath = siblingPath;
+        } else if (fileSystem_->readWholeFile(
+                       importedModule.name,
+                       dependencyBytes,
+                       dependencyNormalizedPath)) {
+            dependencyPath = importedModule.name;
+        } else {
+            static_cast<void>(registry_->unregisterModule(moduleName));
+            rollbackImage(metadata.image, loaded);
+            error = kErrorModuleNotFound;
+            return false;
+        }
+
+        std::uint32_t dependencyHandle = 0U;
+        std::uint32_t dependencyError = 0U;
+        if (!loadLibraryInternal(
+                dependencyPath, dependencyHandle, dependencyError,
+                transactionModules)) {
+            static_cast<void>(registry_->unregisterModule(moduleName));
+            rollbackImage(metadata.image, loaded);
+            error = dependencyError;
+            return false;
+        }
+    }
+
     const auto bound = bindPE32Imports(file, loaded, *registry_, *memory_);
     if (!bound.valid) {
         static_cast<void>(registry_->unregisterModule(moduleName));
@@ -300,8 +386,18 @@ bool GuestModuleManager::loadLibrary(
         record.name = moduleName;
         record.path = std::move(normalizedPath);
         record.image = loaded;
+        record.sizeOfHeaders = metadata.image.sizeOfHeaders;
         record.exports = exports.symbols;
         modules_.push_back(std::move(record));
+        try {
+            transactionModules.push_back(moduleName);
+        } catch (...) {
+            modules_.pop_back();
+            static_cast<void>(registry_->unregisterModule(moduleName));
+            rollbackImage(metadata.image, loaded);
+            error = 8U;
+            return false;
+        }
     } catch (...) {
         static_cast<void>(registry_->unregisterModule(moduleName));
         rollbackImage(metadata.image, loaded);
@@ -311,6 +407,33 @@ bool GuestModuleManager::loadLibrary(
 
     moduleHandle = modules_.back().image.imageBase;
     return true;
+}
+
+void GuestModuleManager::rollbackLoadedModule(
+    std::string_view moduleName) noexcept {
+    const auto found = std::find_if(
+        modules_.begin(), modules_.end(),
+        [moduleName](const LoadedModule& module) {
+            return module.name == moduleName;
+        });
+    if (found == modules_.end()) {
+        return;
+    }
+
+    if (memory_ != nullptr) {
+        static_cast<void>(memory_->unmap(
+            found->image.imageBase, found->sizeOfHeaders));
+        for (const auto& section : found->image.sections) {
+            if (section.mappedSize != 0U) {
+                static_cast<void>(memory_->unmap(
+                    section.base, section.mappedSize));
+            }
+        }
+    }
+    if (registry_ != nullptr) {
+        static_cast<void>(registry_->unregisterModule(found->name));
+    }
+    modules_.erase(found);
 }
 
 bool GuestModuleManager::getModuleHandle(

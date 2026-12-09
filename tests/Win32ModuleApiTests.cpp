@@ -37,7 +37,8 @@ void writeText(std::vector<std::uint8_t>& data,std::size_t off,std::string_view 
  for(std::size_t i=0;i<v.size();++i)data[off+i]=static_cast<std::uint8_t>(v[i]);
  data[off+v.size()]=0U;
 }
-std::vector<std::uint8_t> makeDll(){
+std::vector<std::uint8_t> makeDll(
+ std::string_view importedModule={},std::uint32_t imageBase=0x00600000U){
  std::vector<std::uint8_t> b(0x600U,0U);
  b[0]='M';b[1]='Z';writeU32(b,0x3CU,static_cast<std::uint32_t>(kPeOffset));
  b[kPeOffset]='P';b[kPeOffset+1U]='E';
@@ -45,7 +46,7 @@ std::vector<std::uint8_t> makeDll(){
  writeU16(b,kPeOffset+20U,0x00E0U);writeU16(b,kPeOffset+22U,0x210FU);
  writeU16(b,kOptionalOffset,0x010BU);
  writeU32(b,kOptionalOffset+16U,0U);
- writeU32(b,kOptionalOffset+28U,0x00600000U);
+ writeU32(b,kOptionalOffset+28U,imageBase);
  writeU32(b,kOptionalOffset+32U,0x1000U);
  writeU32(b,kOptionalOffset+36U,0x0200U);
  writeU32(b,kOptionalOffset+56U,0x3000U);
@@ -68,18 +69,30 @@ std::vector<std::uint8_t> makeDll(){
  writeU32(b,second+20U,0x0400U);
  writeU32(b,second+36U,0x40000040U);
  // Export directory at RVA 0x2000 / file offset 0x400.
- writeU32(b,0x40CU,0x2080U); // Name
- writeU32(b,0x410U,1U);      // Base ordinal
- writeU32(b,0x414U,1U);      // NumberOfFunctions
- writeU32(b,0x418U,1U);      // NumberOfNames
- writeU32(b,0x41CU,0x2040U); // AddressOfFunctions
- writeU32(b,0x420U,0x2044U); // AddressOfNames
- writeU32(b,0x424U,0x2048U); // AddressOfNameOrdinals
+ writeU32(b,0x40CU,0x2080U);
+ writeU32(b,0x410U,1U);
+ writeU32(b,0x414U,1U);
+ writeU32(b,0x418U,1U);
+ writeU32(b,0x41CU,0x2040U);
+ writeU32(b,0x420U,0x2044U);
+ writeU32(b,0x424U,0x2048U);
  writeU32(b,0x440U,0x1000U);
  writeU32(b,0x444U,0x2090U);
  writeU16(b,0x448U,0U);
  writeText(b,0x480U,"sample.dll");
  writeText(b,0x490U,"SampleFunction");
+ if(!importedModule.empty()){
+  // Import descriptor: module name, lookup thunk, and IAT.
+  writeU32(b,kOptionalOffset+104U,0x2100U);
+  writeU32(b,kOptionalOffset+108U,40U);
+  writeU32(b,0x500U,0x2160U);
+  writeU32(b,0x50CU,0x2140U);
+  writeU32(b,0x510U,0x2180U);
+  writeText(b,0x540U,importedModule);
+  writeU32(b,0x560U,0x21A0U);
+  writeU32(b,0x5A0U,0U); // Import-by-name hint.
+  writeText(b,0x5A2U,"SampleFunction");
+ }
  b[0x200U]=0x90U;
  return b;
 }
@@ -234,7 +247,60 @@ int main(){
   environment.lastError()==runtime::kWin32ErrorInvalidParameter,
   "LoadLibraryA rejects an inaccessible guest path");
 
- ok&=expect(vfs.fileCount()==1U&&vfs.openHandleCount()==0U,
-  "leaves the virtual DLL file persistent with no open setup handles");
+
+ // Automatic dependency loading also supports a circular import graph.
+ const auto addVirtualDll = [&vfs](const char* path,
+                                  const std::vector<std::uint8_t>& image) {
+  std::uint32_t handle=0U,writeError=0U,written=0U;
+  if(!vfs.createFile(path,runtime::kGenericRead|runtime::kGenericWrite,
+                     runtime::kCreateAlways,handle,writeError))return false;
+  const bool stored=vfs.writeFile(handle,image,written,writeError)&&
+                    written==image.size();
+  const bool closed=vfs.closeHandle(handle,writeError);
+  return stored&&closed;
+ };
+ const auto parentImage=makeDll("dep.dll",0x00800000U);
+ const auto dependencyImage=makeDll("parent.dll",0x00700000U);
+ ok&=expect(addVirtualDll("C:\\Apps\\Parent.dll",parentImage)&&
+            addVirtualDll("C:\\Apps\\Dep.dll",dependencyImage),
+            "stores parent and dependency DLLs in the same virtual folder");
+ const char parentPath[]="C:\\Apps\\Parent.dll";
+ const auto parentPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(parentPath),sizeof(parentPath));
+ ok&=expect(memory.writeBytes(kPath,parentPathBytes),
+            "writes the parent DLL path into guest memory");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto parentBase=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&parentBase==0x00800000U,
+            "loads a parent DLL with an imported dependency");
+ std::uint32_t dependencyBase=0U;
+ ok&=expect(modules.getModuleHandle("dep.dll",dependencyBase,error)&&
+            dependencyBase==0x00700000U,
+            "automatically loads a dependency beside its parent DLL");
+ std::uint32_t dependencyImport=0U;
+ ok&=expect(memory.read32(parentBase+0x2180U,dependencyImport)&&
+            dependencyImport==dependencyBase+0x1000U,
+            "binds the parent IAT to the dependency's exported function");
+ ok&=expect(modules.loadedModuleCount()==3U,
+            "loads each DLL in the circular dependency graph only once");
+
+ const auto missingImage=makeDll("missing.dll",0x00900000U);
+ ok&=expect(addVirtualDll("C:\\Apps\\MissingParent.dll",missingImage),
+            "stores a DLL whose dependency is absent");
+ const char missingPath[]="C:\\Apps\\MissingParent.dll";
+ const auto missingPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(missingPath),sizeof(missingPath));
+ ok&=expect(memory.writeBytes(kPath,missingPathBytes),
+            "writes the missing-dependency DLL path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorModuleNotFound,
+            "reports a missing dependency without returning a module handle");
+ ok&=expect(modules.loadedModuleCount()==3U&&
+            !memory.canExecute(0x00901000U,1U),
+            "rolls back the parent mapping when dependency loading fails");
+
+ ok&=expect(vfs.fileCount()==4U&&vfs.openHandleCount()==0U,
+  "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }
