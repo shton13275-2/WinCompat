@@ -29,6 +29,7 @@ endif()
 add_library(wincompat_core
     src/pe/PEParser.cpp
     src/pe/PEImage.cpp
+    src/pe/PELoader.cpp
     src/cpu/X86Interpreter.cpp
     src/cpu/Memory32.cpp
 )
@@ -38,6 +39,9 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(wincompat_tests tests/PEParserTests.cpp)
     target_link_libraries(wincompat_tests PRIVATE wincompat_core)
+
+    add_executable(wincompat_pe_loader_tests tests/PELoaderTests.cpp)
+    target_link_libraries(wincompat_pe_loader_tests PRIVATE wincompat_core)
 
     add_executable(wincompat_cpu_tests tests/CpuInterpreterTests.cpp)
     target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
@@ -50,19 +54,22 @@ if(BUILD_TESTING)
     target_link_libraries(wincompat_cpu_memory_tests PRIVATE wincompat_core)
 
     if(MSVC)
-        foreach(target wincompat_core wincompat_tests wincompat_cpu_tests
-                       wincompat_memory_tests wincompat_cpu_memory_tests)
+        foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
+                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
     else()
-        foreach(target wincompat_core wincompat_tests wincompat_cpu_tests
-                       wincompat_memory_tests wincompat_cpu_memory_tests)
+        foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
+                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
         endforeach()
     endif()
 
     add_test(NAME wincompat_tests COMMAND wincompat_tests)
+    add_test(NAME wincompat_pe_loader_tests COMMAND wincompat_pe_loader_tests)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
     add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
     add_test(NAME wincompat_cpu_memory_tests COMMAND wincompat_cpu_memory_tests)

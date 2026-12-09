@@ -10,6 +10,7 @@ namespace wincompat::cpu {
 struct MemoryPermissions {
     bool readable{true};
     bool writable{true};
+    bool executable{false};
 };
 
 class Memory32 {
@@ -24,6 +25,13 @@ public:
     [[nodiscard]] bool map(std::uint32_t base,
                            std::uint32_t size,
                            MemoryPermissions permissions = {}) noexcept;
+    [[nodiscard]] bool unmap(std::uint32_t base,
+                             std::uint32_t size) noexcept;
+    [[nodiscard]] bool protect(std::uint32_t base,
+                               std::uint32_t size,
+                               MemoryPermissions permissions) noexcept;
+    [[nodiscard]] bool canExecute(std::uint32_t address,
+                                  std::size_t length = 1U) const noexcept;
     [[nodiscard]] bool readBytes(std::uint32_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool writeBytes(std::uint32_t address,

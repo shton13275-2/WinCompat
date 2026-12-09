@@ -17,7 +17,9 @@ Memory32::Memory32(std::size_t capacityBytes)
 bool Memory32::map(std::uint32_t base,
                    std::uint32_t size,
                    MemoryPermissions permissions) noexcept {
-    if (size == 0U || (!permissions.readable && !permissions.writable) ||
+    if (size == 0U ||
+        (!permissions.readable && !permissions.writable &&
+         !permissions.executable) ||
         mappedBytes_ > capacityBytes_) {
         return false;
     }
@@ -55,6 +57,49 @@ bool Memory32::map(std::uint32_t base,
 
     mappedBytes_ += static_cast<std::size_t>(size);
     return true;
+}
+
+bool Memory32::unmap(std::uint32_t base, std::uint32_t size) noexcept {
+    if (size == 0U) {
+        return false;
+    }
+    const auto found = std::find_if(
+        regions_.begin(), regions_.end(),
+        [base, size](const Region& region) {
+            return region.base == base && region.bytes.size() == size;
+        });
+    if (found == regions_.end()) {
+        return false;
+    }
+
+    mappedBytes_ -= found->bytes.size();
+    regions_.erase(found);
+    return true;
+}
+
+bool Memory32::protect(std::uint32_t base,
+                       std::uint32_t size,
+                       MemoryPermissions permissions) noexcept {
+    if (size == 0U) {
+        return false;
+    }
+    const auto found = std::find_if(
+        regions_.begin(), regions_.end(),
+        [base, size](const Region& region) {
+            return region.base == base && region.bytes.size() == size;
+        });
+    if (found == regions_.end()) {
+        return false;
+    }
+
+    found->permissions = permissions;
+    return true;
+}
+
+bool Memory32::canExecute(std::uint32_t address,
+                          std::size_t length) const noexcept {
+    const auto* region = findRegion(address, length);
+    return region != nullptr && region->permissions.executable;
 }
 
 const Memory32::Region* Memory32::findRegion(
@@ -193,7 +238,7 @@ Stack32::Stack32(Memory32& memory,
                   std::numeric_limits<std::uint32_t>::max())) {
         return;
     }
-    if (!memory.map(base, size, MemoryPermissions{true, true})) {
+    if (!memory.map(base, size, MemoryPermissions{true, true, false})) {
         return;
     }
 
