@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata. It has an early, bounded 32-bit x86 interpreter plus guest memory and stack prototypes. The interpreter can now use the guest memory and stack in a bounded execution mode. It does not load or run arbitrary Windows applications.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata. It has a bounded 32-bit x86 interpreter prototype with virtual memory and stack integration. It does not yet load or run arbitrary Windows applications.
 
 ## Goals
 
@@ -13,13 +13,13 @@ An experimental iOS-oriented Windows compatibility layer.
 
 ## Current milestone
 
-The PE inspection layer identifies the executable architecture and reads structural metadata, including the image base, entry-point RVA, alignment and image sizes, standard data directories, and section headers. It checks that section data ranges fit inside the supplied file and rejects several malformed layouts.
+The PE inspection layer identifies executable architecture and reads structural metadata, including image base, entry-point RVA, alignment and image sizes, data directories, and section headers. It rejects a range of malformed layouts.
 
-The 32-bit CPU prototype supports NOP, MOV register/immediate, ADD/SUB/CMP EAX with an immediate, absolute MOV to/from EAX, PUSH/POP registers, PUSH immediate, and short JMP/JZ/JNZ. Arithmetic status flags are updated for ADD/SUB/CMP. Each run has an instruction budget and rejects unsupported or truncated instructions and invalid branch targets.
+The 32-bit CPU prototype supports NOP, immediate MOV, ADD/SUB/CMP, ModRM register and memory operands, MOV between registers and memory, AND/OR/XOR/TEST, PUSH/POP, and short and near JMP/Jcc forms. The ModRM decoder handles register-direct, base-plus-displacement, SIB scaled-index, and absolute disp32 addressing. Effective addresses are checked before guest-memory access. Arithmetic and logic flags support the implemented condition codes. Each run has an instruction budget.
 
-The guest-memory layer provides bounded 32-bit address mappings, read/write permissions, checked byte and 32-bit access, overlap rejection, and an overall allocation limit. The stack layer uses a mapped guest region and implements downward-growing 32-bit pushes and pops with overflow and underflow checks. In memory-aware CPU mode, ESP is initialized from and kept synchronized with the supplied Stack32 object.
+Guest memory provides bounded 32-bit address mappings, read/write permissions, checked access, overlap rejection, and a total allocation limit. Stack32 provides a downward-growing guest stack with PUSH/POP and checked ESP updates. The memory-aware interpreter keeps its ESP register synchronized with the supplied stack.
 
-These are emulator building blocks, not yet a Windows executable runtime. The PE parser and CPU interpreter are not connected to a process loader: PE sections are not mapped, imports are not resolved, and Windows APIs are not implemented.
+These are emulator building blocks, not yet a Windows executable runtime. The PE parser and interpreter are not integrated into a process loader: PE sections are not mapped from an EXE, imports are not resolved, and Windows APIs are not implemented.
 
 ## Build
 
@@ -43,11 +43,11 @@ ctest --test-dir build-sanitize --output-on-failure
 
 The CI workflow builds and tests the portable C++ core on Ubuntu and macOS for pushes, pull requests, and manual runs. Parser, CPU, memory/stack, and CPU-memory integration tests run with sanitizers enabled.
 
-An iOS build workflow will be added after an Xcode project and signing strategy exist. GitHub-hosted macOS runners can compile and test an iOS target, but installing it on a physical iPhone requires Apple signing/provisioning.
+An iOS build workflow will be added after an Xcode project and signing strategy exist. Installing an app on a physical iPhone requires Apple signing/provisioning.
 
 ## Security
 
-Treat all EXE/DLL files as untrusted input. The parser reads and validates metadata. The CPU prototype only interprets its documented instruction subset from an explicit byte buffer; it does not invoke host code or call operating-system APIs. Guest memory stores bytes in bounded host-managed buffers, validates every access against mapped regions and permissions, and does not expose host pointers. The instruction budget and memory capacity constrain work and storage, but these components are not a complete emulator or a security sandbox. Further stages must add carefully validated loader mappings, execution permissions, broader instruction support, and a limited API environment before any Windows executable can run.
+Treat all EXE/DLL files as untrusted input. The parser reads and validates metadata. The interpreter runs only the documented instruction subset from an explicit byte buffer; it never executes guest bytes as host machine code or calls operating-system APIs. ModRM/SIB effective addresses are calculated with checked 32-bit bounds and all data accesses pass through the guest-memory permission checks. The instruction budget and memory capacity constrain work and storage. These components are not a complete emulator or a security sandbox; loader mappings, executable-page policy, broader instruction support, and a limited API environment still require additional design and testing.
 
 ## License
 

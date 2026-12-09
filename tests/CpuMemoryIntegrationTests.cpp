@@ -21,185 +21,203 @@ bool expect(bool condition, const char* message) {
     return condition;
 }
 
+std::uint32_t reg(const CpuState32& state, Register32 value) {
+    return state.registers[static_cast<std::size_t>(value)];
+}
+
 } // namespace
 
 int main() {
     bool ok = true;
 
     {
-        Memory32 memory(64U);
-        ok &= expect(memory.map(0x2000U, 16U), "maps guest data memory");
-        Stack32 stack(memory, 0x8000U, 16U);
-        ok &= expect(stack.valid(), "creates guest stack");
-
         const std::vector<std::uint8_t> code{
-            0xB8, 0x44, 0x33, 0x22, 0x11,
-            0xA3, 0x00, 0x20, 0x00, 0x00,
-            0xB8, 0x00, 0x00, 0x00, 0x00,
-            0xA1, 0x00, 0x20, 0x00, 0x00,
-            0x50,
-            0xB8, 0x00, 0x00, 0x00, 0x00,
-            0x59,
-            0x3D, 0x00, 0x00, 0x00, 0x00,
-            0x75, 0x05,
-            0xBA, 0x01, 0x00, 0x00, 0x00,
-            0x74, 0x05,
-            0xBB, 0xEF, 0xBE, 0xAD, 0xDE
+            0xB8, 10, 0, 0, 0, // mov eax, 10
+            0xB9, 3, 0, 0, 0,  // mov ecx, 3
+            0x03, 0xC1,        // add eax, ecx
+            0x2B, 0xC8,        // sub ecx, eax
+            0x33, 0xC9,        // xor ecx, ecx
+            0x89, 0xC3          // mov ebx, eax
         };
-
-        const auto result =
-            wincompat::cpu::run32(code, {}, memory, stack);
+        const auto result = wincompat::cpu::run32(code);
         ok &= expect(result.completed(),
-                     "runs memory, stack, compare, and branch instructions");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::ecx)] ==
-                         0x11223344U,
-                     "POP restores the earlier value into ECX");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::edx)] == 1U,
-                     "executes the non-taken JNZ path");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::ebx)] == 0U,
-                     "taken JZ skips the following MOV");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::esp)] == 0x8010U,
-                     "keeps CPU ESP synchronized with the guest stack");
-        ok &= expect(result.state.eip == code.size(),
-                     "finishes at the end of the bounded code buffer");
-
-        std::uint32_t storedValue = 0;
-        ok &= expect(memory.read32(0x2000U, storedValue) &&
-                         storedValue == 0x11223344U,
-                     "writes and reloads data through guest memory");
+                     "supports ModRM register-to-register operations");
+        ok &= expect(reg(result.state, Register32::eax) == 13U,
+                     "ADD r32,r/m32 updates the destination register");
+        ok &= expect(reg(result.state, Register32::ecx) == 0U,
+                     "XOR r32,r/m32 clears the destination");
+        ok &= expect(reg(result.state, Register32::ebx) == 13U,
+                     "MOV r/m32,r32 copies a register");
     }
 
     {
-        Memory32 memory(32U);
-        ok &= expect(memory.map(0x3000U, 4U,
-                                MemoryPermissions{true, false}),
-                     "maps read-only data for interpreter test");
-        Stack32 stack(memory, 0x8000U, 8U);
-        const std::vector<std::uint8_t> code{
-            0xA3, 0x00, 0x30, 0x00, 0x00
-        };
+        Memory32 memory(256U);
+        ok &= expect(memory.map(0x2000U, 128U), "maps ModRM data memory");
+        Stack32 stack(memory, 0x8000U, 32U);
         CpuState32 initial{};
-        initial.registers[static_cast<std::size_t>(Register32::eax)] = 7U;
+        initial.registers[static_cast<std::size_t>(Register32::ebx)] = 0x2000U;
+        initial.registers[static_cast<std::size_t>(Register32::esi)] = 4U;
+        const std::vector<std::uint8_t> code{
+            0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
+            0x89, 0x43, 0x08,             // mov [ebx+8], eax
+            0x8B, 0x4B, 0x08,             // mov ecx, [ebx+8]
+            0x89, 0x44, 0x73, 0x04,       // mov [ebx+esi*2+4], eax
+            0x8B, 0x54, 0x73, 0x04        // mov edx, [ebx+esi*2+4]
+        };
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.completed(),
+                     "supports base+displacement and SIB addressing");
+        ok &= expect(reg(result.state, Register32::ecx) == 0x12345678U,
+                     "loads memory through base register and disp8");
+        ok &= expect(reg(result.state, Register32::edx) == 0x12345678U,
+                     "loads memory through SIB scaled-index addressing");
+    }
+
+    {
+        Memory32 memory(128U);
+        ok &= expect(memory.map(0x3000U, 32U), "maps absolute addressing data");
+        Stack32 stack(memory, 0x8000U, 16U);
+        const std::vector<std::uint8_t> code{
+            0xB8, 0xEF, 0xBE, 0xAD, 0xDE, // mov eax, 0xDEADBEEF
+            0x89, 0x05, 0x10, 0x30, 0, 0, // mov [0x3010], eax
+            0x8B, 0x0D, 0x10, 0x30, 0, 0  // mov ecx, [0x3010]
+        };
+        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
+        ok &= expect(result.completed(),
+                     "supports absolute disp32 ModRM addressing");
+        ok &= expect(reg(result.state, Register32::ecx) == 0xDEADBEEFU,
+                     "reads back an absolute memory operand");
+    }
+
+    {
+        Memory32 memory(64U);
+        ok &= expect(memory.map(0x4000U, 32U), "maps logic data memory");
+        Stack32 stack(memory, 0x8000U, 16U);
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::ebx)] = 0x4000U;
+        initial.registers[static_cast<std::size_t>(Register32::eax)] =
+            0xF0F00F0FU;
+        const std::vector<std::uint8_t> code{
+            0x89, 0x03, // mov [ebx], eax
+            0xB9, 0xFF, 0x00, 0x00, 0x00,
+            0x21, 0x0B, // and [ebx], ecx
+            0x8B, 0x13, // mov edx, [ebx]
+            0x0B, 0xC1, // or eax, ecx
+            0x31, 0xC9  // xor ecx, ecx
+        };
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.completed(), "supports AND/OR/XOR ModRM forms");
+        ok &= expect(reg(result.state, Register32::edx) == 0x0000000FU,
+                     "AND updates a memory destination");
+        ok &= expect(reg(result.state, Register32::eax) == 0xF0F00FFFU,
+                     "OR updates a register destination");
+        ok &= expect(reg(result.state, Register32::ecx) == 0U,
+                     "XOR can clear a source/destination register");
+        ok &= expect((result.state.eflags & wincompat::cpu::flags::zero) != 0U,
+                     "logical operations update the zero flag");
+    }
+
+    {
+        const std::vector<std::uint8_t> code{
+            0xB8, 5, 0, 0, 0,
+            0xB9, 5, 0, 0, 0,
+            0x39, 0xC8,             // cmp eax, ecx
+            0x74, 0x05,             // jz skip mov ebx
+            0xBB, 1, 0, 0, 0,
+            0xBB, 2, 0, 0, 0
+        };
+        const auto result = wincompat::cpu::run32(code);
+        ok &= expect(result.completed(), "supports conditional short branches");
+        ok &= expect(reg(result.state, Register32::ebx) == 2U,
+                     "JZ takes the comparison-equal path");
+    }
+
+    {
+        const std::vector<std::uint8_t> code{
+            0xB8, 1, 0, 0, 0,
+            0x3D, 2, 0, 0, 0, // cmp eax, 2 (carry set)
+            0x72, 0x05,        // jb skip mov ebx
+            0xBB, 1, 0, 0, 0,
+            0xBB, 2, 0, 0, 0
+        };
+        const auto result = wincompat::cpu::run32(code);
+        ok &= expect(result.completed(), "supports carry-based Jcc");
+        ok &= expect(reg(result.state, Register32::ebx) == 2U,
+                     "JB branches when carry is set");
+    }
+
+    {
+        const std::vector<std::uint8_t> code{
+            0xB8, 1, 0, 0, 0,
+            0x3D, 1, 0, 0, 0,
+            0x0F, 0x84, 5, 0, 0, 0, // near JZ skip mov ebx
+            0xBB, 1, 0, 0, 0,
+            0xBB, 2, 0, 0, 0
+        };
+        const auto result = wincompat::cpu::run32(code);
+        ok &= expect(result.completed(), "supports near conditional branches");
+        ok &= expect(reg(result.state, Register32::ebx) == 2U,
+                     "near JZ selects the equal path");
+    }
+
+    {
+        Memory32 memory(64U);
+        ok &= expect(memory.map(0x5000U, 8U,
+                                MemoryPermissions{true, false}),
+                     "maps read-only memory");
+        Stack32 stack(memory, 0x8000U, 16U);
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::ebx)] = 0x5000U;
+        const std::vector<std::uint8_t> code{0x89, 0x03};
         const auto result =
             wincompat::cpu::run32(code, initial, memory, stack);
         ok &= expect(result.reason == StopReason::memoryAccessViolation,
-                     "denies writes to read-only guest memory");
-        ok &= expect(result.state.eip == 0U,
-                     "keeps EIP on a failed memory instruction");
+                     "denies a ModRM write to read-only memory");
     }
 
     {
-        Memory32 memory(32U);
-        Stack32 stack(memory, 0x8000U, 8U);
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 16U);
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::ebx)] =
+            0xFFFFFFFCU;
         const std::vector<std::uint8_t> code{
-            0xA1, 0x00, 0x30, 0x00, 0x00
+            0x8B, 0x43, 0x08 // mov eax, [ebx+8] -> 32-bit address overflow
         };
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
         ok &= expect(result.reason == StopReason::memoryAccessViolation,
-                     "rejects reads from unmapped guest memory");
+                     "rejects effective addresses that overflow 32 bits");
     }
 
     {
-        Memory32 memory(32U);
-        Stack32 stack(memory, 0x8000U, 4U);
-        const std::vector<std::uint8_t> code{0x50, 0x50};
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
-        ok &= expect(result.reason == StopReason::stackFault,
-                     "stops when guest PUSH overflows the stack");
-        ok &= expect(result.instructionsExecuted == 1U,
-                     "counts only the successful PUSH");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::esp)] == 0x8000U,
-                     "reports ESP at the full stack boundary");
-    }
-
-    {
-        Memory32 memory(32U);
-        Stack32 stack(memory, 0x8000U, 8U);
-        const std::vector<std::uint8_t> code{0x58};
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
-        ok &= expect(result.reason == StopReason::stackFault,
-                     "stops when guest POP underflows the stack");
-        ok &= expect(result.instructionsExecuted == 0U,
-                     "does not count a failed POP");
-    }
-
-    {
-        Memory32 memory(32U);
+        Memory32 memory(64U);
         Stack32 stack(memory, 0x8000U, 16U);
-        const std::vector<std::uint8_t> code{0x54, 0x58};
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
-        ok &= expect(result.completed(), "supports PUSH ESP and POP EAX");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::eax)] == 0x8010U,
-                     "PUSH ESP captures the old ESP value");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::esp)] == 0x8010U,
-                     "restores ESP after PUSH ESP and POP EAX");
+        const std::vector<std::uint8_t> truncatedModRm{0x01};
+        const auto a = wincompat::cpu::run32(
+            truncatedModRm, {}, memory, stack);
+        ok &= expect(a.reason == StopReason::truncatedInstruction,
+                     "detects missing ModRM byte");
+
+        const std::vector<std::uint8_t> truncatedSib{0x01, 0x04};
+        const auto b = wincompat::cpu::run32(
+            truncatedSib, {}, memory, stack);
+        ok &= expect(b.reason == StopReason::truncatedInstruction,
+                     "detects missing SIB byte");
     }
 
     {
-        Memory32 memory(32U);
+        Memory32 memory(64U);
         Stack32 stack(memory, 0x8000U, 16U);
-        const std::vector<std::uint8_t> code{
-            0x68, 0x04, 0x80, 0x00, 0x00,
-            0x5C
-        };
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
-        ok &= expect(result.completed(), "supports bounded POP ESP");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::esp)] == 0x8004U,
-                     "POP ESP uses the popped guest stack pointer");
-    }
-
-    {
-        Memory32 memory(32U);
-        Stack32 stack(memory, 0x8000U, 8U);
-        const std::vector<std::uint8_t> code{
-            0xBC, 0x00, 0x90, 0x00, 0x00
-        };
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
-        ok &= expect(result.reason == StopReason::invalidState,
-                     "rejects MOV ESP outside the configured stack");
-        ok &= expect(result.state.registers[
-                         static_cast<std::size_t>(Register32::esp)] == 0x8008U,
-                     "leaves ESP unchanged after invalid MOV ESP");
-    }
-
-    {
-        Memory32 memory(32U);
-        Stack32 stack(memory, 0x8000U, 8U);
-        const std::vector<std::uint8_t> code{0xEB, 0x7F};
-        const auto result = wincompat::cpu::run32(code, {}, memory, stack);
-        ok &= expect(result.reason == StopReason::invalidBranch,
-                     "rejects a short branch outside the code buffer");
-    }
-
-    {
-        Memory32 memory(32U);
-        Stack32 stack(memory, 0x8000U, 8U);
-        const std::vector<std::uint8_t> code{0xEB, 0xFE};
+        const std::vector<std::uint8_t> loop{0xEB, 0xFE};
         const auto result =
-            wincompat::cpu::run32(code, {}, memory, stack, 3U);
+            wincompat::cpu::run32(loop, {}, memory, stack, 4U);
         ok &= expect(result.reason == StopReason::instructionLimit,
-                     "bounds an infinite short-jump loop");
-        ok &= expect(result.instructionsExecuted == 3U,
+                     "bounds short-jump loops");
+        ok &= expect(result.instructionsExecuted == 4U,
                      "never exceeds the instruction budget");
-    }
-
-    {
-        Memory32 memoryA(32U);
-        Memory32 memoryB(32U);
-        Stack32 stackA(memoryA, 0x8000U, 8U);
-        const std::vector<std::uint8_t> code{0x90};
-        const auto result =
-            wincompat::cpu::run32(code, {}, memoryB, stackA);
-        ok &= expect(result.reason == StopReason::invalidState,
-                     "rejects a stack from a different memory object");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -12,8 +12,6 @@ struct MemoryPermissions {
     bool writable{true};
 };
 
-// A bounded 32-bit guest address space. It stores guest bytes only; guest
-// addresses are never converted to host pointers.
 class Memory32 {
 public:
     explicit Memory32(std::size_t capacityBytes = 16U * 1024U * 1024U);
@@ -26,14 +24,10 @@ public:
     [[nodiscard]] bool map(std::uint32_t base,
                            std::uint32_t size,
                            MemoryPermissions permissions = {}) noexcept;
-
-    [[nodiscard]] bool readBytes(
-        std::uint32_t address,
-        std::span<std::uint8_t> destination) const noexcept;
-    [[nodiscard]] bool writeBytes(
-        std::uint32_t address,
-        std::span<const std::uint8_t> source) noexcept;
-
+    [[nodiscard]] bool readBytes(std::uint32_t address,
+                                 std::span<std::uint8_t> destination) const noexcept;
+    [[nodiscard]] bool writeBytes(std::uint32_t address,
+                                  std::span<const std::uint8_t> source) noexcept;
     [[nodiscard]] bool read8(std::uint32_t address,
                              std::uint8_t& value) const noexcept;
     [[nodiscard]] bool write8(std::uint32_t address,
@@ -55,18 +49,15 @@ private:
     };
 
     [[nodiscard]] const Region* findRegion(
-        std::uint32_t address,
-        std::size_t length) const noexcept;
+        std::uint32_t address, std::size_t length) const noexcept;
     [[nodiscard]] Region* findRegion(
-        std::uint32_t address,
-        std::size_t length) noexcept;
+        std::uint32_t address, std::size_t length) noexcept;
 
     std::size_t capacityBytes_;
     std::size_t mappedBytes_{0};
     std::vector<Region> regions_;
 };
 
-// A downward-growing 32-bit stack backed by a mapped read/write guest region.
 class Stack32 {
 public:
     Stack32(Memory32& memory,
@@ -81,6 +72,7 @@ public:
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] bool usesMemory(const Memory32& memory) const noexcept;
     [[nodiscard]] std::uint32_t stackPointer() const noexcept;
+    [[nodiscard]] bool setStackPointer(std::uint32_t value) noexcept;
     [[nodiscard]] bool push32(std::uint32_t value) noexcept;
     [[nodiscard]] bool pop32(std::uint32_t& value) noexcept;
     [[nodiscard]] bool pop32ToStackPointer() noexcept;

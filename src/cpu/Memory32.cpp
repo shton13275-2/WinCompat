@@ -193,7 +193,6 @@ Stack32::Stack32(Memory32& memory,
                   std::numeric_limits<std::uint32_t>::max())) {
         return;
     }
-
     if (!memory.map(base, size, MemoryPermissions{true, true})) {
         return;
     }
@@ -216,6 +215,14 @@ std::uint32_t Stack32::stackPointer() const noexcept {
     return stackPointer_;
 }
 
+bool Stack32::setStackPointer(std::uint32_t value) noexcept {
+    if (!valid() || value < base_ || value > top_) {
+        return false;
+    }
+    stackPointer_ = value;
+    return true;
+}
+
 bool Stack32::push32(std::uint32_t value) noexcept {
     if (!valid() || stackPointer_ < base_ + 4U) {
         return false;
@@ -225,7 +232,6 @@ bool Stack32::push32(std::uint32_t value) noexcept {
     if (!memory_->write32(nextStackPointer, value)) {
         return false;
     }
-
     stackPointer_ = nextStackPointer;
     return true;
 }
@@ -240,7 +246,6 @@ bool Stack32::pop32(std::uint32_t& value) noexcept {
     if (!memory_->read32(stackPointer_, poppedValue)) {
         return false;
     }
-
     stackPointer_ += 4U;
     value = poppedValue;
     return true;
@@ -257,7 +262,6 @@ bool Stack32::pop32ToStackPointer() noexcept {
         poppedValue < base_ || poppedValue > top_) {
         return false;
     }
-
     stackPointer_ = poppedValue;
     return true;
 }

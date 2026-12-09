@@ -11,14 +11,8 @@
 namespace wincompat::cpu {
 
 enum class Register32 : std::size_t {
-    eax = 0,
-    ecx = 1,
-    edx = 2,
-    ebx = 3,
-    esp = 4,
-    ebp = 5,
-    esi = 6,
-    edi = 7
+    eax = 0, ecx = 1, edx = 2, ebx = 3,
+    esp = 4, ebp = 5, esi = 6, edi = 7
 };
 
 namespace flags {
@@ -60,16 +54,16 @@ struct ExecutionResult {
     }
 };
 
-// Register-only mode. Supported: NOP, MOV r32, imm32,
-// ADD/SUB EAX, imm32.
+// Register-only mode: NOP, MOV r32,imm32, ADD/SUB EAX,imm32 and
+// ModRM register-to-register operations.
 [[nodiscard]] ExecutionResult run32(
     std::span<const std::uint8_t> code,
     CpuState32 initialState = {},
     std::uint64_t instructionLimit = 100000);
 
-// Bounded machine mode. Adds MOV EAX,[absolute], MOV [absolute],EAX,
-// PUSH/POP r32, PUSH imm32, CMP EAX,imm32, JMP/JZ/JNZ short.
-// All data accesses go through Memory32 and stack operations through Stack32.
+// Bounded guest mode adds ModRM/SIB memory operands, PUSH/POP, CMP,
+// logic instructions, and short/near conditional branches. All data accesses
+// pass through Memory32 and all stack-pointer changes pass through Stack32.
 [[nodiscard]] ExecutionResult run32(
     std::span<const std::uint8_t> code,
     CpuState32 initialState,

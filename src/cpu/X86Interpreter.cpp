@@ -13,6 +13,18 @@ constexpr std::uint32_t kArithmeticFlags =
     flags::carry | flags::parity | flags::auxiliaryCarry |
     flags::zero | flags::sign | flags::overflow;
 
+enum class DecodeStatus {
+    success,
+    truncated,
+    invalidAddress
+};
+
+struct Operand32 {
+    bool isRegister{false};
+    std::size_t registerIndex{0};
+    std::uint32_t address{0};
+};
+
 [[nodiscard]] bool hasRange(std::span<const std::uint8_t> bytes,
                             std::size_t offset,
                             std::size_t length) noexcept {
@@ -26,6 +38,13 @@ constexpr std::uint32_t kArithmeticFlags =
            (static_cast<std::uint32_t>(bytes[offset + 1]) << 8U) |
            (static_cast<std::uint32_t>(bytes[offset + 2]) << 16U) |
            (static_cast<std::uint32_t>(bytes[offset + 3]) << 24U);
+}
+
+[[nodiscard]] std::int64_t signedDisp32(std::uint32_t value) noexcept {
+    if ((value & 0x80000000U) != 0U) {
+        return static_cast<std::int64_t>(value) - 0x100000000LL;
+    }
+    return static_cast<std::int64_t>(value);
 }
 
 [[nodiscard]] bool hasEvenParity(std::uint32_t value) noexcept {
@@ -55,7 +74,6 @@ void updateAddFlags(CpuState32& state,
     state.eflags &= ~kArithmeticFlags;
     state.eflags |= flags::reserved;
     updateCommonFlags(state, result);
-
     if (carryOut) {
         state.eflags |= flags::carry;
     }
@@ -74,7 +92,6 @@ void updateSubFlags(CpuState32& state,
     state.eflags &= ~kArithmeticFlags;
     state.eflags |= flags::reserved;
     updateCommonFlags(state, result);
-
     if (left < right) {
         state.eflags |= flags::carry;
     }
@@ -84,6 +101,175 @@ void updateSubFlags(CpuState32& state,
     if ((((left ^ right) & (left ^ result)) & 0x80000000U) != 0U) {
         state.eflags |= flags::overflow;
     }
+}
+
+void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
+    state.eflags &= ~kArithmeticFlags;
+    state.eflags |= flags::reserved;
+    updateCommonFlags(state, result);
+}
+
+[[nodiscard]] DecodeStatus decodeModRm(
+    std::span<const std::uint8_t> code,
+    std::size_t& cursor,
+    const CpuState32& state,
+    std::size_t& regField,
+    Operand32& rmOperand) noexcept {
+    if (!hasRange(code, cursor, 1U)) {
+        return DecodeStatus::truncated;
+    }
+
+    const auto modRm = code[cursor++];
+    const auto mod = static_cast<std::uint8_t>(modRm >> 6U);
+    regField = static_cast<std::size_t>((modRm >> 3U) & 7U);
+    const auto rm = static_cast<std::uint8_t>(modRm & 7U);
+
+    if (mod == 3U) {
+        rmOperand.isRegister = true;
+        rmOperand.registerIndex = static_cast<std::size_t>(rm);
+        return DecodeStatus::success;
+    }
+
+    rmOperand.isRegister = false;
+    std::int64_t effectiveAddress = 0;
+    bool hasBase = true;
+    bool hasAbsoluteDisplacement = false;
+
+    if (rm == 4U) {
+        if (!hasRange(code, cursor, 1U)) {
+            return DecodeStatus::truncated;
+        }
+        const auto sib = code[cursor++];
+        const auto scale = static_cast<unsigned int>(sib >> 6U);
+        const auto index = static_cast<std::size_t>((sib >> 3U) & 7U);
+        const auto base = static_cast<std::size_t>(sib & 7U);
+
+        if (!(mod == 0U && base == 5U)) {
+            effectiveAddress +=
+                static_cast<std::int64_t>(state.registers[base]);
+        } else {
+            hasBase = false;
+            hasAbsoluteDisplacement = true;
+        }
+
+        if (index != 4U) {
+            const auto scaledIndex =
+                static_cast<std::uint64_t>(state.registers[index]) << scale;
+            effectiveAddress += static_cast<std::int64_t>(scaledIndex);
+        }
+    } else if (mod == 0U && rm == 5U) {
+        hasBase = false;
+        hasAbsoluteDisplacement = true;
+    } else {
+        effectiveAddress =
+            static_cast<std::int64_t>(state.registers[static_cast<std::size_t>(rm)]);
+    }
+
+    if (mod == 0U && !hasBase) {
+        if (!hasRange(code, cursor, 4U)) {
+            return DecodeStatus::truncated;
+        }
+        const auto displacement = readU32(code, cursor);
+        cursor += 4U;
+        effectiveAddress += static_cast<std::int64_t>(displacement);
+    } else if (mod == 1U) {
+        if (!hasRange(code, cursor, 1U)) {
+            return DecodeStatus::truncated;
+        }
+        const auto displacement =
+            static_cast<std::int8_t>(code[cursor++]);
+        effectiveAddress += static_cast<std::int64_t>(displacement);
+    } else if (mod == 2U) {
+        if (!hasRange(code, cursor, 4U)) {
+            return DecodeStatus::truncated;
+        }
+        effectiveAddress += signedDisp32(readU32(code, cursor));
+        cursor += 4U;
+    }
+
+    (void)hasAbsoluteDisplacement;
+    if (effectiveAddress < 0 ||
+        effectiveAddress >
+            static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+        return DecodeStatus::invalidAddress;
+    }
+
+    rmOperand.address = static_cast<std::uint32_t>(effectiveAddress);
+    return DecodeStatus::success;
+}
+
+[[nodiscard]] bool readOperand(const Operand32& operand,
+                               const CpuState32& state,
+                               const Memory32* memory,
+                               std::uint32_t& value) noexcept {
+    if (operand.isRegister) {
+        value = state.registers[operand.registerIndex];
+        return true;
+    }
+    return memory != nullptr && memory->read32(operand.address, value);
+}
+
+[[nodiscard]] bool writeOperand(const Operand32& operand,
+                                CpuState32& state,
+                                Memory32* memory,
+                                Stack32* stack,
+                                std::uint32_t value) noexcept {
+    if (!operand.isRegister) {
+        return memory != nullptr && memory->write32(operand.address, value);
+    }
+
+    if (operand.registerIndex == kEsp && memory != nullptr) {
+        if (stack == nullptr || !stack->setStackPointer(value)) {
+            return false;
+        }
+    }
+    state.registers[operand.registerIndex] = value;
+    return true;
+}
+
+[[nodiscard]] bool conditionIsTrue(std::uint8_t condition,
+                                   std::uint32_t eflags) noexcept {
+    const bool carry = (eflags & flags::carry) != 0U;
+    const bool parity = (eflags & flags::parity) != 0U;
+    const bool zero = (eflags & flags::zero) != 0U;
+    const bool sign = (eflags & flags::sign) != 0U;
+    const bool overflow = (eflags & flags::overflow) != 0U;
+
+    switch (condition & 0x0FU) {
+    case 0x0: return overflow;
+    case 0x1: return !overflow;
+    case 0x2: return carry;
+    case 0x3: return !carry;
+    case 0x4: return zero;
+    case 0x5: return !zero;
+    case 0x6: return carry || zero;
+    case 0x7: return !carry && !zero;
+    case 0x8: return sign;
+    case 0x9: return !sign;
+    case 0xA: return parity;
+    case 0xB: return !parity;
+    case 0xC: return sign != overflow;
+    case 0xD: return sign == overflow;
+    case 0xE: return zero || (sign != overflow);
+    case 0xF: return !zero && (sign == overflow);
+    default: return false;
+    }
+}
+
+[[nodiscard]] bool branchTarget(std::size_t instructionEnd,
+                                std::int64_t displacement,
+                                std::size_t codeSize,
+                                std::uint32_t& target) noexcept {
+    const auto destination =
+        static_cast<std::int64_t>(instructionEnd) + displacement;
+    if (destination < 0 ||
+        destination > static_cast<std::int64_t>(codeSize) ||
+        destination > static_cast<std::int64_t>(
+                          std::numeric_limits<std::uint32_t>::max())) {
+        return false;
+    }
+    target = static_cast<std::uint32_t>(destination);
+    return true;
 }
 
 [[nodiscard]] ExecutionResult failure(CpuState32 state,
@@ -112,7 +298,6 @@ void updateSubFlags(CpuState32& state,
         return failure(initialState, StopReason::invalidState, 0,
                        "Initial EIP is outside the code buffer");
     }
-
     if ((memory == nullptr) != (stack == nullptr)) {
         return failure(initialState, StopReason::invalidState, 0,
                        "Memory and stack must be provided together");
@@ -120,7 +305,7 @@ void updateSubFlags(CpuState32& state,
     if (memory != nullptr) {
         if (!stack->valid() || !stack->usesMemory(*memory)) {
             return failure(initialState, StopReason::invalidState, 0,
-                           "Stack must be valid and mapped in the supplied memory");
+                           "Stack must belong to the supplied guest memory");
         }
         if (initialState.registers[kEsp] == 0U) {
             initialState.registers[kEsp] = stack->stackPointer();
@@ -140,54 +325,54 @@ void updateSubFlags(CpuState32& state,
                            "Instruction budget exhausted");
         }
 
-        const auto instructionOffset = static_cast<std::size_t>(state.eip);
-        const auto opcode = code[instructionOffset];
+        const auto instructionStart = static_cast<std::size_t>(state.eip);
+        std::size_t cursor = instructionStart;
+        const auto opcode = code[cursor++];
 
-        if (opcode == 0x90U) { // NOP
-            ++state.eip;
-        } else if (opcode >= 0xB8U && opcode <= 0xBFU) { // MOV r32, imm32
-            if (!hasRange(code, instructionOffset, 5U)) {
+        if (opcode == 0x90U) {
+            state.eip = static_cast<std::uint32_t>(cursor);
+        } else if (opcode >= 0xB8U && opcode <= 0xBFU) {
+            if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
                                executed, "Truncated MOV immediate");
             }
             const auto registerIndex =
                 static_cast<std::size_t>(opcode - 0xB8U);
-            const auto immediate = readU32(code, instructionOffset + 1U);
+            const auto immediate = readU32(code, cursor);
             if (memory != nullptr && registerIndex == kEsp &&
-                immediate != stack->stackPointer()) {
+                !stack->setStackPointer(immediate)) {
                 return failure(state, StopReason::invalidState, executed,
-                               "MOV ESP,imm is outside the current stack");
+                               "MOV ESP,imm is outside the configured stack");
             }
             state.registers[registerIndex] = immediate;
-            state.eip += 5U;
+            cursor += 4U;
+            state.eip = static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x05U || opcode == 0x2DU || opcode == 0x3DU) {
-            // ADD/SUB/CMP EAX, imm32
-            if (!hasRange(code, instructionOffset, 5U)) {
+            if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
                                executed, "Truncated arithmetic immediate");
             }
-
-            const auto immediate = readU32(code, instructionOffset + 1U);
+            const auto immediate = readU32(code, cursor);
             const auto left = state.registers[kEax];
-            const auto result = static_cast<std::uint32_t>(left - immediate);
+            const auto difference = static_cast<std::uint32_t>(left - immediate);
 
             if (opcode == 0x05U) {
-                const auto wideResult =
+                const auto wideSum =
                     static_cast<std::uint64_t>(left) + immediate;
-                const auto sum = static_cast<std::uint32_t>(wideResult);
+                const auto sum = static_cast<std::uint32_t>(wideSum);
                 state.registers[kEax] = sum;
                 updateAddFlags(state, left, immediate, sum,
-                               (wideResult >> 32U) != 0U);
+                               (wideSum >> 32U) != 0U);
             } else {
-                updateSubFlags(state, left, immediate, result);
+                updateSubFlags(state, left, immediate, difference);
                 if (opcode == 0x2DU) {
-                    state.registers[kEax] = result;
+                    state.registers[kEax] = difference;
                 }
             }
-            state.eip += 5U;
+            cursor += 4U;
+            state.eip = static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0xA1U || opcode == 0xA3U) {
-            // MOV EAX,[moffs32] / MOV [moffs32],EAX
-            if (!hasRange(code, instructionOffset, 5U)) {
+            if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
                                executed, "Truncated absolute memory operand");
             }
@@ -195,7 +380,7 @@ void updateSubFlags(CpuState32& state,
                 return failure(state, StopReason::memoryAccessViolation,
                                executed, "Memory instruction requires guest memory");
             }
-            const auto address = readU32(code, instructionOffset + 1U);
+            const auto address = readU32(code, cursor);
             bool success = false;
             if (opcode == 0xA1U) {
                 std::uint32_t value = 0;
@@ -208,11 +393,100 @@ void updateSubFlags(CpuState32& state,
             }
             if (!success) {
                 return failure(state, StopReason::memoryAccessViolation,
-                               executed, "Guest memory read/write was denied");
+                               executed, "Guest memory access was denied");
             }
-            state.eip += 5U;
+            cursor += 4U;
+            state.eip = static_cast<std::uint32_t>(cursor);
+        } else if (opcode == 0x89U || opcode == 0x8BU ||
+                   opcode == 0x01U || opcode == 0x03U ||
+                   opcode == 0x29U || opcode == 0x2BU ||
+                   opcode == 0x39U || opcode == 0x3BU ||
+                   opcode == 0x21U || opcode == 0x23U ||
+                   opcode == 0x09U || opcode == 0x0BU ||
+                   opcode == 0x31U || opcode == 0x33U ||
+                   opcode == 0x85U) {
+            std::size_t regIndex = 0;
+            Operand32 rmOperand{};
+            const auto decodeStatus =
+                decodeModRm(code, cursor, state, regIndex, rmOperand);
+            if (decodeStatus == DecodeStatus::truncated) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated ModRM/SIB operand");
+            }
+            if (decodeStatus == DecodeStatus::invalidAddress) {
+                return failure(state, StopReason::memoryAccessViolation,
+                               executed, "Effective guest address overflows 32 bits");
+            }
+
+            const Operand32 regOperand{true, regIndex, 0U};
+            const bool isMov = opcode == 0x89U || opcode == 0x8BU;
+            const bool isTest = opcode == 0x85U;
+            const bool regIsDestination =
+                opcode == 0x8BU || opcode == 0x03U || opcode == 0x2BU ||
+                opcode == 0x3BU || opcode == 0x23U || opcode == 0x0BU ||
+                opcode == 0x33U;
+
+            std::uint32_t left = 0;
+            std::uint32_t right = 0;
+            const auto& destination = regIsDestination ? regOperand : rmOperand;
+            const auto& source = regIsDestination ? rmOperand : regOperand;
+
+            if (isMov) {
+                if (opcode == 0x89U) {
+                    left = state.registers[regIndex];
+                    if (!writeOperand(rmOperand, state, memory, stack, left)) {
+                        return failure(state, StopReason::memoryAccessViolation,
+                                       executed, "MOV destination was not writable");
+                    }
+                } else {
+                    if (!readOperand(rmOperand, state, memory, right)) {
+                        return failure(state, StopReason::memoryAccessViolation,
+                                       executed, "MOV source was not readable");
+                    }
+                    if (!writeOperand(regOperand, state, memory, stack, right)) {
+                        return failure(state, StopReason::invalidState, executed,
+                                       "MOV register destination is outside the machine model");
+                    }
+                }
+            } else {
+                if (!readOperand(destination, state, memory, left) ||
+                    !readOperand(source, state, memory, right)) {
+                    return failure(state, StopReason::memoryAccessViolation,
+                                   executed, "ModRM memory operand was not readable");
+                }
+
+                std::uint32_t result = 0;
+                if (opcode == 0x01U || opcode == 0x03U) {
+                    const auto wideSum =
+                        static_cast<std::uint64_t>(left) + right;
+                    result = static_cast<std::uint32_t>(wideSum);
+                    updateAddFlags(state, left, right, result,
+                                   (wideSum >> 32U) != 0U);
+                } else if (opcode == 0x29U || opcode == 0x2BU ||
+                           opcode == 0x39U || opcode == 0x3BU) {
+                    result = static_cast<std::uint32_t>(left - right);
+                    updateSubFlags(state, left, right, result);
+                } else if (opcode == 0x21U || opcode == 0x23U ||
+                           opcode == 0x85U) {
+                    result = left & right;
+                    updateLogicFlags(state, result);
+                } else if (opcode == 0x09U || opcode == 0x0BU) {
+                    result = left | right;
+                    updateLogicFlags(state, result);
+                } else {
+                    result = left ^ right;
+                    updateLogicFlags(state, result);
+                }
+
+                if (!isTest && opcode != 0x39U && opcode != 0x3BU) {
+                    if (!writeOperand(destination, state, memory, stack, result)) {
+                        return failure(state, StopReason::memoryAccessViolation,
+                                       executed, "ModRM destination was not writable");
+                    }
+                }
+            }
+            state.eip = static_cast<std::uint32_t>(cursor);
         } else if (opcode >= 0x50U && opcode <= 0x57U) {
-            // PUSH r32. Capture old ESP when the source is ESP.
             if (stack == nullptr) {
                 return failure(state, StopReason::stackFault, executed,
                                "PUSH requires a guest stack");
@@ -225,9 +499,8 @@ void updateSubFlags(CpuState32& state,
                                "Guest stack overflow");
             }
             state.registers[kEsp] = stack->stackPointer();
-            ++state.eip;
+            state.eip = static_cast<std::uint32_t>(cursor);
         } else if (opcode >= 0x58U && opcode <= 0x5FU) {
-            // POP r32, including the architectural POP ESP behavior.
             if (stack == nullptr) {
                 return failure(state, StopReason::stackFault, executed,
                                "POP requires a guest stack");
@@ -237,7 +510,7 @@ void updateSubFlags(CpuState32& state,
             if (registerIndex == kEsp) {
                 if (!stack->pop32ToStackPointer()) {
                     return failure(state, StopReason::stackFault, executed,
-                                   "Guest stack underflow or invalid popped ESP");
+                                   "Guest stack underflow or invalid POP ESP value");
                 }
                 state.registers[kEsp] = stack->stackPointer();
             } else {
@@ -249,52 +522,81 @@ void updateSubFlags(CpuState32& state,
                 state.registers[registerIndex] = value;
                 state.registers[kEsp] = stack->stackPointer();
             }
-            ++state.eip;
+            state.eip = static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x68U) {
-            // PUSH imm32
-            if (!hasRange(code, instructionOffset, 5U)) {
+            if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
                                executed, "Truncated PUSH immediate");
             }
-            if (stack == nullptr ||
-                !stack->push32(readU32(code, instructionOffset + 1U))) {
+            if (stack == nullptr || !stack->push32(readU32(code, cursor))) {
                 return failure(state, StopReason::stackFault, executed,
                                "Guest stack unavailable or overflowed");
             }
             state.registers[kEsp] = stack->stackPointer();
-            state.eip += 5U;
-        } else if (opcode == 0x74U || opcode == 0x75U || opcode == 0xEBU) {
-            // JZ/JNZ/JMP short rel8
-            if (!hasRange(code, instructionOffset, 2U)) {
+            cursor += 4U;
+            state.eip = static_cast<std::uint32_t>(cursor);
+        } else if ((opcode >= 0x70U && opcode <= 0x7FU) ||
+                   opcode == 0xEBU) {
+            if (!hasRange(code, cursor, 1U)) {
                 return failure(state, StopReason::truncatedInstruction,
                                executed, "Truncated short branch");
             }
-
-            const auto rawDisplacement = code[instructionOffset + 1U];
-            const auto displacement =
-                rawDisplacement < 0x80U
-                    ? static_cast<std::int32_t>(rawDisplacement)
-                    : static_cast<std::int32_t>(rawDisplacement) - 0x100;
-            const bool isZero = (state.eflags & flags::zero) != 0U;
-            const bool takeBranch =
+            const auto displacement = static_cast<std::int8_t>(code[cursor]);
+            ++cursor;
+            const bool take =
                 opcode == 0xEBU ||
-                (opcode == 0x74U && isZero) ||
-                (opcode == 0x75U && !isZero);
-
-            const auto nextOffset =
-                static_cast<std::int64_t>(instructionOffset) + 2;
-            const auto target = nextOffset + displacement;
-            if (takeBranch) {
-                if (target < 0 ||
-                    target > static_cast<std::int64_t>(code.size()) ||
-                    target > static_cast<std::int64_t>(
-                                 std::numeric_limits<std::uint32_t>::max())) {
+                conditionIsTrue(static_cast<std::uint8_t>(opcode & 0x0FU),
+                                state.eflags);
+            std::uint32_t target = 0;
+            if (take) {
+                if (!branchTarget(cursor, displacement, code.size(), target)) {
                     return failure(state, StopReason::invalidBranch, executed,
-                                   "Branch target is outside the code buffer");
+                                   "Short branch target is outside the code buffer");
                 }
-                state.eip = static_cast<std::uint32_t>(target);
+                state.eip = target;
             } else {
-                state.eip += 2U;
+                state.eip = static_cast<std::uint32_t>(cursor);
+            }
+        } else if (opcode == 0xE9U) {
+            if (!hasRange(code, cursor, 4U)) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated near JMP");
+            }
+            const auto displacement = signedDisp32(readU32(code, cursor));
+            cursor += 4U;
+            std::uint32_t target = 0;
+            if (!branchTarget(cursor, displacement, code.size(), target)) {
+                return failure(state, StopReason::invalidBranch, executed,
+                               "Near JMP target is outside the code buffer");
+            }
+            state.eip = target;
+        } else if (opcode == 0x0FU) {
+            if (!hasRange(code, cursor, 1U)) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated two-byte opcode");
+            }
+            const auto secondOpcode = code[cursor++];
+            if (secondOpcode < 0x80U || secondOpcode > 0x8FU) {
+                return failure(state, StopReason::invalidOpcode, executed,
+                               "Unsupported two-byte x86 opcode");
+            }
+            if (!hasRange(code, cursor, 4U)) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated near conditional branch");
+            }
+            const auto displacement = signedDisp32(readU32(code, cursor));
+            cursor += 4U;
+            if (conditionIsTrue(
+                    static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                    state.eflags)) {
+                std::uint32_t target = 0;
+                if (!branchTarget(cursor, displacement, code.size(), target)) {
+                    return failure(state, StopReason::invalidBranch, executed,
+                                   "Near conditional branch target is outside the code buffer");
+                }
+                state.eip = target;
+            } else {
+                state.eip = static_cast<std::uint32_t>(cursor);
             }
         } else {
             return failure(state, StopReason::invalidOpcode, executed,
