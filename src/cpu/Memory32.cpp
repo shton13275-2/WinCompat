@@ -17,10 +17,7 @@ Memory32::Memory32(std::size_t capacityBytes)
 bool Memory32::map(std::uint32_t base,
                    std::uint32_t size,
                    MemoryPermissions permissions) noexcept {
-    if (size == 0U ||
-        (!permissions.readable && !permissions.writable &&
-         !permissions.executable) ||
-        mappedBytes_ > capacityBytes_) {
+    if (size == 0U || mappedBytes_ > capacityBytes_) {
         return false;
     }
 

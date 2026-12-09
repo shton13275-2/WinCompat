@@ -81,9 +81,15 @@ int main() {
                      "allows reads from a read-only region");
         ok &= expect(!memory.write8(0x6000U, 0xFFU),
                      "denies writes to a read-only region");
-        ok &= expect(!memory.map(0x7000U, 8U,
-                                 MemoryPermissions{false, false}),
-                     "rejects a region with no permissions");
+        ok &= expect(memory.map(0x7000U, 8U,
+                                MemoryPermissions{false, false, false}),
+                     "maps a reserved but inaccessible region");
+        ok &= expect(!memory.read8(0x7000U, byte) &&
+                         !memory.write8(0x7000U, 0xFFU) &&
+                         !memory.canExecute(0x7000U),
+                     "denies all access to an inaccessible reservation");
+        ok &= expect(memory.unmap(0x7000U, 8U),
+                     "releases an inaccessible reservation");
     }
 
     {

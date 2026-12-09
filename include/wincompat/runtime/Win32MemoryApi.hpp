@@ -1,0 +1,67 @@
+#pragma once
+#include "wincompat/cpu/Memory32.hpp"
+#include "wincompat/runtime/Win32Api.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace wincompat::runtime {
+inline constexpr std::uint32_t kMemCommit=0x1000U;
+inline constexpr std::uint32_t kMemReserve=0x2000U;
+inline constexpr std::uint32_t kMemDecommit=0x4000U;
+inline constexpr std::uint32_t kMemRelease=0x8000U;
+inline constexpr std::uint32_t kPageNoAccess=0x01U;
+inline constexpr std::uint32_t kPageReadOnly=0x02U;
+inline constexpr std::uint32_t kPageReadWrite=0x04U;
+inline constexpr std::uint32_t kPageExecute=0x10U;
+inline constexpr std::uint32_t kPageExecuteRead=0x20U;
+inline constexpr std::uint32_t kPageExecuteReadWrite=0x40U;
+inline constexpr std::uint32_t kHeapNoSerialize=0x01U;
+inline constexpr std::uint32_t kHeapZeroMemory=0x08U;
+inline constexpr std::size_t kMemoryWin32ApiCount=5U;
+
+class GuestMemoryManager {
+public:
+    explicit GuestMemoryManager(cpu::Memory32& memory,
+                                std::uint32_t allocationBase=0x10000000U) noexcept;
+    [[nodiscard]] bool virtualAlloc(std::uint32_t requestedAddress,
+        std::uint32_t size, std::uint32_t allocationType,
+        std::uint32_t protection, std::uint32_t& allocatedAddress) noexcept;
+    [[nodiscard]] bool virtualFree(std::uint32_t address, std::uint32_t size,
+        std::uint32_t freeType) noexcept;
+    [[nodiscard]] std::uint32_t processHeapHandle() const noexcept;
+    [[nodiscard]] bool heapAlloc(std::uint32_t heapHandle, std::uint32_t flags,
+        std::uint32_t size, std::uint32_t& allocatedAddress) noexcept;
+    [[nodiscard]] bool heapFree(std::uint32_t heapHandle, std::uint32_t flags,
+        std::uint32_t address) noexcept;
+    [[nodiscard]] std::size_t allocationCount() const noexcept;
+private:
+    enum class Kind { virtualMemory, processHeap };
+    struct Allocation {
+        std::uint32_t base{0U};
+        std::uint32_t size{0U};
+        Kind kind{Kind::virtualMemory};
+        bool committed{false};
+    };
+    [[nodiscard]] static bool roundToPage(std::uint32_t size,
+        std::uint32_t& rounded) noexcept;
+    [[nodiscard]] static bool translateProtection(std::uint32_t protection,
+        cpu::MemoryPermissions& permissions) noexcept;
+    [[nodiscard]] Allocation* findAllocation(std::uint32_t base,
+        Kind kind) noexcept;
+    [[nodiscard]] const Allocation* findAllocation(std::uint32_t base,
+        Kind kind) const noexcept;
+    [[nodiscard]] bool allocateNew(std::uint32_t size,
+        cpu::MemoryPermissions permissions, Kind kind, bool committed,
+        std::uint32_t& base) noexcept;
+    cpu::Memory32* memory_{nullptr};
+    std::uint32_t nextAddress_{0x10000000U};
+    std::vector<Allocation> allocations_;
+};
+
+[[nodiscard]] Win32ApiInstallResult registerMemoryWin32Apis(
+    ApiRegistry& registry, GuestApiDispatcher& dispatcher,
+    cpu::Memory32& memory, Win32ApiEnvironment& environment,
+    GuestMemoryManager& memoryManager, std::uint32_t thunkBase);
+} // namespace wincompat::runtime
