@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, parse normal import tables for both formats, map PE32 x86 images into bounded guest memory, apply PE32 HIGHLOW base relocations, bind PE32 imports to registered guest API thunk addresses, and dispatch explicitly registered guest API handlers. Its bounded x86 interpreter can now fetch instructions from executable guest memory and supports CALL/RET. It does not yet load or run arbitrary Windows applications.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, parse normal import tables for both formats, map PE32 x86 images into bounded guest memory, apply PE32 HIGHLOW base relocations, bind PE32 imports to registered guest API thunk addresses, and dispatch explicitly registered guest API handlers. Its bounded x86 interpreter can now fetch instructions from executable guest memory and supports CALL/RET. It has an initial set of ten Win32 APIs, but it does not yet load or run arbitrary Windows applications.
 
 ## Goals
 
@@ -21,13 +21,15 @@ The runtime API registry stores explicit guest thunk addresses for DLL exports b
 
 The guest API dispatcher maps explicitly registered executable guest thunk addresses to trusted compatibility handlers. Handlers receive CPU state and bounded guest memory rather than host pointers from the EXE. The dispatcher validates the CALL return address, runs the handler, applies configured cdecl/stdcall-style stack cleanup, and resumes the guest at the saved return address. A thunk address used for import binding must also be registered with the dispatcher to make that API callable. Unregistered external calls fail rather than jumping to arbitrary addresses.
 
+The first Win32 compatibility set registers ten APIs for both `kernel32.dll` and `kernelbase.dll`: `GetLastError`, `SetLastError`, `GetTickCount`, `GetTickCount64`, `GetCurrentProcessId`, `GetCurrentThreadId`, `IsDebuggerPresent`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`, and `GetSystemTimeAsFileTime`. These handlers use bounded guest-memory reads/writes and explicit guest thunk slots. The current environment models one guest thread, configurable process/thread IDs, a monotonic uptime clock, a 1 GHz performance-counter frequency, and UTC FILETIME values. Heap management, virtual-memory APIs, files, DLL loading, environment variables, console, windows, and networking APIs are not implemented yet.
+
 The CPU prototype supports NOP, immediate MOV, ADD/SUB/CMP, ModRM register and memory operations, AND/OR/XOR/TEST, PUSH/POP, short and near branches, direct and indirect CALL, and RET/RET imm16. The run32FromMemory function fetches a bounded executable code region from guest memory and keeps EIP as an absolute guest address. The current fetch interface snapshots one contiguous executable region per run; code split across separate executable sections and dynamically self-modifying code are not yet handled. The interpreter has an instruction budget.
 
 The PE32 x86 loader maps headers and section contents into bounded guest memory, zero-fills virtual section space without file-backed bytes, checks image/section ranges and overlapping mappings, and applies read/write/execute permissions after copying. Writable-and-executable sections are rejected. Mapping failures roll back regions created by the loader.
 
 The loader can optionally place an image at a requested 64 KiB-aligned base. When the requested base differs from the preferred ImageBase, it parses the base-relocation directory and applies PE32 HIGHLOW relocations. ABSOLUTE entries are treated as padding. Unsupported relocation types, malformed relocation blocks, out-of-image targets, and targets outside mapped memory are rejected. Rebase attempts without a relocation directory fail without leaving partial mappings.
 
-These are still emulator building blocks, not a complete Windows executable runtime. Only explicitly registered guest thunk addresses can be dispatched; no standard Win32 API set is implemented yet. PE32+ x64 execution/import binding, DLL loading, a full process environment, and broad Windows API compatibility remain future work.
+These are still emulator building blocks, not a complete Windows executable runtime. Only explicitly registered guest thunk addresses can be dispatched; broad Win32 API compatibility remains future work. PE32+ x64 execution/import binding, DLL loading, a full process environment, and broader compatibility remain future work.
 
 ## Build
 
@@ -49,7 +51,7 @@ ctest --test-dir build-sanitize --output-on-failure
 
 ## GitHub Actions
 
-The CI workflow builds and tests the portable C++ core on Ubuntu and macOS for pushes, pull requests, and manual runs. Parser, import parser, PE loader, import binder/API registry, API dispatcher, CPU, memory/stack, and CPU-memory integration tests run with sanitizers enabled.
+The CI workflow builds and tests the portable C++ core on Ubuntu and macOS for pushes, pull requests, and manual runs. Parser, import parser, PE loader, import binder/API registry, API dispatcher, core Win32 API, CPU, memory/stack, and CPU-memory integration tests run with sanitizers enabled.
 
 An iOS build workflow will be added after an Xcode project and signing strategy exist. Installing an app on a physical iPhone requires Apple signing/provisioning.
 

@@ -33,6 +33,7 @@ add_library(wincompat_core
     src/runtime/ApiRegistry.cpp
     src/runtime/ImportBinder.cpp
     src/runtime/GuestApiDispatcher.cpp
+    src/runtime/Win32Api.cpp
     src/cpu/X86Interpreter.cpp
     src/cpu/Memory32.cpp
 )
@@ -55,6 +56,9 @@ if(BUILD_TESTING)
     add_executable(wincompat_api_dispatch_tests tests/ApiDispatchTests.cpp)
     target_link_libraries(wincompat_api_dispatch_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_win32_api_tests tests/Win32ApiTests.cpp)
+    target_link_libraries(wincompat_win32_api_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_cpu_tests tests/CpuInterpreterTests.cpp)
     target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
 
@@ -68,15 +72,17 @@ if(BUILD_TESTING)
     if(MSVC)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
-                       wincompat_api_dispatch_tests wincompat_cpu_tests
-                       wincompat_memory_tests wincompat_cpu_memory_tests)
+                       wincompat_api_dispatch_tests wincompat_win32_api_tests
+                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
     else()
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
-                       wincompat_api_dispatch_tests wincompat_cpu_tests
-                       wincompat_memory_tests wincompat_cpu_memory_tests)
+                       wincompat_api_dispatch_tests wincompat_win32_api_tests
+                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
         endforeach()
@@ -89,6 +95,8 @@ if(BUILD_TESTING)
              COMMAND wincompat_import_binding_tests)
     add_test(NAME wincompat_api_dispatch_tests
              COMMAND wincompat_api_dispatch_tests)
+    add_test(NAME wincompat_win32_api_tests
+             COMMAND wincompat_win32_api_tests)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
     add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
     add_test(NAME wincompat_cpu_memory_tests COMMAND wincompat_cpu_memory_tests)
