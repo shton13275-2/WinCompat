@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <utility>
 
 namespace wincompat::pe {
@@ -12,6 +13,12 @@ constexpr std::size_t kCoffHeaderSize = 20;
 constexpr std::size_t kSectionHeaderSize = 40;
 constexpr std::uint16_t kMaximumSectionCount = 96;
 constexpr std::size_t kStandardDirectoryCount = 16;
+constexpr std::size_t kImportDirectoryIndex = 1U;
+constexpr std::size_t kImportDescriptorSize = 20U;
+constexpr std::size_t kMaximumImportModules = 1024U;
+constexpr std::size_t kMaximumImportSymbolsPerModule = 4096U;
+constexpr std::size_t kMaximumTotalImportSymbols = 16384U;
+constexpr std::size_t kMaximumImportStringLength = 1024U;
 
 [[nodiscard]] bool hasRange(std::span<const std::uint8_t> bytes,
                             std::size_t offset,
@@ -44,6 +51,219 @@ constexpr std::size_t kStandardDirectoryCount = 16;
     ImageMetadataResult result{};
     result.error = message;
     return result;
+}
+
+[[nodiscard]] ImportTableResult importFailure(const char* message) {
+    ImportTableResult result{};
+    result.error = message;
+    return result;
+}
+
+[[nodiscard]] bool rvaToFileOffset(
+    std::span<const std::uint8_t> bytes,
+    const ImageMetadata& image,
+    std::uint32_t rva,
+    std::size_t length,
+    std::size_t& fileOffset) {
+    const auto rvaEnd =
+        static_cast<std::uint64_t>(rva) + static_cast<std::uint64_t>(length);
+    if (length == 0U || rvaEnd > image.sizeOfImage) {
+        return false;
+    }
+
+    if (rva < image.sizeOfHeaders) {
+        if (rvaEnd > image.sizeOfHeaders) {
+            return false;
+        }
+        const auto candidate = static_cast<std::size_t>(rva);
+        if (!hasRange(bytes, candidate, length)) {
+            return false;
+        }
+        fileOffset = candidate;
+        return true;
+    }
+
+    bool found = false;
+    std::size_t candidateOffset = 0U;
+    for (const auto& section : image.sections) {
+        if (rva < section.virtualAddress) {
+            continue;
+        }
+        const auto delta =
+            static_cast<std::uint64_t>(rva - section.virtualAddress);
+        if (delta >= section.rawDataSize ||
+            static_cast<std::uint64_t>(length) >
+                static_cast<std::uint64_t>(section.rawDataSize) - delta) {
+            continue;
+        }
+
+        const auto candidate =
+            static_cast<std::uint64_t>(section.rawDataOffset) + delta;
+        if (candidate > static_cast<std::uint64_t>(bytes.size()) ||
+            !hasRange(bytes, static_cast<std::size_t>(candidate), length) ||
+            found) {
+            return false;
+        }
+        candidateOffset = static_cast<std::size_t>(candidate);
+        found = true;
+    }
+
+    if (!found) {
+        return false;
+    }
+    fileOffset = candidateOffset;
+    return true;
+}
+
+[[nodiscard]] bool readRvaU16(std::span<const std::uint8_t> bytes,
+                              const ImageMetadata& image,
+                              std::uint32_t rva,
+                              std::uint16_t& value) {
+    std::size_t offset = 0U;
+    if (!rvaToFileOffset(bytes, image, rva, 2U, offset)) {
+        return false;
+    }
+    value = readU16(bytes, offset);
+    return true;
+}
+
+[[nodiscard]] bool readRvaU32(std::span<const std::uint8_t> bytes,
+                              const ImageMetadata& image,
+                              std::uint32_t rva,
+                              std::uint32_t& value) {
+    std::size_t offset = 0U;
+    if (!rvaToFileOffset(bytes, image, rva, 4U, offset)) {
+        return false;
+    }
+    value = readU32(bytes, offset);
+    return true;
+}
+
+[[nodiscard]] bool readRvaU64(std::span<const std::uint8_t> bytes,
+                              const ImageMetadata& image,
+                              std::uint32_t rva,
+                              std::uint64_t& value) {
+    std::size_t offset = 0U;
+    if (!rvaToFileOffset(bytes, image, rva, 8U, offset)) {
+        return false;
+    }
+    value = readU64(bytes, offset);
+    return true;
+}
+
+[[nodiscard]] bool readRvaString(std::span<const std::uint8_t> bytes,
+                                 const ImageMetadata& image,
+                                 std::uint32_t rva,
+                                 std::string& value) {
+    value.clear();
+    for (std::size_t index = 0; index < kMaximumImportStringLength; ++index) {
+        const auto currentRva =
+            static_cast<std::uint64_t>(rva) + index;
+        if (currentRva > std::numeric_limits<std::uint32_t>::max()) {
+            return false;
+        }
+        std::size_t offset = 0U;
+        if (!rvaToFileOffset(bytes, image,
+                             static_cast<std::uint32_t>(currentRva),
+                             1U, offset)) {
+            return false;
+        }
+        const auto character = bytes[offset];
+        if (character == 0U) {
+            return !value.empty();
+        }
+        value.push_back(static_cast<char>(character));
+    }
+    return false;
+}
+
+[[nodiscard]] bool readImportThunks(
+    std::span<const std::uint8_t> bytes,
+    const ImageMetadata& image,
+    std::uint32_t lookupTableRva,
+    ImportedModule& module,
+    std::size_t& totalSymbolCount,
+    const char*& error) {
+    const bool is64Bit = image.architecture == Architecture::x64;
+    const std::uint32_t entrySize = is64Bit ? 8U : 4U;
+    const std::uint64_t ordinalFlag =
+        std::uint64_t{1} << (entrySize * 8U - 1U);
+    bool terminated = false;
+
+    for (std::size_t index = 0;
+         index < kMaximumImportSymbolsPerModule; ++index) {
+        const auto entryRva64 =
+            static_cast<std::uint64_t>(lookupTableRva) +
+            static_cast<std::uint64_t>(index) * entrySize;
+        if (entryRva64 > std::numeric_limits<std::uint32_t>::max()) {
+            error = "Import lookup table exceeds the 32-bit RVA space";
+            return false;
+        }
+
+        std::uint64_t value = 0U;
+        if (is64Bit) {
+            if (!readRvaU64(bytes, image,
+                            static_cast<std::uint32_t>(entryRva64), value)) {
+                error = "Import lookup table is not fully file-backed";
+                return false;
+            }
+        } else {
+            std::uint32_t value32 = 0U;
+            if (!readRvaU32(bytes, image,
+                            static_cast<std::uint32_t>(entryRva64), value32)) {
+                error = "Import lookup table is not fully file-backed";
+                return false;
+            }
+            value = value32;
+        }
+
+        if (value == 0U) {
+            terminated = true;
+            break;
+        }
+
+        ImportedSymbol symbol{};
+        if ((value & ordinalFlag) != 0U) {
+            if ((value & ~(ordinalFlag | 0xFFFFULL)) != 0U) {
+                error = "Import ordinal entry contains unsupported bits";
+                return false;
+            }
+            symbol.byOrdinal = true;
+            symbol.ordinal = static_cast<std::uint16_t>(value & 0xFFFFU);
+            if (symbol.ordinal == 0U) {
+                error = "Import ordinal must be nonzero";
+                return false;
+            }
+        } else {
+            if (value > std::numeric_limits<std::uint32_t>::max() ||
+                value + 2U >
+                    std::numeric_limits<std::uint32_t>::max()) {
+                error = "Import-by-name RVA exceeds the 32-bit address space";
+                return false;
+            }
+            const auto nameRva = static_cast<std::uint32_t>(value);
+            if (!readRvaU16(bytes, image, nameRva, symbol.hint)) {
+                error = "Import-by-name hint is not file-backed";
+                return false;
+            }
+            if (!readRvaString(bytes, image, nameRva + 2U, symbol.name)) {
+                error = "Import-by-name string is invalid or unterminated";
+                return false;
+            }
+        }
+        if (totalSymbolCount >= kMaximumTotalImportSymbols) {
+            error = "Total import symbol count exceeds the supported limit";
+            return false;
+        }
+        module.symbols.push_back(std::move(symbol));
+        ++totalSymbolCount;
+    }
+
+    if (!terminated) {
+        error = "Import lookup table has no terminator or exceeds the symbol limit";
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -186,6 +406,105 @@ ImageMetadataResult loadMetadata(std::span<const std::uint8_t> bytes) {
     ImageMetadataResult result{};
     result.valid = true;
     result.image = std::move(image);
+    return result;
+}
+
+ImportTableResult loadImports(std::span<const std::uint8_t> bytes,
+                              const ImageMetadata& image) {
+    if (image.architecture != Architecture::x86 &&
+        image.architecture != Architecture::x64) {
+        return importFailure("Unsupported image architecture for import parsing");
+    }
+    if (image.dataDirectories.size() <= kImportDirectoryIndex) {
+        ImportTableResult result{};
+        result.valid = true;
+        return result;
+    }
+
+    const auto directory = image.dataDirectories[kImportDirectoryIndex];
+    if ((directory.address == 0U) != (directory.size == 0U)) {
+        return importFailure("Import directory has an invalid address/size pair");
+    }
+    if (directory.address == 0U) {
+        ImportTableResult result{};
+        result.valid = true;
+        return result;
+    }
+    if (static_cast<std::uint64_t>(directory.address) + directory.size >
+        image.sizeOfImage) {
+        return importFailure("Import directory exceeds SizeOfImage");
+    }
+    if (directory.size < kImportDescriptorSize) {
+        return importFailure("Import directory is too small for a descriptor");
+    }
+
+    ImportTableResult result{};
+    const auto descriptorCountLimit =
+        static_cast<std::size_t>(directory.size) / kImportDescriptorSize;
+    bool foundTerminator = false;
+    std::size_t totalSymbolCount = 0U;
+
+    for (std::size_t descriptorIndex = 0;
+         descriptorIndex < descriptorCountLimit; ++descriptorIndex) {
+        if (result.modules.size() >= kMaximumImportModules) {
+            return importFailure("Import module count exceeds the supported limit");
+        }
+
+        const auto descriptorRva64 =
+            static_cast<std::uint64_t>(directory.address) +
+            descriptorIndex * kImportDescriptorSize;
+        if (descriptorRva64 > std::numeric_limits<std::uint32_t>::max()) {
+            return importFailure("Import descriptor RVA exceeds 32-bit space");
+        }
+        const auto descriptorRva =
+            static_cast<std::uint32_t>(descriptorRva64);
+        std::uint32_t originalFirstThunk = 0U;
+        std::uint32_t timeDateStamp = 0U;
+        std::uint32_t forwarderChain = 0U;
+        std::uint32_t nameRva = 0U;
+        std::uint32_t firstThunk = 0U;
+        if (!readRvaU32(bytes, image, descriptorRva, originalFirstThunk) ||
+            !readRvaU32(bytes, image, descriptorRva + 4U, timeDateStamp) ||
+            !readRvaU32(bytes, image, descriptorRva + 8U, forwarderChain) ||
+            !readRvaU32(bytes, image, descriptorRva + 12U, nameRva) ||
+            !readRvaU32(bytes, image, descriptorRva + 16U, firstThunk)) {
+            return importFailure("Import descriptor is not fully file-backed");
+        }
+
+        if (originalFirstThunk == 0U && timeDateStamp == 0U &&
+            forwarderChain == 0U && nameRva == 0U && firstThunk == 0U) {
+            foundTerminator = true;
+            break;
+        }
+        if (nameRva == 0U || firstThunk == 0U ||
+            nameRva >= image.sizeOfImage ||
+            firstThunk >= image.sizeOfImage) {
+            return importFailure("Import descriptor contains an invalid RVA");
+        }
+
+        ImportedModule module{};
+        if (!readRvaString(bytes, image, nameRva, module.name)) {
+            return importFailure("Imported module name is invalid or unterminated");
+        }
+        module.lookupTableRva =
+            originalFirstThunk == 0U ? firstThunk : originalFirstThunk;
+        module.addressTableRva = firstThunk;
+        if (module.lookupTableRva >= image.sizeOfImage) {
+            return importFailure("Import lookup table RVA exceeds SizeOfImage");
+        }
+
+        const char* thunkError = nullptr;
+        if (!readImportThunks(bytes, image, module.lookupTableRva,
+                              module, totalSymbolCount, thunkError)) {
+            return importFailure(thunkError);
+        }
+        result.modules.push_back(std::move(module));
+    }
+
+    if (!foundTerminator) {
+        return importFailure("Import descriptor table has no null terminator");
+    }
+    result.valid = true;
     return result;
 }
 
