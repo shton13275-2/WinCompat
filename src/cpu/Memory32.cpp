@@ -60,18 +60,54 @@ bool Memory32::unmap(std::uint32_t base, std::uint32_t size) noexcept {
     if (size == 0U) {
         return false;
     }
-    const auto found = std::find_if(
-        regions_.begin(), regions_.end(),
-        [base, size](const Region& region) {
-            return region.base == base && region.bytes.size() == size;
-        });
-    if (found == regions_.end()) {
+    const auto begin = static_cast<std::uint64_t>(base);
+    const auto end = begin + static_cast<std::uint64_t>(size);
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
         return false;
     }
 
-    mappedBytes_ -= found->bytes.size();
-    regions_.erase(found);
-    return true;
+    try {
+        std::vector<std::size_t> selected;
+        auto cursor = begin;
+        while (cursor < end) {
+            std::size_t regionIndex = regions_.size();
+            std::uint64_t regionEnd = cursor;
+            for (std::size_t index = 0U; index < regions_.size(); ++index) {
+                const auto regionBegin =
+                    static_cast<std::uint64_t>(regions_[index].base);
+                if (regionBegin == cursor) {
+                    regionIndex = index;
+                    regionEnd = regionBegin +
+                        static_cast<std::uint64_t>(regions_[index].bytes.size());
+                    break;
+                }
+            }
+            if (regionIndex == regions_.size() || regionEnd > end) {
+                return false;
+            }
+            selected.push_back(regionIndex);
+            cursor = regionEnd;
+        }
+        if (cursor != end) {
+            return false;
+        }
+
+        // Erase from the highest vector index so earlier indices remain valid.
+        std::sort(selected.begin(), selected.end(),
+                  [](std::size_t left, std::size_t right) {
+                      return left > right;
+                  });
+        for (const auto index : selected) {
+            regions_.erase(
+                regions_.begin() + static_cast<std::ptrdiff_t>(index));
+        }
+        mappedBytes_ -= static_cast<std::size_t>(size);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool Memory32::protect(std::uint32_t base,

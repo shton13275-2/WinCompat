@@ -201,6 +201,10 @@ int main() {
                          memory.read32(0xB000U, value) &&
                          value == 0xCAFEBABEU,
                      "restores a range spanning adjacent regions");
+        ok &= expect(memory.unmap(0xB000U, 4U) &&
+                         memory.mappedBytes() == 0U &&
+                         memory.regionCount() == 0U,
+                     "unmaps an allocation after protection split its regions");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
