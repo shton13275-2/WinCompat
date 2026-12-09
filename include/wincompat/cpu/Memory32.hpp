@@ -18,6 +18,11 @@ class Memory32 {
 public:
     explicit Memory32(std::size_t capacityBytes = 16U * 1024U * 1024U);
 
+    Memory32(const Memory32&) = delete;
+    Memory32& operator=(const Memory32&) = delete;
+    Memory32(Memory32&&) = delete;
+    Memory32& operator=(Memory32&&) = delete;
+
     [[nodiscard]] bool map(std::uint32_t base,
                            std::uint32_t size,
                            MemoryPermissions permissions = {}) noexcept;
@@ -68,6 +73,11 @@ public:
     Stack32(Memory32& memory,
             std::uint32_t base,
             std::uint32_t size) noexcept;
+
+    Stack32(const Stack32&) = delete;
+    Stack32& operator=(const Stack32&) = delete;
+    Stack32(Stack32&&) = delete;
+    Stack32& operator=(Stack32&&) = delete;
 
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] std::uint32_t stackPointer() const noexcept;
