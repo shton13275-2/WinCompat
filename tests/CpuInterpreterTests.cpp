@@ -13,7 +13,7 @@ using wincompat::cpu::StopReason;
 
 bool expect(bool condition, const char* message) {
     if (!condition) {
-        std::cerr << "FAILED: " << message << '\\n';
+        std::cerr << "FAILED: " << message << '\n';
     }
     return condition;
 }
@@ -57,10 +57,10 @@ int main() {
                          0x80000000U,
                      "ADD wraps as a 32-bit operation");
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::overflow) != 0U,
+                      wincompat::cpu::flags::overflow) != 0U,
                      "ADD sets signed overflow");
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::sign) != 0U,
+                      wincompat::cpu::flags::sign) != 0U,
                      "ADD sets sign flag");
     }
 
@@ -76,10 +76,10 @@ int main() {
                          0xFFFFFFFFU,
                      "SUB wraps as a 32-bit operation");
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::carry) != 0U,
+                      wincompat::cpu::flags::carry) != 0U,
                      "SUB sets borrow/carry flag");
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::sign) != 0U,
+                      wincompat::cpu::flags::sign) != 0U,
                      "SUB sets sign flag");
     }
 
@@ -90,10 +90,10 @@ int main() {
         };
         const auto result = wincompat::cpu::run32(code);
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::zero) != 0U,
+                      wincompat::cpu::flags::zero) != 0U,
                      "ADD sets zero flag");
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::parity) != 0U,
+                      wincompat::cpu::flags::parity) != 0U,
                      "ADD sets even parity flag");
     }
 
@@ -153,8 +153,8 @@ int main() {
 
     {
         const std::vector<std::uint8_t> code{
-            0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
-            0x05, 0xFF, 0xFF, 0xFF, 0xFF  // add eax, -1
+            0xB8, 0x01, 0x00, 0x00, 0x00,
+            0x05, 0xFF, 0xFF, 0xFF, 0xFF
         };
         const auto result = wincompat::cpu::run32(code);
         ok &= expect(result.completed(), "runs arithmetic to zero");
@@ -162,7 +162,7 @@ int main() {
                          static_cast<std::size_t>(Register32::eax)] == 0U,
                      "arithmetic result is zero");
         ok &= expect((result.state.eflags &
-                      wincompat::cpu::eflags::zero) != 0U,
+                      wincompat::cpu::flags::zero) != 0U,
                      "arithmetic sets zero flag");
     }
 
