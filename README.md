@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata. It does not execute Windows programs.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata. It also has an early, bounded 32-bit x86 interpreter prototype for a small instruction subset. It does not load or execute Windows programs.
 
 ## Goals
 
@@ -15,7 +15,9 @@ An experimental iOS-oriented Windows compatibility layer.
 
 The PE inspection layer identifies the executable architecture and reads structural metadata, including the image base, entry-point RVA, alignment and image sizes, standard data directories, and section headers. It checks that section data ranges fit inside the supplied file and rejects several malformed layouts.
 
-This is metadata inspection only. It does not map sections into memory, resolve imported functions, or execute code.
+The CPU prototype executes a deliberately small 32-bit x86 subset from an explicitly supplied byte buffer: NOP, MOV register/immediate, ADD EAX/immediate, and SUB EAX/immediate. It maintains virtual general-purpose registers, EIP, and the arithmetic flags used by those operations. Each run has an instruction budget and rejects unsupported or truncated instructions.
+
+This is not yet a Windows executable runtime. The PE parser and CPU interpreter are not connected: PE sections are not mapped, imports are not resolved, and Windows APIs are not implemented.
 
 ## Build
 
@@ -27,15 +29,23 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+For AddressSanitizer and UndefinedBehaviorSanitizer on Clang or GCC:
+
+```sh
+cmake -S . -B build-sanitize -DCMAKE_BUILD_TYPE=Debug -DWINCOMPAT_ENABLE_SANITIZERS=ON
+cmake --build build-sanitize --parallel
+ctest --test-dir build-sanitize --output-on-failure
+```
+
 ## GitHub Actions
 
-The CI workflow builds and tests the portable C++ core on Ubuntu and macOS for pushes, pull requests, and manual runs.
+The CI workflow builds and tests the portable C++ core on Ubuntu and macOS for pushes, pull requests, and manual runs. Both the PE parser tests and CPU interpreter tests run with sanitizers enabled.
 
 An iOS build workflow will be added after an Xcode project and signing strategy exist. GitHub-hosted macOS runners can compile and test an iOS target, but installing it on a physical iPhone requires Apple signing/provisioning.
 
 ## Security
 
-Treat all EXE/DLL files as untrusted input. The current parser reads and validates metadata; it is not a sandbox or execution environment. Do not add executable loading or execution until memory boundaries, API isolation, resource limits, and process isolation have been designed.
+Treat all EXE/DLL files as untrusted input. The parser reads and validates metadata. The CPU prototype only interprets its documented instruction subset in virtual registers; it does not invoke host code, access host memory through emulated instructions, or call operating-system APIs. The instruction budget limits work per run, but this prototype is not a complete emulator or a security sandbox. Do not connect arbitrary PE loading, memory operands, system calls, or Win32 API execution until memory isolation, API permissions, and resource limits have been designed and reviewed.
 
 ## License
 
