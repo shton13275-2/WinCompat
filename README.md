@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** project scaffold only. This repository does not yet execute Windows programs.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata. It does not execute Windows programs.
 
 ## Goals
 
@@ -13,7 +13,9 @@ An experimental iOS-oriented Windows compatibility layer.
 
 ## Current milestone
 
-The first milestone is a bounds-checked PE header inspector. It identifies the PE machine type and optional-header format; it does not load or execute the file.
+The PE inspection layer identifies the executable architecture and reads structural metadata, including the image base, entry-point RVA, alignment and image sizes, standard data directories, and section headers. It checks that section data ranges fit inside the supplied file and rejects several malformed layouts.
+
+This is metadata inspection only. It does not map sections into memory, resolve imported functions, or execute code.
 
 ## Build
 
@@ -33,7 +35,7 @@ An iOS build workflow will be added after an Xcode project and signing strategy 
 
 ## Security
 
-Treat all EXE/DLL files as untrusted input. The current parser only reads header metadata and is not a sandbox or execution environment. Do not add executable loading or execution until memory boundaries, API isolation, resource limits, and process isolation have been designed.
+Treat all EXE/DLL files as untrusted input. The current parser reads and validates metadata; it is not a sandbox or execution environment. Do not add executable loading or execution until memory boundaries, API isolation, resource limits, and process isolation have been designed.
 
 ## License
 
