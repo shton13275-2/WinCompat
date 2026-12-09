@@ -1,7 +1,7 @@
 #include "wincompat/cpu/Memory32.hpp"
 
-#include <array>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -17,7 +17,8 @@ Memory32::Memory32(std::size_t capacityBytes)
 bool Memory32::map(std::uint32_t base,
                    std::uint32_t size,
                    MemoryPermissions permissions) noexcept {
-    if (size == 0U || (!permissions.readable && !permissions.writable)) {
+    if (size == 0U || (!permissions.readable && !permissions.writable) ||
+        mappedBytes_ > capacityBytes_) {
         return false;
     }
 
@@ -107,8 +108,7 @@ bool Memory32::readBytes(
         return false;
     }
 
-    const auto offset =
-        static_cast<std::size_t>(address - region->base);
+    const auto offset = static_cast<std::size_t>(address - region->base);
     std::copy_n(region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
                 destination.size(), destination.begin());
     return true;
@@ -125,8 +125,7 @@ bool Memory32::writeBytes(
         return false;
     }
 
-    const auto offset =
-        static_cast<std::size_t>(address - region->base);
+    const auto offset = static_cast<std::size_t>(address - region->base);
     std::copy(source.begin(), source.end(),
               region->bytes.begin() + static_cast<std::ptrdiff_t>(offset));
     return true;
@@ -209,6 +208,10 @@ bool Stack32::valid() const noexcept {
     return memory_ != nullptr;
 }
 
+bool Stack32::usesMemory(const Memory32& memory) const noexcept {
+    return memory_ == &memory;
+}
+
 std::uint32_t Stack32::stackPointer() const noexcept {
     return stackPointer_;
 }
@@ -240,6 +243,22 @@ bool Stack32::pop32(std::uint32_t& value) noexcept {
 
     stackPointer_ += 4U;
     value = poppedValue;
+    return true;
+}
+
+bool Stack32::pop32ToStackPointer() noexcept {
+    if (!valid() ||
+        static_cast<std::uint64_t>(stackPointer_) + 4U > top_) {
+        return false;
+    }
+
+    std::uint32_t poppedValue = 0;
+    if (!memory_->read32(stackPointer_, poppedValue) ||
+        poppedValue < base_ || poppedValue > top_) {
+        return false;
+    }
+
+    stackPointer_ = poppedValue;
     return true;
 }
 
