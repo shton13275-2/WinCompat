@@ -371,6 +371,30 @@ int main(){
             reg(result.state,cpu::Register32::eax)==chainTargetBase+0x1000U,
             "resolves a named-to-ordinal forwarding chain");
 
+ // Import binding must write the final address for a forwarded export.
+ const auto forwardingImporterImage=makeDll(
+  "Forwarder.dll",0x00F00000U);
+ ok&=expect(addVirtualDll(
+                "C:\\Apps\\ForwardImport.dll",
+                forwardingImporterImage),
+            "stores a DLL importing a forwarded symbol");
+ const char forwardingImportPath[]="C:\\Apps\\ForwardImport.dll";
+ const auto forwardingImportPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(forwardingImportPath),
+  sizeof(forwardingImportPath));
+ ok&=expect(memory.writeBytes(kPath,forwardingImportPathBytes),
+            "writes the forwarded-import DLL path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto forwardingImporterBase=reg(
+  result.state,cpu::Register32::eax);
+ std::uint32_t forwardedIatAddress=0U;
+ ok&=expect(result.completed()&&
+            forwardingImporterBase==0x00F00000U&&
+            memory.read32(forwardingImporterBase+0x2180U,
+                          forwardedIatAddress)&&
+            forwardedIatAddress==forwardTargetBase+0x1000U,
+            "binds an imported forwarded export to its final address");
+
  // A forwarding cycle and a missing forwarder target must fail atomically.
  const auto cycleAImage=makeDll(
   "",0x01000000U,"CycleB.SampleFunction");
@@ -388,7 +412,7 @@ int main(){
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
             environment.lastError()==runtime::kErrorProcedureNotFound,
             "rejects a forwarded-export cycle");
- ok&=expect(modules.loadedModuleCount()==8U&&
+ ok&=expect(modules.loadedModuleCount()==9U&&
             !memory.canExecute(0x01001000U,1U)&&
             !memory.canExecute(0x01101000U,1U),
             "rolls back all DLLs in a forwarding cycle");
@@ -408,11 +432,11 @@ int main(){
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
             environment.lastError()==runtime::kErrorModuleNotFound,
             "reports a missing forwarded-export module");
- ok&=expect(modules.loadedModuleCount()==8U&&
+ ok&=expect(modules.loadedModuleCount()==9U&&
             !memory.canExecute(0x01201000U,1U),
             "rolls back a DLL when its forwarded target is absent");
 
- ok&=expect(vfs.fileCount()==12U&&vfs.openHandleCount()==0U,
+ ok&=expect(vfs.fileCount()==13U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }

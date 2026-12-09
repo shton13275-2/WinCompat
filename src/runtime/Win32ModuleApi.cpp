@@ -120,8 +120,16 @@ bool parseForwarder(std::string_view forwarder,
         }
 
         moduleName.assign(modulePart);
-        if (!moduleName.ends_with(".dll") &&
-            !moduleName.ends_with(".DLL")) {
+        const bool hasDllExtension = moduleName.size() >= 4U &&
+            std::tolower(static_cast<unsigned char>(
+                moduleName[moduleName.size() - 4U])) == '.' &&
+            std::tolower(static_cast<unsigned char>(
+                moduleName[moduleName.size() - 3U])) == 'd' &&
+            std::tolower(static_cast<unsigned char>(
+                moduleName[moduleName.size() - 2U])) == 'l' &&
+            std::tolower(static_cast<unsigned char>(
+                moduleName[moduleName.size() - 1U])) == 'l';
+        if (!hasDllExtension) {
             moduleName.append(".dll");
         }
 
