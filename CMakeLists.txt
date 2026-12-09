@@ -29,6 +29,7 @@ endif()
 add_library(wincompat_core
     src/pe/PEParser.cpp
     src/pe/PEImage.cpp
+    src/cpu/X86Interpreter.cpp
 )
 target_include_directories(wincompat_core PUBLIC include)
 
@@ -42,5 +43,20 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(wincompat_tests tests/PEParserTests.cpp)
     target_link_libraries(wincompat_tests PRIVATE wincompat_core)
+
+    add_executable(wincompat_cpu_tests tests/CpuInterpreterTests.cpp)
+    target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
+
+    if(MSVC)
+        target_compile_options(wincompat_tests PRIVATE /W4 /WX)
+        target_compile_options(wincompat_cpu_tests PRIVATE /W4 /WX)
+    else()
+        foreach(target wincompat_tests wincompat_cpu_tests)
+            target_compile_options(${target} PRIVATE
+                -Wall -Wextra -Wpedantic -Werror)
+        endforeach()
+    endif()
+
     add_test(NAME wincompat_tests COMMAND wincompat_tests)
+    add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
 endif()
