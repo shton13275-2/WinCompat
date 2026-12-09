@@ -38,7 +38,8 @@ void writeText(std::vector<std::uint8_t>& data,std::size_t off,std::string_view 
  data[off+v.size()]=0U;
 }
 std::vector<std::uint8_t> makeDll(
- std::string_view importedModule={},std::uint32_t imageBase=0x00600000U){
+ std::string_view importedModule={},std::uint32_t imageBase=0x00600000U,
+ std::string_view forwardedExport={}){
  std::vector<std::uint8_t> b(0x600U,0U);
  b[0]='M';b[1]='Z';writeU32(b,0x3CU,static_cast<std::uint32_t>(kPeOffset));
  b[kPeOffset]='P';b[kPeOffset+1U]='E';
@@ -76,11 +77,15 @@ std::vector<std::uint8_t> makeDll(
  writeU32(b,0x41CU,0x2040U);
  writeU32(b,0x420U,0x2044U);
  writeU32(b,0x424U,0x2048U);
- writeU32(b,0x440U,0x1000U);
+ writeU32(b,0x440U,forwardedExport.empty()?0x1000U:0x20B0U);
  writeU32(b,0x444U,0x2090U);
  writeU16(b,0x448U,0U);
  writeText(b,0x480U,"sample.dll");
  writeText(b,0x490U,"SampleFunction");
+ if(!forwardedExport.empty()){
+  // Forwarder strings must reside inside the export-directory range.
+  writeText(b,0x4B0U,forwardedExport);
+ }
  if(!importedModule.empty()){
   // Import descriptor: module name, lookup thunk, and IAT.
   writeU32(b,kOptionalOffset+104U,0x2100U);
@@ -300,7 +305,114 @@ int main(){
             !memory.canExecute(0x00901000U,1U),
             "rolls back the parent mapping when dependency loading fails");
 
- ok&=expect(vfs.fileCount()==4U&&vfs.openHandleCount()==0U,
+
+ // Named and ordinal forwarded exports resolve to the final DLL address.
+ const auto forwardingTargetImage=makeDll("",0x00B00000U);
+ const auto forwarderImage=makeDll(
+  "",0x00A00000U,"ForwardTarget.SampleFunction");
+ ok&=expect(addVirtualDll("C:\\Apps\\ForwardTarget.dll",
+                          forwardingTargetImage)&&
+            addVirtualDll("C:\\Apps\\Forwarder.dll",forwarderImage),
+            "stores a DLL and its named forwarder");
+ const char forwarderPath[]="C:\\Apps\\Forwarder.dll";
+ const auto forwarderPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(forwarderPath),sizeof(forwarderPath));
+ ok&=expect(memory.writeBytes(kPath,forwarderPathBytes),
+            "writes the forwarding DLL path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto forwarderBase=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&forwarderBase==0x00A00000U,
+            "loads a DLL with a forwarded export");
+ std::uint32_t forwardTargetBase=0U;
+ ok&=expect(modules.getModuleHandle(
+                "ForwardTarget.dll",forwardTargetBase,error)&&
+            forwardTargetBase==0x00B00000U,
+            "automatically loads the DLL referenced by a forwarder");
+ const char forwardedName[]="SampleFunction";
+ const auto forwardedNameBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(forwardedName),sizeof(forwardedName));
+ ok&=expect(memory.writeBytes(kProcName,forwardedNameBytes),
+            "writes the forwarded export name");
+ result=invoke(memory,stack,dispatcher,getProc,{forwarderBase,kProcName});
+ ok&=expect(result.completed()&&
+            reg(result.state,cpu::Register32::eax)==forwardTargetBase+0x1000U,
+            "GetProcAddress resolves a forwarded export by name");
+ result=invoke(memory,stack,dispatcher,getProc,{forwarderBase,1U});
+ ok&=expect(result.completed()&&
+            reg(result.state,cpu::Register32::eax)==forwardTargetBase+0x1000U,
+            "GetProcAddress resolves a forwarded export by ordinal");
+
+ // Forwarding can chain through a named export and then an ordinal export.
+ const auto chainTargetImage=makeDll("",0x00E00000U);
+ const auto chainMiddleImage=makeDll(
+  "",0x00D00000U,"ChainTarget.#1");
+ const auto chainEntryImage=makeDll(
+  "",0x00C00000U,"ChainMiddle.SampleFunction");
+ ok&=expect(addVirtualDll("C:\\Apps\\ChainTarget.dll",chainTargetImage)&&
+            addVirtualDll("C:\\Apps\\ChainMiddle.dll",chainMiddleImage)&&
+            addVirtualDll("C:\\Apps\\ChainEntry.dll",chainEntryImage),
+            "stores a chain of forwarded exports");
+ const char chainPath[]="C:\\Apps\\ChainEntry.dll";
+ const auto chainPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(chainPath),sizeof(chainPath));
+ ok&=expect(memory.writeBytes(kPath,chainPathBytes),
+            "writes the forwarding-chain DLL path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto chainBase=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&chainBase==0x00C00000U,
+            "loads a two-hop forwarding chain");
+ std::uint32_t chainTargetBase=0U;
+ ok&=expect(modules.getModuleHandle(
+                "ChainTarget.dll",chainTargetBase,error)&&
+            chainTargetBase==0x00E00000U,
+            "loads the final module in the forwarding chain");
+ result=invoke(memory,stack,dispatcher,getProc,{chainBase,kProcName});
+ ok&=expect(result.completed()&&
+            reg(result.state,cpu::Register32::eax)==chainTargetBase+0x1000U,
+            "resolves a named-to-ordinal forwarding chain");
+
+ // A forwarding cycle and a missing forwarder target must fail atomically.
+ const auto cycleAImage=makeDll(
+  "",0x01000000U,"CycleB.SampleFunction");
+ const auto cycleBImage=makeDll(
+  "",0x01100000U,"CycleA.SampleFunction");
+ ok&=expect(addVirtualDll("C:\\Apps\\CycleA.dll",cycleAImage)&&
+            addVirtualDll("C:\\Apps\\CycleB.dll",cycleBImage),
+            "stores a cyclic forwarding pair");
+ const char cyclePath[]="C:\\Apps\\CycleA.dll";
+ const auto cyclePathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(cyclePath),sizeof(cyclePath));
+ ok&=expect(memory.writeBytes(kPath,cyclePathBytes),
+            "writes the cyclic forwarder path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorProcedureNotFound,
+            "rejects a forwarded-export cycle");
+ ok&=expect(modules.loadedModuleCount()==8U&&
+            !memory.canExecute(0x01001000U,1U)&&
+            !memory.canExecute(0x01101000U,1U),
+            "rolls back all DLLs in a forwarding cycle");
+
+ const auto missingForwardImage=makeDll(
+  "",0x01200000U,"AbsentTarget.SampleFunction");
+ ok&=expect(addVirtualDll(
+                "C:\\Apps\\MissingForward.dll",missingForwardImage),
+            "stores a DLL with a missing forwarder target");
+ const char missingForwardPath[]="C:\\Apps\\MissingForward.dll";
+ const auto missingForwardPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(missingForwardPath),
+  sizeof(missingForwardPath));
+ ok&=expect(memory.writeBytes(kPath,missingForwardPathBytes),
+            "writes the missing forwarder path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorModuleNotFound,
+            "reports a missing forwarded-export module");
+ ok&=expect(modules.loadedModuleCount()==8U&&
+            !memory.canExecute(0x01201000U,1U),
+            "rolls back a DLL when its forwarded target is absent");
+
+ ok&=expect(vfs.fileCount()==12U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }
