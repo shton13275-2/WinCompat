@@ -1,0 +1,136 @@
+#include "wincompat/runtime/ApiRegistry.hpp"
+
+#include <utility>
+
+namespace wincompat::runtime {
+
+std::string ApiRegistry::normalizeModuleName(
+    std::string_view moduleName) {
+    if (moduleName.empty() || moduleName.size() > 260U) {
+        return {};
+    }
+
+    std::string normalized;
+    normalized.reserve(moduleName.size());
+    for (const auto character : moduleName) {
+        const auto byte = static_cast<unsigned char>(character);
+        if (byte == 0U || byte < 0x20U || byte == 0x7FU) {
+            return {};
+        }
+        if (byte >= static_cast<unsigned char>('A') &&
+            byte <= static_cast<unsigned char>('Z')) {
+            normalized.push_back(static_cast<char>(
+                byte + static_cast<unsigned char>('a' - 'A')));
+        } else {
+            normalized.push_back(static_cast<char>(byte));
+        }
+    }
+    return normalized;
+}
+
+std::size_t ApiRegistry::findModule(
+    std::string_view normalizedName) const noexcept {
+    for (std::size_t index = 0; index < modules_.size(); ++index) {
+        if (modules_[index].normalizedName == normalizedName) {
+            return index;
+        }
+    }
+    return modules_.size();
+}
+
+std::size_t ApiRegistry::getOrCreateModule(std::string normalizedName) {
+    const auto existing = findModule(normalizedName);
+    if (existing != modules_.size()) {
+        return existing;
+    }
+
+    ModuleExports module{};
+    module.normalizedName = std::move(normalizedName);
+    modules_.push_back(std::move(module));
+    return modules_.size() - 1U;
+}
+
+bool ApiRegistry::registerModule(std::string_view moduleName) {
+    auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty() ||
+        findModule(normalizedName) != modules_.size()) {
+        return false;
+    }
+    static_cast<void>(getOrCreateModule(std::move(normalizedName)));
+    return true;
+}
+
+bool ApiRegistry::registerFunction(std::string_view moduleName,
+                                   std::string_view functionName,
+                                   std::uint32_t guestAddress) {
+    if (functionName.empty() || functionName.size() > 1024U ||
+        guestAddress == 0U) {
+        return false;
+    }
+    for (const auto character : functionName) {
+        if (character == '\0') {
+            return false;
+        }
+    }
+
+    auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty()) {
+        return false;
+    }
+
+    const auto moduleIndex = getOrCreateModule(std::move(normalizedName));
+    return modules_[moduleIndex].functions.emplace(
+        std::string(functionName), guestAddress).second;
+}
+
+bool ApiRegistry::registerOrdinal(std::string_view moduleName,
+                                  std::uint16_t ordinal,
+                                  std::uint32_t guestAddress) {
+    if (ordinal == 0U || guestAddress == 0U) {
+        return false;
+    }
+
+    auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty()) {
+        return false;
+    }
+
+    const auto moduleIndex = getOrCreateModule(std::move(normalizedName));
+    return modules_[moduleIndex].ordinals.emplace(
+        ordinal, guestAddress).second;
+}
+
+ApiResolution ApiRegistry::resolve(
+    std::string_view moduleName,
+    const pe::ImportedSymbol& symbol) const {
+    const auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty()) {
+        return {};
+    }
+
+    const auto moduleIndex = findModule(normalizedName);
+    if (moduleIndex == modules_.size()) {
+        return ApiResolution{ApiLookupStatus::moduleNotRegistered, 0U};
+    }
+
+    const auto& module = modules_[moduleIndex];
+    if (symbol.byOrdinal) {
+        const auto found = module.ordinals.find(symbol.ordinal);
+        if (found == module.ordinals.end()) {
+            return ApiResolution{ApiLookupStatus::symbolNotRegistered, 0U};
+        }
+        return ApiResolution{ApiLookupStatus::found, found->second};
+    }
+
+    const auto found = module.functions.find(symbol.name);
+    if (found == module.functions.end()) {
+        return ApiResolution{ApiLookupStatus::symbolNotRegistered, 0U};
+    }
+    return ApiResolution{ApiLookupStatus::found, found->second};
+}
+
+std::size_t ApiRegistry::moduleCount() const noexcept {
+    return modules_.size();
+}
+
+} // namespace wincompat::runtime

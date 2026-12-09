@@ -30,6 +30,8 @@ add_library(wincompat_core
     src/pe/PEParser.cpp
     src/pe/PEImage.cpp
     src/pe/PELoader.cpp
+    src/runtime/ApiRegistry.cpp
+    src/runtime/ImportBinder.cpp
     src/cpu/X86Interpreter.cpp
     src/cpu/Memory32.cpp
 )
@@ -46,6 +48,9 @@ if(BUILD_TESTING)
     add_executable(wincompat_pe_import_tests tests/PEImportsTests.cpp)
     target_link_libraries(wincompat_pe_import_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_import_binding_tests tests/ImportBindingTests.cpp)
+    target_link_libraries(wincompat_import_binding_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_cpu_tests tests/CpuInterpreterTests.cpp)
     target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
 
@@ -58,14 +63,16 @@ if(BUILD_TESTING)
 
     if(MSVC)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
-                       wincompat_pe_import_tests wincompat_cpu_tests
-                       wincompat_memory_tests wincompat_cpu_memory_tests)
+                       wincompat_pe_import_tests wincompat_import_binding_tests
+                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
     else()
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
-                       wincompat_pe_import_tests wincompat_cpu_tests
-                       wincompat_memory_tests wincompat_cpu_memory_tests)
+                       wincompat_pe_import_tests wincompat_import_binding_tests
+                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
         endforeach()
@@ -74,6 +81,8 @@ if(BUILD_TESTING)
     add_test(NAME wincompat_tests COMMAND wincompat_tests)
     add_test(NAME wincompat_pe_loader_tests COMMAND wincompat_pe_loader_tests)
     add_test(NAME wincompat_pe_import_tests COMMAND wincompat_pe_import_tests)
+    add_test(NAME wincompat_import_binding_tests
+             COMMAND wincompat_import_binding_tests)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
     add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
     add_test(NAME wincompat_cpu_memory_tests COMMAND wincompat_cpu_memory_tests)
