@@ -16,7 +16,7 @@ using wincompat::cpu::StopReason;
 
 bool expect(bool condition, const char* message) {
     if (!condition) {
-        std::cerr << "FAILED: " << message << '\\n';
+        std::cerr << "FAILED: " << message << '\n';
     }
     return condition;
 }
