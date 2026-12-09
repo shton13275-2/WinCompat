@@ -1,0 +1,84 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace wincompat::cpu {
+
+struct MemoryPermissions {
+    bool readable{true};
+    bool writable{true};
+};
+
+// A bounded 32-bit guest address space. It stores guest bytes only; guest
+// addresses are never converted to host pointers.
+class Memory32 {
+public:
+    explicit Memory32(std::size_t capacityBytes = 16U * 1024U * 1024U);
+
+    [[nodiscard]] bool map(std::uint32_t base,
+                           std::uint32_t size,
+                           MemoryPermissions permissions = {}) noexcept;
+
+    [[nodiscard]] bool readBytes(
+        std::uint32_t address,
+        std::span<std::uint8_t> destination) const noexcept;
+    [[nodiscard]] bool writeBytes(
+        std::uint32_t address,
+        std::span<const std::uint8_t> source) noexcept;
+
+    [[nodiscard]] bool read8(std::uint32_t address,
+                             std::uint8_t& value) const noexcept;
+    [[nodiscard]] bool write8(std::uint32_t address,
+                              std::uint8_t value) noexcept;
+    [[nodiscard]] bool read32(std::uint32_t address,
+                              std::uint32_t& value) const noexcept;
+    [[nodiscard]] bool write32(std::uint32_t address,
+                               std::uint32_t value) noexcept;
+
+    [[nodiscard]] std::size_t capacityBytes() const noexcept;
+    [[nodiscard]] std::size_t mappedBytes() const noexcept;
+    [[nodiscard]] std::size_t regionCount() const noexcept;
+
+private:
+    struct Region {
+        std::uint32_t base{0};
+        std::vector<std::uint8_t> bytes;
+        MemoryPermissions permissions{};
+    };
+
+    [[nodiscard]] const Region* findRegion(
+        std::uint32_t address,
+        std::size_t length) const noexcept;
+    [[nodiscard]] Region* findRegion(
+        std::uint32_t address,
+        std::size_t length) noexcept;
+
+    std::size_t capacityBytes_;
+    std::size_t mappedBytes_{0};
+    std::vector<Region> regions_;
+};
+
+// A downward-growing 32-bit stack backed by a mapped read/write guest region.
+// The caller can copy stackPointer() into the emulated ESP register.
+class Stack32 {
+public:
+    Stack32(Memory32& memory,
+            std::uint32_t base,
+            std::uint32_t size) noexcept;
+
+    [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] std::uint32_t stackPointer() const noexcept;
+    [[nodiscard]] bool push32(std::uint32_t value) noexcept;
+    [[nodiscard]] bool pop32(std::uint32_t& value) noexcept;
+
+private:
+    Memory32* memory_{nullptr};
+    std::uint32_t base_{0};
+    std::uint32_t top_{0};
+    std::uint32_t stackPointer_{0};
+};
+
+} // namespace wincompat::cpu
