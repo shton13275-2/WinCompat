@@ -85,7 +85,8 @@ if(BUILD_TESTING)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_win32_api_tests
-                       wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_win32_memory_api_tests wincompat_cpu_tests
+                       wincompat_memory_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
