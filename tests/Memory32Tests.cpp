@@ -140,5 +140,68 @@ int main() {
                      "rejects a stack whose top cannot fit in ESP");
     }
 
+
+    {
+        Memory32 memory(64U);
+        ok &= expect(memory.map(0xA000U, 16U,
+                                MemoryPermissions{true, true, false}),
+                     "maps a region for partial protection tests");
+        ok &= expect(memory.write32(0xA000U, 0x11223344U) &&
+                         memory.write32(0xA004U, 0x55667788U),
+                     "writes bytes before changing a subrange protection");
+        ok &= expect(memory.protect(
+                         0xA004U, 4U,
+                         MemoryPermissions{true, false, false}),
+                     "changes protection on a subrange of one region");
+        std::uint32_t value = 0U;
+        ok &= expect(memory.read32(0xA004U, value) &&
+                         value == 0x55667788U,
+                     "preserves bytes in a newly read-only subrange");
+        ok &= expect(!memory.write32(0xA004U, 0U) &&
+                         memory.write32(0xA000U, 0xAABBCCDDU) &&
+                         memory.write32(0xA008U, 0x01020304U),
+                     "enforces the new protection without affecting neighbors");
+        MemoryPermissions permissions{};
+        ok &= expect(memory.permissionsAt(0xA004U, permissions) &&
+                         permissions.readable && !permissions.writable &&
+                         !permissions.executable,
+                     "reports permissions for an address");
+        ok &= expect(!memory.canWrite(0xA000U, 8U),
+                     "rejects a write spanning a read-only subrange");
+        ok &= expect(memory.protect(
+                         0xA000U, 16U,
+                         MemoryPermissions{true, true, false}),
+                     "restores protection across split regions");
+        ok &= expect(memory.canWrite(0xA000U, 16U),
+                     "supports writable access across restored split regions");
+    }
+
+    {
+        Memory32 memory(32U);
+        ok &= expect(memory.map(0xB000U, 2U,
+                                MemoryPermissions{true, true, false}) &&
+                         memory.map(0xB002U, 2U,
+                                    MemoryPermissions{true, true, false}),
+                     "maps adjacent two-byte regions for a cross-boundary 32-bit access");
+        ok &= expect(memory.write32(0xB000U, 0xCAFEBABEU),
+                     "writes a word across adjacent regions");
+        std::uint32_t value = 0U;
+        ok &= expect(memory.read32(0xB000U, value) &&
+                         value == 0xCAFEBABEU,
+                     "reads a word across adjacent regions");
+        ok &= expect(memory.protect(
+                         0xB000U, 8U,
+                         MemoryPermissions{false, false, false}),
+                     "protects a range spanning adjacent regions");
+        ok &= expect(!memory.read32(0xB000U, value),
+                     "denies reads after protecting the adjacent range");
+        ok &= expect(memory.protect(
+                         0xB000U, 8U,
+                         MemoryPermissions{true, true, false}) &&
+                         memory.read32(0xB000U, value) &&
+                         value == 0xCAFEBABEU,
+                     "restores a range spanning adjacent regions");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

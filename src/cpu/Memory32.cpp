@@ -80,23 +80,197 @@ bool Memory32::protect(std::uint32_t base,
     if (size == 0U) {
         return false;
     }
-    const auto found = std::find_if(
-        regions_.begin(), regions_.end(),
-        [base, size](const Region& region) {
-            return region.base == base && region.bytes.size() == size;
-        });
-    if (found == regions_.end()) {
+
+    const auto begin = static_cast<std::uint64_t>(base);
+    const auto end = begin + static_cast<std::uint64_t>(size);
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
         return false;
     }
 
-    found->permissions = permissions;
-    return true;
+    struct Replacement {
+        std::size_t index{0U};
+        std::vector<Region> segments;
+    };
+
+    try {
+        std::vector<std::size_t> selected;
+        auto cursor = begin;
+        while (cursor < end) {
+            std::size_t regionIndex = regions_.size();
+            std::uint64_t regionEnd = cursor;
+            for (std::size_t index = 0U; index < regions_.size(); ++index) {
+                const auto regionBegin =
+                    static_cast<std::uint64_t>(regions_[index].base);
+                const auto candidateEnd = regionBegin +
+                    static_cast<std::uint64_t>(regions_[index].bytes.size());
+                if (regionBegin <= cursor && cursor < candidateEnd) {
+                    regionIndex = index;
+                    regionEnd = candidateEnd;
+                    break;
+                }
+            }
+            if (regionIndex == regions_.size()) {
+                return false;
+            }
+            selected.push_back(regionIndex);
+            cursor = std::min(end, regionEnd);
+        }
+
+        std::vector<Replacement> replacements;
+        replacements.reserve(selected.size());
+        for (const auto index : selected) {
+            const auto& original = regions_[index];
+            const auto originalBegin =
+                static_cast<std::uint64_t>(original.base);
+            const auto originalEnd = originalBegin +
+                static_cast<std::uint64_t>(original.bytes.size());
+            const auto protectedBegin = std::max(begin, originalBegin);
+            const auto protectedEnd = std::min(end, originalEnd);
+
+            Replacement replacement{};
+            replacement.index = index;
+            replacement.segments.reserve(3U);
+
+            const auto appendSegment = [&replacement, &original](
+                std::uint64_t segmentBegin,
+                std::uint64_t segmentEnd,
+                MemoryPermissions segmentPermissions) {
+                if (segmentBegin >= segmentEnd) {
+                    return;
+                }
+                const auto offset = static_cast<std::size_t>(
+                    segmentBegin - static_cast<std::uint64_t>(original.base));
+                const auto length = static_cast<std::size_t>(
+                    segmentEnd - segmentBegin);
+                Region segment{};
+                segment.base = static_cast<std::uint32_t>(segmentBegin);
+                const auto first = original.bytes.begin() +
+                    static_cast<std::ptrdiff_t>(offset);
+                segment.bytes.assign(
+                    first, first + static_cast<std::ptrdiff_t>(length));
+                segment.permissions = segmentPermissions;
+                replacement.segments.push_back(std::move(segment));
+            };
+
+            appendSegment(originalBegin, protectedBegin,
+                          original.permissions);
+            appendSegment(protectedBegin, protectedEnd, permissions);
+            appendSegment(protectedEnd, originalEnd,
+                          original.permissions);
+            replacements.push_back(std::move(replacement));
+        }
+
+        // All potentially throwing copies and allocations finish before the
+        // original region vector is moved, preserving state on failure.
+        std::vector<Region> updated;
+        updated.reserve(regions_.size() + selected.size() * 2U);
+        for (std::size_t index = 0U; index < regions_.size(); ++index) {
+            const auto replacement = std::find_if(
+                replacements.begin(), replacements.end(),
+                [index](const Replacement& item) {
+                    return item.index == index;
+                });
+            if (replacement == replacements.end()) {
+                updated.push_back(std::move(regions_[index]));
+            } else {
+                for (auto& segment : replacement->segments) {
+                    updated.push_back(std::move(segment));
+                }
+            }
+        }
+        regions_.swap(updated);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool Memory32::canExecute(std::uint32_t address,
                           std::size_t length) const noexcept {
-    const auto* region = findRegion(address, length);
-    return region != nullptr && region->permissions.executable;
+    if (length == 0U) {
+        return false;
+    }
+    const auto end = static_cast<std::uint64_t>(address) +
+        static_cast<std::uint64_t>(length);
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
+        return false;
+    }
+    auto cursor = static_cast<std::uint64_t>(address);
+    while (cursor < end) {
+        const auto* region = findRegion(static_cast<std::uint32_t>(cursor), 1U);
+        if (region == nullptr || !region->permissions.executable) {
+            return false;
+        }
+        const auto regionEnd = static_cast<std::uint64_t>(region->base) +
+            static_cast<std::uint64_t>(region->bytes.size());
+        cursor = std::min(end, regionEnd);
+    }
+    return true;
+}
+
+bool Memory32::canRead(std::uint32_t address,
+                       std::size_t length) const noexcept {
+    if (length == 0U) {
+        return false;
+    }
+    const auto end = static_cast<std::uint64_t>(address) +
+        static_cast<std::uint64_t>(length);
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
+        return false;
+    }
+    auto cursor = static_cast<std::uint64_t>(address);
+    while (cursor < end) {
+        const auto* region = findRegion(static_cast<std::uint32_t>(cursor), 1U);
+        if (region == nullptr || !region->permissions.readable) {
+            return false;
+        }
+        const auto regionEnd = static_cast<std::uint64_t>(region->base) +
+            static_cast<std::uint64_t>(region->bytes.size());
+        cursor = std::min(end, regionEnd);
+    }
+    return true;
+}
+
+bool Memory32::canWrite(std::uint32_t address,
+                        std::size_t length) const noexcept {
+    if (length == 0U) {
+        return false;
+    }
+    const auto end = static_cast<std::uint64_t>(address) +
+        static_cast<std::uint64_t>(length);
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
+        return false;
+    }
+    auto cursor = static_cast<std::uint64_t>(address);
+    while (cursor < end) {
+        const auto* region = findRegion(static_cast<std::uint32_t>(cursor), 1U);
+        if (region == nullptr || !region->permissions.writable) {
+            return false;
+        }
+        const auto regionEnd = static_cast<std::uint64_t>(region->base) +
+            static_cast<std::uint64_t>(region->bytes.size());
+        cursor = std::min(end, regionEnd);
+    }
+    return true;
+}
+
+bool Memory32::permissionsAt(
+    std::uint32_t address,
+    MemoryPermissions& permissions) const noexcept {
+    const auto* region = findRegion(address, 1U);
+    if (region == nullptr) {
+        return false;
+    }
+    permissions = region->permissions;
+    return true;
 }
 
 const Memory32::Region* Memory32::findRegion(
@@ -145,14 +319,36 @@ bool Memory32::readBytes(
     if (destination.empty()) {
         return true;
     }
-    const auto* region = findRegion(address, destination.size());
-    if (region == nullptr || !region->permissions.readable) {
+    const auto end = static_cast<std::uint64_t>(address) +
+        static_cast<std::uint64_t>(destination.size());
+    if (!canRead(address, destination.size())) {
+        return false;
+    }
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
         return false;
     }
 
-    const auto offset = static_cast<std::size_t>(address - region->base);
-    std::copy_n(region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
-                destination.size(), destination.begin());
+    std::size_t copied = 0U;
+    while (copied < destination.size()) {
+        const auto current = static_cast<std::uint64_t>(address) + copied;
+        const auto* region = findRegion(static_cast<std::uint32_t>(current), 1U);
+        if (region == nullptr || !region->permissions.readable) {
+            return false;
+        }
+        const auto regionEnd = static_cast<std::uint64_t>(region->base) +
+            static_cast<std::uint64_t>(region->bytes.size());
+        const auto chunk = static_cast<std::size_t>(
+            std::min(end, regionEnd) - current);
+        const auto offset = static_cast<std::size_t>(
+            current - static_cast<std::uint64_t>(region->base));
+        std::copy_n(
+            region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+            chunk,
+            destination.begin() + static_cast<std::ptrdiff_t>(copied));
+        copied += chunk;
+    }
     return true;
 }
 
@@ -162,14 +358,33 @@ bool Memory32::readExecutableBytes(
     if (destination.empty()) {
         return true;
     }
-    const auto* region = findRegion(address, destination.size());
-    if (region == nullptr || !region->permissions.executable) {
+    const auto end = static_cast<std::uint64_t>(address) +
+        static_cast<std::uint64_t>(destination.size());
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
         return false;
     }
 
-    const auto offset = static_cast<std::size_t>(address - region->base);
-    std::copy_n(region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
-                destination.size(), destination.begin());
+    std::size_t copied = 0U;
+    while (copied < destination.size()) {
+        const auto current = static_cast<std::uint64_t>(address) + copied;
+        const auto* region = findRegion(static_cast<std::uint32_t>(current), 1U);
+        if (region == nullptr || !region->permissions.executable) {
+            return false;
+        }
+        const auto regionEnd = static_cast<std::uint64_t>(region->base) +
+            static_cast<std::uint64_t>(region->bytes.size());
+        const auto chunk = static_cast<std::size_t>(
+            std::min(end, regionEnd) - current);
+        const auto offset = static_cast<std::size_t>(
+            current - static_cast<std::uint64_t>(region->base));
+        std::copy_n(
+            region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+            chunk,
+            destination.begin() + static_cast<std::ptrdiff_t>(copied));
+        copied += chunk;
+    }
     return true;
 }
 
@@ -179,14 +394,36 @@ bool Memory32::writeBytes(
     if (source.empty()) {
         return true;
     }
-    auto* region = findRegion(address, source.size());
-    if (region == nullptr || !region->permissions.writable) {
+    const auto end = static_cast<std::uint64_t>(address) +
+        static_cast<std::uint64_t>(source.size());
+    if (!canWrite(address, source.size())) {
+        return false;
+    }
+    constexpr auto kAddressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1U;
+    if (end > kAddressSpaceEnd) {
         return false;
     }
 
-    const auto offset = static_cast<std::size_t>(address - region->base);
-    std::copy(source.begin(), source.end(),
-              region->bytes.begin() + static_cast<std::ptrdiff_t>(offset));
+    std::size_t copied = 0U;
+    while (copied < source.size()) {
+        const auto current = static_cast<std::uint64_t>(address) + copied;
+        auto* region = findRegion(static_cast<std::uint32_t>(current), 1U);
+        if (region == nullptr || !region->permissions.writable) {
+            return false;
+        }
+        const auto regionEnd = static_cast<std::uint64_t>(region->base) +
+            static_cast<std::uint64_t>(region->bytes.size());
+        const auto chunk = static_cast<std::size_t>(
+            std::min(end, regionEnd) - current);
+        const auto offset = static_cast<std::size_t>(
+            current - static_cast<std::uint64_t>(region->base));
+        std::copy_n(
+            source.begin() + static_cast<std::ptrdiff_t>(copied),
+            chunk,
+            region->bytes.begin() + static_cast<std::ptrdiff_t>(offset));
+        copied += chunk;
+    }
     return true;
 }
 

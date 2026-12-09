@@ -32,6 +32,12 @@ public:
                                MemoryPermissions permissions) noexcept;
     [[nodiscard]] bool canExecute(std::uint32_t address,
                                   std::size_t length = 1U) const noexcept;
+    [[nodiscard]] bool canRead(std::uint32_t address,
+                               std::size_t length = 1U) const noexcept;
+    [[nodiscard]] bool canWrite(std::uint32_t address,
+                                std::size_t length = 1U) const noexcept;
+    [[nodiscard]] bool permissionsAt(std::uint32_t address,
+                                     MemoryPermissions& permissions) const noexcept;
     [[nodiscard]] bool readBytes(std::uint32_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool readExecutableBytes(

@@ -159,6 +159,106 @@ bool GuestMemoryManager::virtualFree(std::uint32_t address,
     }
     return false;
 }
+bool GuestMemoryManager::virtualProtect(
+    std::uint32_t address,
+    std::uint32_t size,
+    std::uint32_t protection,
+    std::uint32_t oldProtectionAddress) noexcept {
+    if (memory_ == nullptr || address == 0U || size == 0U) {
+        return false;
+    }
+    MemoryPermissions newPermissions{};
+    if (!translateProtection(protection, newPermissions)) {
+        return false;
+    }
+
+    constexpr std::uint64_t pageSize = 0x1000ULL;
+    const auto begin = static_cast<std::uint64_t>(address) &
+        ~(pageSize - 1ULL);
+    const auto requestedEnd = static_cast<std::uint64_t>(address) + size;
+    constexpr auto addressSpaceEnd =
+        static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max()) + 1ULL;
+    if (requestedEnd > addressSpaceEnd) {
+        return false;
+    }
+    const auto end = (requestedEnd + pageSize - 1ULL) & ~(pageSize - 1ULL);
+    if (end > addressSpaceEnd || end <= begin ||
+        end - begin > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+
+    bool containedInCommittedAllocation = false;
+    for (const auto& allocation : allocations_) {
+        const auto allocationBegin =
+            static_cast<std::uint64_t>(allocation.base);
+        const auto allocationEnd = allocationBegin + allocation.size;
+        if (allocation.committed && begin >= allocationBegin &&
+            end <= allocationEnd) {
+            containedInCommittedAllocation = true;
+            break;
+        }
+    }
+    if (!containedInCommittedAllocation) {
+        return false;
+    }
+
+    MemoryPermissions oldPermissions{};
+    if (!memory_->permissionsAt(static_cast<std::uint32_t>(begin),
+                                 oldPermissions)) {
+        return false;
+    }
+
+    std::uint32_t oldProtection = 0U;
+    if (!oldPermissions.readable && !oldPermissions.writable &&
+        !oldPermissions.executable) {
+        oldProtection = kPageNoAccess;
+    } else if (oldPermissions.readable && !oldPermissions.writable &&
+               !oldPermissions.executable) {
+        oldProtection = kPageReadOnly;
+    } else if (oldPermissions.readable && oldPermissions.writable &&
+               !oldPermissions.executable) {
+        oldProtection = kPageReadWrite;
+    } else if (!oldPermissions.readable && !oldPermissions.writable &&
+               oldPermissions.executable) {
+        oldProtection = kPageExecute;
+    } else if (oldPermissions.readable && !oldPermissions.writable &&
+               oldPermissions.executable) {
+        oldProtection = kPageExecuteRead;
+    } else if (oldPermissions.readable && oldPermissions.writable &&
+               oldPermissions.executable) {
+        oldProtection = kPageExecuteReadWrite;
+    } else {
+        return false;
+    }
+
+    if (oldProtectionAddress == 0U ||
+        !memory_->canWrite(oldProtectionAddress, sizeof(std::uint32_t))) {
+        return false;
+    }
+
+    const auto outputBegin =
+        static_cast<std::uint64_t>(oldProtectionAddress);
+    const auto outputEnd = outputBegin + sizeof(std::uint32_t);
+    const bool outputOverlapsProtectedRange =
+        outputBegin < end && begin < outputEnd;
+    if (outputOverlapsProtectedRange &&
+        !memory_->write32(oldProtectionAddress, oldProtection)) {
+        return false;
+    }
+
+    if (!memory_->protect(
+            static_cast<std::uint32_t>(begin),
+            static_cast<std::uint32_t>(end - begin),
+            newPermissions)) {
+        return false;
+    }
+
+    if (!outputOverlapsProtectedRange &&
+        !memory_->write32(oldProtectionAddress, oldProtection)) {
+        return false;
+    }
+    return true;
+}
 std::uint32_t GuestMemoryManager::processHeapHandle() const noexcept {
     return kProcessHeap;
 }
@@ -200,7 +300,7 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         result.error="Memory API thunk range is invalid or misaligned"; return result;
     }
     constexpr std::array<const char*,kMemoryWin32ApiCount> names{
-        "VirtualAlloc","VirtualFree","GetProcessHeap","HeapAlloc","HeapFree"};
+        "VirtualAlloc","VirtualProtect","VirtualFree","GetProcessHeap","HeapAlloc","HeapFree"};
     for(std::size_t i=0;i<names.size();++i) {
         const auto address=thunkBase+static_cast<std::uint32_t>(i)*kThunkStride;
         if(dispatcher.hasHandler(address)) {
@@ -239,6 +339,18 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         }
         setEax(s,out); return true;
     };
+    const auto virtualProtect=[&manager,&environment](
+        CpuState32& s,Memory32& m,const Stack32& st) {
+        std::uint32_t p=0U,n=0U,prot=0U,oldOut=0U;
+        if(!argument(m,st,0,p)||!argument(m,st,1,n)||
+           !argument(m,st,2,prot)||!argument(m,st,3,oldOut)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(s,0U); return true;
+        }
+        const bool ok=manager.virtualProtect(p,n,prot,oldOut);
+        if(!ok) environment.setLastError(kWin32ErrorInvalidParameter);
+        setEax(s,ok?1U:0U); return true;
+    };
     const auto virtualFree=[&manager,&environment](
         CpuState32& s,Memory32& m,const Stack32& st) {
         std::uint32_t p=0U,n=0U,t=0U;
@@ -276,9 +388,9 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         setEax(s,ok?1U:0U); return true;
     };
     const std::array<Definition,kMemoryWin32ApiCount> definitions{{
-        {"VirtualAlloc",16U,virtualAlloc},{"VirtualFree",12U,virtualFree},
-        {"GetProcessHeap",0U,getProcessHeap},{"HeapAlloc",12U,heapAlloc},
-        {"HeapFree",12U,heapFree}}};
+        {"VirtualAlloc",16U,virtualAlloc},{"VirtualProtect",16U,virtualProtect},
+        {"VirtualFree",12U,virtualFree},{"GetProcessHeap",0U,getProcessHeap},
+        {"HeapAlloc",12U,heapAlloc},{"HeapFree",12U,heapFree}}};
     for(std::size_t i=0;i<definitions.size();++i) {
         const auto address=thunkBase+static_cast<std::uint32_t>(i)*kThunkStride;
         const auto& d=definitions[i];

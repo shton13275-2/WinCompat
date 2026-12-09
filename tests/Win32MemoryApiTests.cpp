@@ -19,6 +19,7 @@ bool prepare(cpu::Memory32& m){
  const std::array<std::uint8_t,7> c{0xFFU,0x15U,0x00U,0x30U,0x00U,0x00U,0x90U};
  return m.map(iat,4U,{true,true,false})&&
    m.map(codeBase,static_cast<std::uint32_t>(c.size()),{true,true,false})&&
+   m.map(0x5000U,16U,{true,true,false})&&
    m.writeBytes(codeBase,c)&&m.protect(codeBase,static_cast<std::uint32_t>(c.size()),{true,false,true});
 }
 std::uint32_t resolve(const runtime::ApiRegistry& r,std::string_view module,std::string_view name){
@@ -42,7 +43,7 @@ cpu::ExecutionResult invoke(cpu::Memory32& m,cpu::Stack32& st,
 }
 }
 int main(){
- bool ok=true;cpu::Memory32 memory(8192U);cpu::Stack32 stack(memory,stackBase,stackSize);
+ bool ok=true;cpu::Memory32 memory(32768U);cpu::Stack32 stack(memory,stackBase,stackSize);
  runtime::ApiRegistry registry;runtime::GuestApiDispatcher dispatcher;
  runtime::Win32ApiEnvironment environment(10U,20U);runtime::GuestMemoryManager manager(memory);
  ok&=expect(stack.valid(),"creates guest stack");
@@ -52,11 +53,12 @@ int main(){
  const auto install=runtime::registerMemoryWin32Apis(registry,dispatcher,memory,environment,manager,memoryThunk);
  ok&=expect(install.success&&install.apiCount==5U,"installs five memory-management APIs");
  const auto va=resolve(registry,"kernel32.dll","VirtualAlloc");
+ const auto vp=resolve(registry,"kernel32.dll","VirtualProtect");
  const auto vf=resolve(registry,"kernelbase.dll","VirtualFree");
  const auto gp=resolve(registry,"kernel32.dll","GetProcessHeap");
  const auto ha=resolve(registry,"kernel32.dll","HeapAlloc");
  const auto hf=resolve(registry,"kernelbase.dll","HeapFree");
- ok&=expect(va&&vf&&gp&&ha&&hf,"registers exports in kernel32 and kernelbase");
+ ok&=expect(va&&vp&&vf&&gp&&ha&&hf,"registers exports in kernel32 and kernelbase");
 
  auto r=invoke(memory,stack,dispatcher,va,{0U,4096U,0x3000U,0x04U});
  const auto committed=reg(r.state,cpu::Register32::eax);
@@ -88,6 +90,32 @@ int main(){
  ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,"rejects unaligned explicit reserve address");
  r=invoke(memory,stack,dispatcher,vf,{reserved2,0U,0x8000U});
  ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,"cleans up alignment test reservation");
+
+
+ // VirtualProtect applies page-rounded protections and returns the old value.
+ r=invoke(memory,stack,dispatcher,va,{0U,12288U,0x3000U,0x04U});
+ const auto protectedBase=reg(r.state,cpu::Register32::eax);
+ ok&=expect(r.completed()&&protectedBase,"allocates three pages for VirtualProtect");
+ r=invoke(memory,stack,dispatcher,vp,{protectedBase+4096U,16U,0x02U,0x5000U});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "VirtualProtect changes the protection of a middle page");
+ std::uint32_t oldProtection=0U;
+ ok&=expect(memory.read32(0x5000U,oldProtection)&&oldProtection==0x04U,
+             "VirtualProtect returns the previous PAGE_READWRITE value");
+ ok&=expect(memory.write32(protectedBase,0x11111111U)&&
+                !memory.write32(protectedBase+4096U,0x22222222U)&&
+                memory.write32(protectedBase+8192U,0x33333333U),
+             "VirtualProtect changes only the requested page");
+ r=invoke(memory,stack,dispatcher,vp,{protectedBase,12288U,0x04U,0x5000U});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "VirtualProtect restores protection across split guest regions");
+ ok&=expect(memory.read32(0x5000U,oldProtection)&&oldProtection==0x04U,
+             "whole-range VirtualProtect returns the first page's old protection");
+ ok&=expect(memory.write32(protectedBase+4096U,0x44444444U),
+             "restored middle page is writable again");
+ r=invoke(memory,stack,dispatcher,vf,{protectedBase,0U,0x8000U});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "releases the VirtualProtect test allocation");
 
  r=invoke(memory,stack,dispatcher,gp);const auto heap=reg(r.state,cpu::Register32::eax);
  ok&=expect(r.completed()&&heap==manager.processHeapHandle(),"GetProcessHeap returns process heap handle");
