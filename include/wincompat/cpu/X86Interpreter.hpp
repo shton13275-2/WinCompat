@@ -1,5 +1,7 @@
 #pragma once
 
+#include "wincompat/cpu/Memory32.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -41,7 +43,10 @@ enum class StopReason {
     invalidOpcode,
     truncatedInstruction,
     invalidState,
-    programTooLarge
+    programTooLarge,
+    memoryAccessViolation,
+    stackFault,
+    invalidBranch
 };
 
 struct ExecutionResult {
@@ -55,13 +60,21 @@ struct ExecutionResult {
     }
 };
 
-// Executes a deliberately small 32-bit x86 subset in virtual registers only.
-// Supported instructions: NOP, MOV r32, imm32, ADD EAX, imm32, SUB EAX, imm32.
-// No host code, memory operands, branches, system calls, or privileged
-// instructions are executed. The instruction limit is a hard per-call budget.
+// Register-only mode. Supported: NOP, MOV r32, imm32,
+// ADD/SUB EAX, imm32.
 [[nodiscard]] ExecutionResult run32(
     std::span<const std::uint8_t> code,
     CpuState32 initialState = {},
+    std::uint64_t instructionLimit = 100000);
+
+// Bounded machine mode. Adds MOV EAX,[absolute], MOV [absolute],EAX,
+// PUSH/POP r32, PUSH imm32, CMP EAX,imm32, JMP/JZ/JNZ short.
+// All data accesses go through Memory32 and stack operations through Stack32.
+[[nodiscard]] ExecutionResult run32(
+    std::span<const std::uint8_t> code,
+    CpuState32 initialState,
+    Memory32& memory,
+    Stack32& stack,
     std::uint64_t instructionLimit = 100000);
 
 } // namespace wincompat::cpu
