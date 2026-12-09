@@ -9,6 +9,11 @@
 
 namespace {
 
+constexpr std::size_t kPeOffset = 0x80;
+constexpr std::size_t kX86OptionalOffset = 0x98;
+constexpr std::size_t kX86SectionOffset = kX86OptionalOffset + 0xE0;
+constexpr std::size_t kX86DirectoryOffset = kX86OptionalOffset + 96;
+
 void writeU16(std::vector<std::uint8_t>& data, std::size_t offset,
               std::uint16_t value) {
     data[offset] = static_cast<std::uint8_t>(value & 0xFFU);
@@ -40,13 +45,13 @@ std::vector<std::uint8_t> makePE(std::uint16_t machine,
 
     bytes[0] = 'M';
     bytes[1] = 'Z';
-    writeU32(bytes, 0x3C, 0x80);
-    bytes[0x80] = 'P';
-    bytes[0x81] = 'E';
-    writeU16(bytes, 0x84, machine);
-    writeU16(bytes, 0x86, 1);
-    writeU16(bytes, 0x94, optionalSize);
-    writeU16(bytes, 0x96, 0x010F);
+    writeU32(bytes, 0x3C, static_cast<std::uint32_t>(kPeOffset));
+    bytes[kPeOffset] = 'P';
+    bytes[kPeOffset + 1] = 'E';
+    writeU16(bytes, kPeOffset + 4, machine);
+    writeU16(bytes, kPeOffset + 6, 1);
+    writeU16(bytes, kPeOffset + 20, optionalSize);
+    writeU16(bytes, kPeOffset + 22, 0x010F);
 
     writeU16(bytes, optionalOffset, magic);
     writeU32(bytes, optionalOffset + 16, 0x1000);
@@ -131,6 +136,74 @@ int main() {
     const auto invalid = wincompat::pe::loadMetadata(invalidBytes);
     ok &= expect(!invalid.valid, "rejects invalid/truncated input");
 
+    auto badDosSignature = x86Bytes;
+    badDosSignature[0] = 'N';
+    ok &= expect(!wincompat::pe::inspect(badDosSignature).valid,
+                 "rejects an invalid DOS signature");
+
+    auto badPeSignature = x86Bytes;
+    badPeSignature[kPeOffset] = 'X';
+    ok &= expect(!wincompat::pe::inspect(badPeSignature).valid,
+                 "rejects an invalid PE signature");
+
+    auto outOfBoundsPeOffset = x86Bytes;
+    writeU32(outOfBoundsPeOffset, 0x3C, 0xFFFFFFFFU);
+    ok &= expect(!wincompat::pe::inspect(outOfBoundsPeOffset).valid,
+                 "rejects an out-of-bounds PE header offset");
+
+    auto unsupportedMachine = x86Bytes;
+    writeU16(unsupportedMachine, kPeOffset + 4, 0x01F0);
+    ok &= expect(!wincompat::pe::inspect(unsupportedMachine).valid,
+                 "rejects an unsupported machine type");
+
+    auto mismatchedMachineAndMagic = x86Bytes;
+    writeU16(mismatchedMachineAndMagic, kPeOffset + 4, 0x8664);
+    ok &= expect(!wincompat::pe::inspect(mismatchedMachineAndMagic).valid,
+                 "rejects inconsistent machine and optional-header types");
+
+    auto unsupportedOptionalMagic = x86Bytes;
+    writeU16(unsupportedOptionalMagic, kX86OptionalOffset, 0x0107);
+    ok &= expect(!wincompat::pe::inspect(unsupportedOptionalMagic).valid,
+                 "rejects an unsupported optional-header magic");
+
+    auto zeroSections = x86Bytes;
+    writeU16(zeroSections, kPeOffset + 6, 0);
+    ok &= expect(!wincompat::pe::loadMetadata(zeroSections).valid,
+                 "rejects an image with no sections");
+
+    auto excessiveSections = x86Bytes;
+    writeU16(excessiveSections, kPeOffset + 6, 97);
+    ok &= expect(!wincompat::pe::loadMetadata(excessiveSections).valid,
+                 "rejects an excessive section count");
+
+    auto shortOptionalHeader = x86Bytes;
+    writeU16(shortOptionalHeader, kPeOffset + 20, 0x60);
+    ok &= expect(!wincompat::pe::loadMetadata(shortOptionalHeader).valid,
+                 "rejects an undersized PE32 optional header");
+
+    auto excessiveDirectoryCount = x86Bytes;
+    writeU32(excessiveDirectoryCount, kX86OptionalOffset + 92, 17);
+    ok &= expect(!wincompat::pe::loadMetadata(excessiveDirectoryCount).valid,
+                 "rejects a data-directory count beyond the optional header");
+
+    auto outOfBoundsDirectory = x86Bytes;
+    writeU32(outOfBoundsDirectory, kX86DirectoryOffset + 8, 0x1FF0);
+    writeU32(outOfBoundsDirectory, kX86DirectoryOffset + 12, 0x40);
+    ok &= expect(!wincompat::pe::loadMetadata(outOfBoundsDirectory).valid,
+                 "rejects a data directory outside the image");
+
+    auto outOfBoundsCertificate = x86Bytes;
+    writeU32(outOfBoundsCertificate, kX86DirectoryOffset + 4 * 8, 0x3F0);
+    writeU32(outOfBoundsCertificate, kX86DirectoryOffset + 4 * 8 + 4, 0x40);
+    ok &= expect(!wincompat::pe::loadMetadata(outOfBoundsCertificate).valid,
+                 "rejects a certificate table outside the file");
+
+    auto outOfBoundsVirtualSection = x86Bytes;
+    writeU32(outOfBoundsVirtualSection, kX86SectionOffset + 12, 0x1FF0);
+    writeU32(outOfBoundsVirtualSection, kX86SectionOffset + 8, 0x100);
+    ok &= expect(!wincompat::pe::loadMetadata(outOfBoundsVirtualSection).valid,
+                 "rejects a section outside the image");
+
     auto truncatedSection = x86Bytes;
     truncatedSection.resize(0x190);
     const auto truncated =
@@ -138,16 +211,15 @@ int main() {
     ok &= expect(!truncated.valid, "rejects a truncated section table");
 
     auto outOfBoundsRawData = x86Bytes;
-    const auto sectionOffset = 0x98 + 0xE0;
-    writeU32(outOfBoundsRawData, sectionOffset + 20, 0x3F0);
-    writeU32(outOfBoundsRawData, sectionOffset + 16, 0x40);
+    writeU32(outOfBoundsRawData, kX86SectionOffset + 20, 0x3F0);
+    writeU32(outOfBoundsRawData, kX86SectionOffset + 16, 0x40);
     const auto badRawData =
         wincompat::pe::loadMetadata(outOfBoundsRawData);
     ok &= expect(!badRawData.valid,
                  "rejects section data outside the file");
 
     auto invalidEntryPoint = x86Bytes;
-    writeU32(invalidEntryPoint, 0x98 + 16, 0x3000);
+    writeU32(invalidEntryPoint, kX86OptionalOffset + 16, 0x3000);
     const auto badEntryPoint =
         wincompat::pe::loadMetadata(invalidEntryPoint);
     ok &= expect(!badEntryPoint.valid,
