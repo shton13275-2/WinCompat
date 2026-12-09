@@ -1,0 +1,110 @@
+#pragma once
+
+#include "wincompat/cpu/Memory32.hpp"
+#include "wincompat/runtime/Win32Api.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace wincompat::runtime {
+
+inline constexpr std::uint32_t kGenericRead = 0x80000000U;
+inline constexpr std::uint32_t kGenericWrite = 0x40000000U;
+
+inline constexpr std::uint32_t kCreateNew = 1U;
+inline constexpr std::uint32_t kCreateAlways = 2U;
+inline constexpr std::uint32_t kOpenExisting = 3U;
+inline constexpr std::uint32_t kOpenAlways = 4U;
+inline constexpr std::uint32_t kTruncateExisting = 5U;
+
+inline constexpr std::uint32_t kFileBegin = 0U;
+inline constexpr std::uint32_t kFileCurrent = 1U;
+inline constexpr std::uint32_t kFileEnd = 2U;
+
+inline constexpr std::uint32_t kInvalidFileHandle = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kErrorFileNotFound = 2U;
+inline constexpr std::uint32_t kErrorAccessDenied = 5U;
+inline constexpr std::uint32_t kErrorInvalidHandle = 6U;
+inline constexpr std::uint32_t kErrorFileExists = 80U;
+inline constexpr std::uint32_t kErrorAlreadyExists = 183U;
+inline constexpr std::uint32_t kErrorNoAccess = 998U;
+inline constexpr std::size_t kFileWin32ApiCount = 6U;
+
+// A bounded, in-memory file namespace for guest processes. Paths are
+// case-insensitive and never resolve to host filesystem paths.
+class VirtualFileSystem {
+public:
+    explicit VirtualFileSystem(
+        std::size_t maximumFileBytes = 16U * 1024U * 1024U) noexcept;
+
+    [[nodiscard]] bool createFile(
+        std::string_view path,
+        std::uint32_t desiredAccess,
+        std::uint32_t creationDisposition,
+        std::uint32_t& handle,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool readFile(
+        std::uint32_t handle,
+        std::span<std::uint8_t> destination,
+        std::uint32_t& bytesRead,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool writeFile(
+        std::uint32_t handle,
+        std::span<const std::uint8_t> source,
+        std::uint32_t& bytesWritten,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool closeHandle(
+        std::uint32_t handle,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool getFileSize(
+        std::uint32_t handle,
+        std::uint32_t& size,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool setFilePointer(
+        std::uint32_t handle,
+        std::int64_t distance,
+        std::uint32_t moveMethod,
+        std::uint64_t& newPosition,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] std::size_t fileCount() const noexcept;
+    [[nodiscard]] std::size_t openHandleCount() const noexcept;
+
+private:
+    struct OpenFile {
+        std::string path;
+        std::uint32_t desiredAccess{0U};
+        std::uint64_t position{0U};
+    };
+
+    [[nodiscard]] static bool normalizePath(
+        std::string_view path,
+        std::string& normalized) noexcept;
+
+    [[nodiscard]] std::uint32_t allocateHandle() noexcept;
+
+    std::size_t maximumFileBytes_;
+    std::uint32_t nextHandle_{0x10000U};
+    std::unordered_map<std::string, std::vector<std::uint8_t>> files_;
+    std::unordered_map<std::uint32_t, OpenFile> handles_;
+};
+
+[[nodiscard]] Win32ApiInstallResult registerFileWin32Apis(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    cpu::Memory32& memory,
+    Win32ApiEnvironment& environment,
+    VirtualFileSystem& fileSystem,
+    std::uint32_t thunkBase);
+
+} // namespace wincompat::runtime

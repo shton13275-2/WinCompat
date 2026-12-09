@@ -1,0 +1,275 @@
+#include "wincompat/runtime/Win32FileApi.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+using namespace wincompat;
+
+constexpr std::uint32_t kIat = 0x3000U;
+constexpr std::uint32_t kCode = 0x4000U;
+constexpr std::uint32_t kData = 0x5000U;
+constexpr std::uint32_t kPath = 0x5100U;
+constexpr std::uint32_t kWriteBuffer = 0x5300U;
+constexpr std::uint32_t kReadBuffer = 0x5400U;
+constexpr std::uint32_t kBytesRead = 0x5500U;
+constexpr std::uint32_t kBytesHigh = 0x5504U;
+constexpr std::uint32_t kCoreThunk = 0x7000U;
+constexpr std::uint32_t kMemoryThunk = 0x7200U;
+constexpr std::uint32_t kFileThunk = 0x7400U;
+constexpr std::uint32_t kStackBase = 0x8000U;
+constexpr std::uint32_t kStackSize = 512U;
+constexpr std::uint32_t kStackTop = kStackBase + kStackSize;
+
+bool expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+    }
+    return condition;
+}
+
+std::uint32_t reg(const cpu::CpuState32& state, cpu::Register32 value) {
+    return state.registers[static_cast<std::size_t>(value)];
+}
+
+bool prepareGuest(cpu::Memory32& memory) {
+    const std::array<std::uint8_t, 7> code{
+        0xFFU, 0x15U, 0x00U, 0x30U, 0x00U, 0x00U, 0x90U
+    };
+    return memory.map(kIat, 4U, {true, true, false}) &&
+        memory.map(kCode, static_cast<std::uint32_t>(code.size()),
+                   {true, true, false}) &&
+        memory.map(kData, 0x1000U, {true, true, false}) &&
+        memory.writeBytes(kCode, code) &&
+        memory.protect(kCode, static_cast<std::uint32_t>(code.size()),
+                       {true, false, true});
+}
+
+std::uint32_t resolve(const runtime::ApiRegistry& registry,
+                      std::string_view module,
+                      std::string_view name) {
+    pe::ImportedSymbol symbol{};
+    symbol.name = std::string(name);
+    const auto result = registry.resolve(module, symbol);
+    return result.status == runtime::ApiLookupStatus::found
+        ? result.guestAddress : 0U;
+}
+
+bool setIat(cpu::Memory32& memory, std::uint32_t target) {
+    return memory.protect(kIat, 4U, {true, true, false}) &&
+        memory.write32(kIat, target) &&
+        memory.protect(kIat, 4U, {true, false, false});
+}
+
+cpu::ExecutionResult invoke(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    const runtime::GuestApiDispatcher& dispatcher,
+    std::uint32_t thunk,
+    const std::vector<std::uint32_t>& arguments = {}) {
+    if (!setIat(memory, thunk) || !stack.setStackPointer(kStackTop)) {
+        cpu::ExecutionResult result{};
+        result.reason = cpu::StopReason::invalidState;
+        return result;
+    }
+    for (auto argument = arguments.rbegin();
+         argument != arguments.rend(); ++argument) {
+        if (!stack.push32(*argument)) {
+            cpu::ExecutionResult result{};
+            result.reason = cpu::StopReason::stackFault;
+            return result;
+        }
+    }
+    return runtime::run32WithApiDispatch(
+        memory, stack, kCode, 7U, {}, dispatcher);
+}
+
+} // namespace
+
+int main() {
+    bool ok = true;
+    cpu::Memory32 memory(32768U);
+    cpu::Stack32 stack(memory, kStackBase, kStackSize);
+    runtime::ApiRegistry registry;
+    runtime::GuestApiDispatcher dispatcher;
+    runtime::Win32ApiEnvironment environment(11U, 22U);
+    runtime::GuestMemoryManager memoryManager(memory);
+    runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+
+    ok &= expect(stack.valid(), "creates the guest stack");
+    ok &= expect(prepareGuest(memory), "maps guest code, IAT and file buffers");
+
+    const auto core = runtime::registerCoreWin32Apis(
+        registry, dispatcher, memory, environment, kCoreThunk);
+    const auto memoryApis = runtime::registerMemoryWin32Apis(
+        registry, dispatcher, memory, environment, memoryManager, kMemoryThunk);
+    const auto fileApis = runtime::registerFileWin32Apis(
+        registry, dispatcher, memory, environment, fileSystem, kFileThunk);
+    ok &= expect(core.success && core.apiCount == 10U,
+                 "installs core Win32 APIs");
+    ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
+                 "installs memory and heap APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 6U,
+                 "installs six file APIs");
+
+    const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
+    const auto readFile = resolve(registry, "kernel32.dll", "ReadFile");
+    const auto writeFile = resolve(registry, "kernel32.dll", "WriteFile");
+    const auto closeHandle = resolve(registry, "kernelbase.dll", "CloseHandle");
+    const auto getFileSize = resolve(registry, "kernel32.dll", "GetFileSize");
+    const auto setFilePointer =
+        resolve(registry, "kernel32.dll", "SetFilePointer");
+    ok &= expect(createFile && readFile && writeFile && closeHandle &&
+                     getFileSize && setFilePointer,
+                 "registers file APIs in kernel32 and kernelbase");
+
+    const char path[] = "C:\\Data\\Test.txt";
+    const auto pathBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(path), sizeof(path));
+    ok &= expect(memory.writeBytes(kPath, pathBytes),
+                 "writes a guest ANSI file path");
+
+    const std::array<std::uint8_t, 10> payload{
+        0x57U, 0x69U, 0x6EU, 0x43U, 0x6FU,
+        0x6DU, 0x70U, 0x61U, 0x74U, 0x21U
+    };
+    ok &= expect(memory.writeBytes(kWriteBuffer, payload),
+                 "writes data into the guest write buffer");
+
+    auto result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead | runtime::kGenericWrite,
+         0U, 0U, runtime::kCreateAlways, 0U, 0U});
+    const auto handle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     handle != runtime::kInvalidFileHandle,
+                 "CreateFileA creates a virtual file and guest handle");
+    ok &= expect(fileSystem.fileCount() == 1U &&
+                     fileSystem.openHandleCount() == 1U,
+                 "tracks the virtual file and its open handle");
+
+    result = invoke(
+        memory, stack, dispatcher, writeFile,
+        {handle, kWriteBuffer, static_cast<std::uint32_t>(payload.size()),
+         kBytesRead, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "WriteFile writes guest bytes to the virtual file");
+    std::uint32_t byteCount = 0U;
+    ok &= expect(memory.read32(kBytesRead, byteCount) &&
+                     byteCount == payload.size(),
+                 "WriteFile reports the number of bytes written");
+
+    result = invoke(
+        memory, stack, dispatcher, getFileSize, {handle, kBytesHigh});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == payload.size(),
+                 "GetFileSize returns the low file-size word");
+    std::uint32_t highSize = 1U;
+    ok &= expect(memory.read32(kBytesHigh, highSize) && highSize == 0U,
+                 "GetFileSize writes the high file-size word");
+
+    result = invoke(
+        memory, stack, dispatcher, setFilePointer,
+        {handle, 0U, kBytesHigh, runtime::kFileBegin});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U,
+                 "SetFilePointer seeks to the start of the file");
+    ok &= expect(memory.read32(kBytesHigh, highSize) && highSize == 0U,
+                 "SetFilePointer returns the high position word");
+
+    const std::array<std::uint8_t, 10> emptyReadBuffer{
+        0xCCU,0xCCU,0xCCU,0xCCU,0xCCU,
+        0xCCU,0xCCU,0xCCU,0xCCU,0xCCU
+    };
+    ok &= expect(memory.writeBytes(kReadBuffer, emptyReadBuffer),
+                 "initializes the guest read buffer");
+    result = invoke(
+        memory, stack, dispatcher, readFile,
+        {handle, kReadBuffer, 32U, kBytesRead, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "ReadFile reads file contents into guest memory");
+    ok &= expect(memory.read32(kBytesRead, byteCount) &&
+                     byteCount == payload.size(),
+                 "ReadFile reports the actual bytes read at EOF");
+    std::array<std::uint8_t, 10> readBack{};
+    ok &= expect(memory.readBytes(kReadBuffer, readBack) &&
+                     readBack == payload,
+                 "ReadFile preserves the written file contents");
+
+    result = invoke(
+        memory, stack, dispatcher, setFilePointer,
+        {handle, 0U, kBytesHigh, runtime::kFileEnd});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == payload.size(),
+                 "SetFilePointer supports FILE_END");
+
+    result = invoke(memory, stack, dispatcher, closeHandle, {handle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "CloseHandle closes the guest file handle");
+    ok &= expect(fileSystem.openHandleCount() == 0U &&
+                     fileSystem.fileCount() == 1U,
+                 "closing a handle keeps the virtual file persistent");
+
+    result = invoke(
+        memory, stack, dispatcher, readFile,
+        {handle, kReadBuffer, 1U, kBytesRead, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorInvalidHandle,
+                 "ReadFile rejects a closed handle");
+
+    const char samePath[] = "c:/data/test.TXT";
+    const auto samePathBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(samePath), sizeof(samePath));
+    ok &= expect(memory.writeBytes(kPath, samePathBytes),
+                 "writes a case-variant guest path");
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    const auto reopenedHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     reopenedHandle != runtime::kInvalidFileHandle,
+                 "opens the same file using case-insensitive path lookup");
+    result = invoke(memory, stack, dispatcher, closeHandle, {reopenedHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes the reopened file handle");
+
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead, 0U, 0U,
+         runtime::kCreateNew, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kInvalidFileHandle &&
+                     environment.lastError() == runtime::kErrorFileExists,
+                 "CREATE_NEW rejects an existing virtual path");
+
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenAlways, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) !=
+                         runtime::kInvalidFileHandle &&
+                     environment.lastError() == runtime::kErrorAlreadyExists,
+                 "OPEN_ALWAYS opens an existing file and reports ERROR_ALREADY_EXISTS");
+    const auto openAlwaysHandle = reg(result.state, cpu::Register32::eax);
+    result = invoke(memory, stack, dispatcher, closeHandle, {openAlwaysHandle});
+    ok &= expect(result.completed(), "closes OPEN_ALWAYS handle");
+
+    ok &= expect(fileSystem.fileCount() == 1U &&
+                     fileSystem.openHandleCount() == 0U,
+                 "finishes with one persistent virtual file and no open handles");
+
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}

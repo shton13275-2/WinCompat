@@ -1,0 +1,824 @@
+#include "wincompat/runtime/Win32FileApi.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace wincompat::runtime {
+namespace {
+
+using cpu::CpuState32;
+using cpu::Memory32;
+using cpu::MemoryPermissions;
+using cpu::Register32;
+using cpu::Stack32;
+
+constexpr std::uint32_t kThunkStride = 16U;
+constexpr std::uint32_t kThunkBytes =
+    static_cast<std::uint32_t>(kFileWin32ApiCount) * kThunkStride;
+constexpr std::uint32_t kAllowedAccess = kGenericRead | kGenericWrite;
+constexpr std::uint32_t kMaximumPathLength = 260U;
+
+void setEax(CpuState32& state, std::uint32_t value) noexcept {
+    state.registers[static_cast<std::size_t>(Register32::eax)] = value;
+}
+
+bool readArgument(const Memory32& memory,
+                  const Stack32& stack,
+                  std::size_t index,
+                  std::uint32_t& value) noexcept {
+    const auto address = static_cast<std::uint64_t>(stack.stackPointer()) +
+        4ULL + (static_cast<std::uint64_t>(index) * 4ULL);
+    return address <= std::numeric_limits<std::uint32_t>::max() &&
+        memory.read32(static_cast<std::uint32_t>(address), value);
+}
+
+bool readGuestAnsiString(const Memory32& memory,
+                         std::uint32_t address,
+                         std::string& value) {
+    if (address == 0U) {
+        return false;
+    }
+    value.clear();
+    value.reserve(kMaximumPathLength);
+    for (std::uint32_t index = 0U; index < kMaximumPathLength; ++index) {
+        const auto current = static_cast<std::uint64_t>(address) + index;
+        if (current > std::numeric_limits<std::uint32_t>::max()) {
+            return false;
+        }
+        std::uint8_t character = 0U;
+        if (!memory.read8(static_cast<std::uint32_t>(current), character)) {
+            return false;
+        }
+        if (character == 0U) {
+            return !value.empty();
+        }
+        if (character < 0x20U || character > 0x7EU) {
+            return false;
+        }
+        value.push_back(static_cast<char>(character));
+    }
+    return false;
+}
+
+struct Definition {
+    const char* name;
+    std::uint32_t cleanup;
+    GuestApiHandler handler;
+};
+
+} // namespace
+
+VirtualFileSystem::VirtualFileSystem(std::size_t maximumFileBytes) noexcept
+    : maximumFileBytes_(std::min(
+          maximumFileBytes,
+          static_cast<std::size_t>(
+              std::numeric_limits<std::uint32_t>::max()))) {}
+
+bool VirtualFileSystem::normalizePath(
+    std::string_view path,
+    std::string& normalized) noexcept {
+    if (path.empty() || path.size() > kMaximumPathLength) {
+        return false;
+    }
+
+    try {
+        std::string converted;
+        converted.reserve(path.size());
+        for (const char rawCharacter : path) {
+            const auto character =
+                static_cast<unsigned char>(rawCharacter);
+            if (character < 0x20U || character > 0x7EU) {
+                return false;
+            }
+            char value = static_cast<char>(character);
+            if (value == '\\') {
+                value = '/';
+            } else {
+                value = static_cast<char>(std::tolower(character));
+            }
+            converted.push_back(value);
+        }
+
+        std::size_t cursor = 0U;
+        std::string result;
+        if (converted.size() >= 2U &&
+            std::isalpha(static_cast<unsigned char>(converted[0])) != 0 &&
+            converted[1] == ':') {
+            result.append(converted.substr(0U, 2U));
+            cursor = 2U;
+        } else if (converted.find(':') != std::string::npos) {
+            return false;
+        }
+
+        if (cursor < converted.size() && converted[cursor] == '/') {
+            result.push_back('/');
+            while (cursor < converted.size() && converted[cursor] == '/') {
+                ++cursor;
+            }
+        }
+
+        bool hasSegment = false;
+        while (cursor < converted.size()) {
+            while (cursor < converted.size() && converted[cursor] == '/') {
+                ++cursor;
+            }
+            if (cursor >= converted.size()) {
+                break;
+            }
+            const auto segmentStart = cursor;
+            while (cursor < converted.size() && converted[cursor] != '/') {
+                ++cursor;
+            }
+            const auto segment =
+                converted.substr(segmentStart, cursor - segmentStart);
+            if (segment == "..") {
+                return false;
+            }
+            if (segment == "." || segment.empty()) {
+                continue;
+            }
+            if (hasSegment || (!result.empty() && result.back() != '/' &&
+                               result.back() != ':')) {
+                result.push_back('/');
+            }
+            result.append(segment);
+            hasSegment = true;
+        }
+
+        if (result.empty() || result == "/" ||
+            (result.size() == 2U && result[1] == ':')) {
+            return false;
+        }
+        normalized = std::move(result);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::uint32_t VirtualFileSystem::allocateHandle() noexcept {
+    constexpr std::uint32_t kFirstHandle = 0x10000U;
+    for (std::uint32_t attempt = 0U; attempt < 0x100000U; ++attempt) {
+        auto candidate = nextHandle_++;
+        if (nextHandle_ < kFirstHandle ||
+            nextHandle_ == kInvalidFileHandle) {
+            nextHandle_ = kFirstHandle;
+        }
+        if (candidate != 0U && candidate != kInvalidFileHandle &&
+            handles_.find(candidate) == handles_.end()) {
+            return candidate;
+        }
+    }
+    return kInvalidFileHandle;
+}
+
+bool VirtualFileSystem::createFile(
+    std::string_view path,
+    std::uint32_t desiredAccess,
+    std::uint32_t creationDisposition,
+    std::uint32_t& handle,
+    std::uint32_t& error) noexcept {
+    handle = kInvalidFileHandle;
+    error = 0U;
+    if ((desiredAccess & ~kAllowedAccess) != 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+
+    if (creationDisposition < kCreateNew ||
+        creationDisposition > kTruncateExisting ||
+        ((creationDisposition == kCreateAlways ||
+          creationDisposition == kTruncateExisting) &&
+         (desiredAccess & kGenericWrite) == 0U)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    try {
+        auto file = files_.find(normalized);
+        const bool existed = file != files_.end();
+
+        switch (creationDisposition) {
+        case kCreateNew:
+            if (existed) {
+                error = kErrorFileExists;
+                return false;
+            }
+            file = files_.try_emplace(normalized).first;
+            break;
+        case kCreateAlways:
+            if (existed) {
+                file->second.clear();
+                error = kErrorAlreadyExists;
+            } else {
+                file = files_.try_emplace(normalized).first;
+            }
+            break;
+        case kOpenExisting:
+            if (!existed) {
+                error = kErrorFileNotFound;
+                return false;
+            }
+            break;
+        case kOpenAlways:
+            if (existed) {
+                error = kErrorAlreadyExists;
+            } else {
+                file = files_.try_emplace(normalized).first;
+            }
+            break;
+        case kTruncateExisting:
+            if (!existed) {
+                error = kErrorFileNotFound;
+                return false;
+            }
+            file->second.clear();
+            break;
+        default:
+            error = kWin32ErrorInvalidParameter;
+            return false;
+        }
+
+        const auto candidate = allocateHandle();
+        if (candidate == kInvalidFileHandle) {
+            error = kErrorAccessDenied;
+            return false;
+        }
+        handles_.emplace(
+            candidate, OpenFile{normalized, desiredAccess, 0U});
+        handle = candidate;
+        return true;
+    } catch (...) {
+        handle = kInvalidFileHandle;
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+}
+
+bool VirtualFileSystem::readFile(
+    std::uint32_t handle,
+    std::span<std::uint8_t> destination,
+    std::uint32_t& bytesRead,
+    std::uint32_t& error) noexcept {
+    bytesRead = 0U;
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if ((open->second.desiredAccess & kGenericRead) == 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    const auto file = files_.find(open->second.path);
+    if (file == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+
+    const auto position = open->second.position;
+    const auto fileSize = static_cast<std::uint64_t>(file->second.size());
+    if (position >= fileSize || destination.empty()) {
+        return true;
+    }
+
+    const auto available = fileSize - position;
+    const auto count = static_cast<std::size_t>(
+        std::min<std::uint64_t>(available, destination.size()));
+    std::copy_n(
+        file->second.begin() + static_cast<std::ptrdiff_t>(position),
+        count,
+        destination.begin());
+    open->second.position += count;
+    bytesRead = static_cast<std::uint32_t>(count);
+    return true;
+}
+
+bool VirtualFileSystem::writeFile(
+    std::uint32_t handle,
+    std::span<const std::uint8_t> source,
+    std::uint32_t& bytesWritten,
+    std::uint32_t& error) noexcept {
+    bytesWritten = 0U;
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if ((open->second.desiredAccess & kGenericWrite) == 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    const auto file = files_.find(open->second.path);
+    if (file == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+
+    const auto end = open->second.position +
+        static_cast<std::uint64_t>(source.size());
+    if (end < open->second.position ||
+        end > maximumFileBytes_ ||
+        end > std::numeric_limits<std::uint32_t>::max()) {
+        error = kErrorNoAccess;
+        return false;
+    }
+
+    try {
+        if (end > file->second.size()) {
+            file->second.resize(static_cast<std::size_t>(end), 0U);
+        }
+    } catch (...) {
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+
+    if (!source.empty()) {
+        std::copy(
+            source.begin(), source.end(),
+            file->second.begin() +
+                static_cast<std::ptrdiff_t>(open->second.position));
+    }
+    open->second.position = end;
+    bytesWritten = static_cast<std::uint32_t>(source.size());
+    return true;
+}
+
+bool VirtualFileSystem::closeHandle(
+    std::uint32_t handle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = handles_.find(handle);
+    if (found == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    handles_.erase(found);
+    return true;
+}
+
+bool VirtualFileSystem::getFileSize(
+    std::uint32_t handle,
+    std::uint32_t& size,
+    std::uint32_t& error) const noexcept {
+    size = 0U;
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    const auto file = files_.find(open->second.path);
+    if (file == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    size = static_cast<std::uint32_t>(file->second.size());
+    return true;
+}
+
+bool VirtualFileSystem::setFilePointer(
+    std::uint32_t handle,
+    std::int64_t distance,
+    std::uint32_t moveMethod,
+    std::uint64_t& newPosition,
+    std::uint32_t& error) noexcept {
+    newPosition = 0U;
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    const auto file = files_.find(open->second.path);
+    if (file == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+
+    std::int64_t origin = 0;
+    switch (moveMethod) {
+    case kFileBegin:
+        origin = 0;
+        break;
+    case kFileCurrent:
+        if (open->second.position >
+            static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            error = kWin32ErrorInvalidParameter;
+            return false;
+        }
+        origin = static_cast<std::int64_t>(open->second.position);
+        break;
+    case kFileEnd:
+        origin = static_cast<std::int64_t>(file->second.size());
+        break;
+    default:
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    if ((distance > 0 &&
+         origin > std::numeric_limits<std::int64_t>::max() - distance) ||
+        (distance < 0 &&
+         origin < std::numeric_limits<std::int64_t>::min() - distance)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    const auto target = origin + distance;
+    if (target < 0 ||
+        static_cast<std::uint64_t>(target) >
+            std::numeric_limits<std::uint32_t>::max()) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    newPosition = static_cast<std::uint64_t>(target);
+    open->second.position = newPosition;
+    return true;
+}
+
+std::size_t VirtualFileSystem::fileCount() const noexcept {
+    return files_.size();
+}
+
+std::size_t VirtualFileSystem::openHandleCount() const noexcept {
+    return handles_.size();
+}
+
+Win32ApiInstallResult registerFileWin32Apis(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    Memory32& memory,
+    Win32ApiEnvironment& environment,
+    VirtualFileSystem& fileSystem,
+    std::uint32_t thunkBase) {
+    Win32ApiInstallResult result{};
+    result.thunkBase = thunkBase;
+    if ((thunkBase % kThunkStride) != 0U ||
+        static_cast<std::uint64_t>(thunkBase) + kThunkBytes >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+        result.error = "File API thunk range is invalid or misaligned";
+        return result;
+    }
+
+    constexpr std::array<const char*, kFileWin32ApiCount> names{
+        "CreateFileA", "ReadFile", "WriteFile",
+        "CloseHandle", "GetFileSize", "SetFilePointer"
+    };
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        if (dispatcher.hasHandler(address)) {
+            result.error = "A file API thunk address is already registered";
+            return result;
+        }
+        pe::ImportedSymbol symbol{};
+        symbol.name = names[index];
+        if (registry.resolve("kernel32.dll", symbol).status ==
+                ApiLookupStatus::found ||
+            registry.resolve("kernelbase.dll", symbol).status ==
+                ApiLookupStatus::found) {
+            result.error = "A file API name is already registered";
+            return result;
+        }
+    }
+
+    if (!memory.map(
+            thunkBase, kThunkBytes,
+            MemoryPermissions{true, true, false})) {
+        result.error = "Could not map file API thunk slots";
+        return result;
+    }
+    std::vector<std::uint8_t> thunkBytes(kThunkBytes, 0x90U);
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto offset = index * static_cast<std::size_t>(kThunkStride);
+        thunkBytes[offset] = 0x0FU;
+        thunkBytes[offset + 1U] = 0x0BU;
+    }
+    if (!memory.writeBytes(thunkBase, thunkBytes) ||
+        !memory.protect(
+            thunkBase, kThunkBytes,
+            MemoryPermissions{true, false, true})) {
+        static_cast<void>(memory.unmap(thunkBase, kThunkBytes));
+        result.error = "Could not initialize file API thunks";
+        return result;
+    }
+
+    const auto createFile = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t pathAddress = 0U;
+        std::uint32_t access = 0U;
+        std::uint32_t shareMode = 0U;
+        std::uint32_t securityAttributes = 0U;
+        std::uint32_t disposition = 0U;
+        std::uint32_t attributes = 0U;
+        std::uint32_t templateFile = 0U;
+        if (!readArgument(guestMemory, stack, 0U, pathAddress) ||
+            !readArgument(guestMemory, stack, 1U, access) ||
+            !readArgument(guestMemory, stack, 2U, shareMode) ||
+            !readArgument(guestMemory, stack, 3U, securityAttributes) ||
+            !readArgument(guestMemory, stack, 4U, disposition) ||
+            !readArgument(guestMemory, stack, 5U, attributes) ||
+            !readArgument(guestMemory, stack, 6U, templateFile)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        static_cast<void>(shareMode);
+        static_cast<void>(attributes);
+        if (securityAttributes != 0U || templateFile != 0U) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        std::string path;
+        if (!readGuestAnsiString(guestMemory, pathAddress, path)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        std::uint32_t handle = kInvalidFileHandle;
+        std::uint32_t error = 0U;
+        if (!fileSystem.createFile(
+                path, access, disposition, handle, error)) {
+            environment.setLastError(error);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        if (error != 0U) {
+            environment.setLastError(error);
+        }
+        setEax(state, handle);
+        return true;
+    };
+
+    const auto readFile = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::uint32_t bufferAddress = 0U;
+        std::uint32_t bytesToRead = 0U;
+        std::uint32_t bytesReadAddress = 0U;
+        std::uint32_t overlapped = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, bufferAddress) ||
+            !readArgument(guestMemory, stack, 2U, bytesToRead) ||
+            !readArgument(guestMemory, stack, 3U, bytesReadAddress) ||
+            !readArgument(guestMemory, stack, 4U, overlapped)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (overlapped != 0U || bytesReadAddress == 0U ||
+            !guestMemory.canWrite(bytesReadAddress, sizeof(std::uint32_t)) ||
+            (bytesToRead != 0U &&
+             (bufferAddress == 0U ||
+              !guestMemory.canWrite(bufferAddress, bytesToRead)))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::vector<std::uint8_t> data;
+        try {
+            data.resize(bytesToRead);
+        } catch (...) {
+            environment.setLastError(8U);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t bytesRead = 0U;
+        std::uint32_t error = 0U;
+        if (!fileSystem.readFile(handle, data, bytesRead, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        if (bytesRead != 0U &&
+            !guestMemory.writeBytes(
+                bufferAddress,
+                std::span<const std::uint8_t>(data.data(), bytesRead))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        if (!guestMemory.write32(bytesReadAddress, bytesRead)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto writeFile = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::uint32_t bufferAddress = 0U;
+        std::uint32_t bytesToWrite = 0U;
+        std::uint32_t bytesWrittenAddress = 0U;
+        std::uint32_t overlapped = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, bufferAddress) ||
+            !readArgument(guestMemory, stack, 2U, bytesToWrite) ||
+            !readArgument(guestMemory, stack, 3U, bytesWrittenAddress) ||
+            !readArgument(guestMemory, stack, 4U, overlapped)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (overlapped != 0U || bytesWrittenAddress == 0U ||
+            !guestMemory.canWrite(
+                bytesWrittenAddress, sizeof(std::uint32_t)) ||
+            (bytesToWrite != 0U &&
+             (bufferAddress == 0U ||
+              !guestMemory.canRead(bufferAddress, bytesToWrite)))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::vector<std::uint8_t> data;
+        try {
+            data.resize(bytesToWrite);
+        } catch (...) {
+            environment.setLastError(8U);
+            setEax(state, 0U);
+            return true;
+        }
+        if (bytesToWrite != 0U &&
+            !guestMemory.readBytes(bufferAddress, data)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t bytesWritten = 0U;
+        std::uint32_t error = 0U;
+        if (!fileSystem.writeFile(handle, data, bytesWritten, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        if (!guestMemory.write32(bytesWrittenAddress, bytesWritten)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto closeHandle = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool closed = fileSystem.closeHandle(handle, error);
+        if (!closed) {
+            environment.setLastError(error);
+        }
+        setEax(state, closed ? 1U : 0U);
+        return true;
+    };
+
+    const auto getFileSize = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::uint32_t highAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, highAddress)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        if (highAddress != 0U &&
+            !guestMemory.canWrite(highAddress, sizeof(std::uint32_t))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        std::uint32_t size = 0U;
+        std::uint32_t error = 0U;
+        if (!fileSystem.getFileSize(handle, size, error)) {
+            environment.setLastError(error);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        if (highAddress != 0U &&
+            !guestMemory.write32(highAddress, 0U)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        setEax(state, size);
+        return true;
+    };
+
+    const auto setFilePointer = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::uint32_t distanceLow = 0U;
+        std::uint32_t distanceHighAddress = 0U;
+        std::uint32_t moveMethod = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, distanceLow) ||
+            !readArgument(guestMemory, stack, 2U, distanceHighAddress) ||
+            !readArgument(guestMemory, stack, 3U, moveMethod)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+
+        if (distanceHighAddress != 0U &&
+            !guestMemory.canWrite(
+                distanceHighAddress, sizeof(std::uint32_t))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        std::int32_t highDistance = 0;
+        if (distanceHighAddress != 0U) {
+            std::uint32_t rawHigh = 0U;
+            if (!guestMemory.read32(distanceHighAddress, rawHigh)) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, kInvalidFileHandle);
+                return true;
+            }
+            highDistance = static_cast<std::int32_t>(rawHigh);
+        }
+        const auto lowDistance = static_cast<std::int32_t>(distanceLow);
+        constexpr std::int64_t kHighWordScale = 4294967296LL;
+        const auto distance =
+            static_cast<std::int64_t>(highDistance) * kHighWordScale +
+            static_cast<std::int64_t>(lowDistance);
+
+        std::uint64_t newPosition = 0U;
+        std::uint32_t error = 0U;
+        if (!fileSystem.setFilePointer(
+                handle, distance, moveMethod, newPosition, error)) {
+            environment.setLastError(error);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        if (distanceHighAddress != 0U &&
+            !guestMemory.write32(
+                distanceHighAddress,
+                static_cast<std::uint32_t>(newPosition >> 32U))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, kInvalidFileHandle);
+            return true;
+        }
+        setEax(state, static_cast<std::uint32_t>(
+            newPosition & 0xFFFFFFFFULL));
+        return true;
+    };
+
+    const std::array<Definition, kFileWin32ApiCount> definitions{{
+        {"CreateFileA", 28U, createFile},
+        {"ReadFile", 20U, readFile},
+        {"WriteFile", 20U, writeFile},
+        {"CloseHandle", 4U, closeHandle},
+        {"GetFileSize", 8U, getFileSize},
+        {"SetFilePointer", 16U, setFilePointer}
+    }};
+
+    for (std::size_t index = 0U; index < definitions.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        const auto& definition = definitions[index];
+        if (!dispatcher.registerHandler(
+                address, definition.cleanup, definition.handler) ||
+            !registry.registerFunction(
+                "kernel32.dll", definition.name, address) ||
+            !registry.registerFunction(
+                "kernelbase.dll", definition.name, address)) {
+            result.error = "Could not register a file API handler";
+            return result;
+        }
+    }
+
+    result.success = true;
+    result.apiCount = definitions.size();
+    return result;
+}
+
+} // namespace wincompat::runtime
