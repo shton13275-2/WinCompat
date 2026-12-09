@@ -159,6 +159,23 @@ bool Memory32::readBytes(
     return true;
 }
 
+bool Memory32::readExecutableBytes(
+    std::uint32_t address,
+    std::span<std::uint8_t> destination) const noexcept {
+    if (destination.empty()) {
+        return true;
+    }
+    const auto* region = findRegion(address, destination.size());
+    if (region == nullptr || !region->permissions.executable) {
+        return false;
+    }
+
+    const auto offset = static_cast<std::size_t>(address - region->base);
+    std::copy_n(region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                destination.size(), destination.begin());
+    return true;
+}
+
 bool Memory32::writeBytes(
     std::uint32_t address,
     std::span<const std::uint8_t> source) noexcept {

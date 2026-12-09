@@ -34,6 +34,9 @@ public:
                                   std::size_t length = 1U) const noexcept;
     [[nodiscard]] bool readBytes(std::uint32_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
+    [[nodiscard]] bool readExecutableBytes(
+        std::uint32_t address,
+        std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool writeBytes(std::uint32_t address,
                                   std::span<const std::uint8_t> source) noexcept;
     [[nodiscard]] bool read8(std::uint32_t address,

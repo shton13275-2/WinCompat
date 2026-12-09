@@ -40,7 +40,9 @@ enum class StopReason {
     programTooLarge,
     memoryAccessViolation,
     stackFault,
-    invalidBranch
+    invalidBranch,
+    externalCall,
+    apiDispatchFailed
 };
 
 struct ExecutionResult {
@@ -61,14 +63,25 @@ struct ExecutionResult {
     CpuState32 initialState = {},
     std::uint64_t instructionLimit = 100000);
 
-// Bounded guest mode adds ModRM/SIB memory operands, PUSH/POP, CMP,
-// logic instructions, and short/near conditional branches. All data accesses
-// pass through Memory32 and all stack-pointer changes pass through Stack32.
+// Bounded guest mode adds ModRM/SIB memory operands, PUSH/POP, CALL/RET,
+// CMP, logic instructions, and short/near branches. All data accesses pass
+// through Memory32 and all stack-pointer changes pass through Stack32.
 [[nodiscard]] ExecutionResult run32(
     std::span<const std::uint8_t> code,
     CpuState32 initialState,
     Memory32& memory,
     Stack32& stack,
+    std::uint64_t instructionLimit = 100000);
+
+// Fetches instructions from an executable guest-memory region. EIP contains
+// an absolute guest address; CALL targets outside this region are reported as
+// externalCall so a trusted runtime dispatcher can handle registered thunks.
+[[nodiscard]] ExecutionResult run32FromMemory(
+    Memory32& memory,
+    Stack32& stack,
+    std::uint32_t codeBase,
+    std::uint32_t codeSize,
+    CpuState32 initialState = {},
     std::uint64_t instructionLimit = 100000);
 
 } // namespace wincompat::cpu

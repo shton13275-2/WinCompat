@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <new>
+#include <vector>
 
 namespace wincompat::cpu {
 namespace {
@@ -285,14 +287,18 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     CpuState32 initialState,
     std::uint64_t instructionLimit,
     Memory32* memory,
-    Stack32* stack) {
+    Stack32* stack,
+    std::uint32_t codeBase) {
     if (code.size() > std::numeric_limits<std::uint32_t>::max()) {
         return failure(initialState, StopReason::programTooLarge, 0,
                        "Program is too large for the 32-bit instruction pointer");
     }
-    if (static_cast<std::size_t>(initialState.eip) > code.size()) {
+    const auto codeEnd = static_cast<std::uint64_t>(codeBase) + code.size();
+    if (codeEnd > std::numeric_limits<std::uint32_t>::max() ||
+        initialState.eip < codeBase ||
+        static_cast<std::uint64_t>(initialState.eip) > codeEnd) {
         return failure(initialState, StopReason::invalidState, 0,
-                       "Initial EIP is outside the code buffer");
+                       "Initial EIP or code range is outside the 32-bit address space");
     }
     if ((memory == nullptr) != (stack == nullptr)) {
         return failure(initialState, StopReason::invalidState, 0,
@@ -314,19 +320,22 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     initialState.eflags |= flags::reserved;
     auto state = initialState;
     std::uint64_t executed = 0;
+    bool externalCallTransfer = false;
+    bool externalBranchTransfer = false;
 
-    while (static_cast<std::size_t>(state.eip) < code.size()) {
+    while (static_cast<std::uint64_t>(state.eip) < codeEnd) {
         if (executed >= instructionLimit) {
             return failure(state, StopReason::instructionLimit, executed,
                            "Instruction budget exhausted");
         }
 
-        const auto instructionStart = static_cast<std::size_t>(state.eip);
+        const auto instructionStart =
+            static_cast<std::size_t>(state.eip - codeBase);
         std::size_t cursor = instructionStart;
         const auto opcode = code[cursor++];
 
         if (opcode == 0x90U) {
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode >= 0xB8U && opcode <= 0xBFU) {
             if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
@@ -342,7 +351,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             }
             state.registers[registerIndex] = immediate;
             cursor += 4U;
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x05U || opcode == 0x2DU || opcode == 0x3DU) {
             if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
@@ -366,7 +375,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 }
             }
             cursor += 4U;
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0xA1U || opcode == 0xA3U) {
             if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
@@ -392,7 +401,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                                executed, "Guest memory access was denied");
             }
             cursor += 4U;
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x89U || opcode == 0x8BU ||
                    opcode == 0x01U || opcode == 0x03U ||
                    opcode == 0x29U || opcode == 0x2BU ||
@@ -481,7 +490,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     }
                 }
             }
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode >= 0x50U && opcode <= 0x57U) {
             if (stack == nullptr) {
                 return failure(state, StopReason::stackFault, executed,
@@ -495,7 +504,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                                "Guest stack overflow");
             }
             state.registers[kEsp] = stack->stackPointer();
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode >= 0x58U && opcode <= 0x5FU) {
             if (stack == nullptr) {
                 return failure(state, StopReason::stackFault, executed,
@@ -518,7 +527,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 state.registers[registerIndex] = value;
                 state.registers[kEsp] = stack->stackPointer();
             }
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x68U) {
             if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
@@ -530,7 +539,112 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             }
             state.registers[kEsp] = stack->stackPointer();
             cursor += 4U;
-            state.eip = static_cast<std::uint32_t>(cursor);
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
+        } else if (opcode == 0xE8U) {
+            if (!hasRange(code, cursor, 4U)) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated near CALL");
+            }
+            if (stack == nullptr) {
+                return failure(state, StopReason::stackFault, executed,
+                               "CALL requires a guest stack");
+            }
+            const auto displacement = signedDisp32(readU32(code, cursor));
+            cursor += 4U;
+            const auto returnAddress =
+                codeBase + static_cast<std::uint32_t>(cursor);
+            const auto destination =
+                static_cast<std::int64_t>(returnAddress) + displacement;
+            if (destination < 0 ||
+                destination > std::numeric_limits<std::uint32_t>::max()) {
+                return failure(state, StopReason::invalidBranch, executed,
+                               "CALL target exceeds the 32-bit address space");
+            }
+            const auto target = static_cast<std::uint32_t>(destination);
+            if (!stack->push32(returnAddress)) {
+                return failure(state, StopReason::stackFault, executed,
+                               "Guest stack overflow during CALL");
+            }
+            state.registers[kEsp] = stack->stackPointer();
+            state.eip = target;
+            const auto target64 = static_cast<std::uint64_t>(target);
+            externalCallTransfer = target64 < codeBase || target64 >= codeEnd;
+        } else if (opcode == 0xFFU) {
+            std::size_t operation = 0U;
+            Operand32 operand{};
+            const auto decodeStatus =
+                decodeModRm(code, cursor, state, operation, operand);
+            if (decodeStatus == DecodeStatus::truncated) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated indirect CALL/JMP operand");
+            }
+            if (decodeStatus == DecodeStatus::invalidAddress) {
+                return failure(state, StopReason::memoryAccessViolation,
+                               executed, "Indirect CALL/JMP address overflows 32 bits");
+            }
+            if (operation != 2U && operation != 4U) {
+                return failure(state, StopReason::invalidOpcode, executed,
+                               "Unsupported FF-group operation");
+            }
+            if (operation == 2U && stack == nullptr) {
+                return failure(state, StopReason::stackFault, executed,
+                               "Indirect CALL requires a guest stack");
+            }
+            std::uint32_t target = 0U;
+            if (!readOperand(operand, state, memory, target)) {
+                return failure(state, StopReason::memoryAccessViolation,
+                               executed, "Indirect CALL/JMP target was not readable");
+            }
+            const auto returnAddress =
+                codeBase + static_cast<std::uint32_t>(cursor);
+            if (operation == 2U) {
+                if (!stack->push32(returnAddress)) {
+                    return failure(state, StopReason::stackFault, executed,
+                                   "Guest stack overflow during indirect CALL");
+                }
+                state.registers[kEsp] = stack->stackPointer();
+                const auto target64 = static_cast<std::uint64_t>(target);
+                externalCallTransfer =
+                    target64 < codeBase || target64 >= codeEnd;
+            } else {
+                const auto target64 = static_cast<std::uint64_t>(target);
+                externalBranchTransfer =
+                    target64 < codeBase || target64 >= codeEnd;
+            }
+            state.eip = target;
+        } else if (opcode == 0xC3U || opcode == 0xC2U) {
+            std::uint16_t stackAdjustment = 0U;
+            if (opcode == 0xC2U) {
+                if (!hasRange(code, cursor, 2U)) {
+                    return failure(state, StopReason::truncatedInstruction,
+                                   executed, "Truncated RET immediate");
+                }
+                stackAdjustment = static_cast<std::uint16_t>(code[cursor]) |
+                    static_cast<std::uint16_t>(
+                        static_cast<std::uint16_t>(code[cursor + 1U]) << 8U);
+                cursor += 2U;
+            }
+            if (stack == nullptr) {
+                return failure(state, StopReason::stackFault, executed,
+                               "RET requires a guest stack");
+            }
+            std::uint32_t returnAddress = 0U;
+            if (!stack->pop32(returnAddress)) {
+                return failure(state, StopReason::stackFault, executed,
+                               "Guest stack underflow during RET");
+            }
+            const auto adjustedStackPointer =
+                static_cast<std::uint64_t>(stack->stackPointer()) +
+                stackAdjustment;
+            if (adjustedStackPointer >
+                    std::numeric_limits<std::uint32_t>::max() ||
+                !stack->setStackPointer(
+                    static_cast<std::uint32_t>(adjustedStackPointer))) {
+                return failure(state, StopReason::stackFault, executed,
+                               "RET stack adjustment exceeds the configured stack");
+            }
+            state.registers[kEsp] = stack->stackPointer();
+            state.eip = returnAddress;
         } else if ((opcode >= 0x70U && opcode <= 0x7FU) ||
                    opcode == 0xEBU) {
             if (!hasRange(code, cursor, 1U)) {
@@ -551,9 +665,9 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     return failure(state, StopReason::invalidBranch, executed,
                                    "Short branch target is outside the code buffer");
                 }
-                state.eip = target;
+                state.eip = codeBase + target;
             } else {
-                state.eip = static_cast<std::uint32_t>(cursor);
+                state.eip = codeBase + static_cast<std::uint32_t>(cursor);
             }
         } else if (opcode == 0xE9U) {
             if (!hasRange(code, cursor, 4U)) {
@@ -567,7 +681,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 return failure(state, StopReason::invalidBranch, executed,
                                "Near JMP target is outside the code buffer");
             }
-            state.eip = target;
+            state.eip = codeBase + target;
         } else if (opcode == 0x0FU) {
             if (!hasRange(code, cursor, 1U)) {
                 return failure(state, StopReason::truncatedInstruction,
@@ -592,9 +706,9 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     return failure(state, StopReason::invalidBranch, executed,
                                    "Near conditional branch target is outside the code buffer");
                 }
-                state.eip = target;
+                state.eip = codeBase + target;
             } else {
-                state.eip = static_cast<std::uint32_t>(cursor);
+                state.eip = codeBase + static_cast<std::uint32_t>(cursor);
             }
         } else {
             return failure(state, StopReason::invalidOpcode, executed,
@@ -602,6 +716,15 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
         }
 
         ++executed;
+    }
+
+    if (externalCallTransfer) {
+        return failure(state, StopReason::externalCall, executed,
+                       "Execution reached an external CALL target");
+    }
+    if (externalBranchTransfer) {
+        return failure(state, StopReason::invalidBranch, executed,
+                       "Indirect JMP target is outside the code region");
     }
 
     ExecutionResult result{};
@@ -616,7 +739,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
 ExecutionResult run32(std::span<const std::uint8_t> code,
                       CpuState32 initialState,
                       std::uint64_t instructionLimit) {
-    return run32Impl(code, initialState, instructionLimit, nullptr, nullptr);
+    return run32Impl(code, initialState, instructionLimit, nullptr, nullptr, 0U);
 }
 
 ExecutionResult run32(std::span<const std::uint8_t> code,
@@ -624,7 +747,45 @@ ExecutionResult run32(std::span<const std::uint8_t> code,
                       Memory32& memory,
                       Stack32& stack,
                       std::uint64_t instructionLimit) {
-    return run32Impl(code, initialState, instructionLimit, &memory, &stack);
+    return run32Impl(code, initialState, instructionLimit, &memory, &stack, 0U);
+}
+
+ExecutionResult run32FromMemory(Memory32& memory,
+                                Stack32& stack,
+                                std::uint32_t codeBase,
+                                std::uint32_t codeSize,
+                                CpuState32 initialState,
+                                std::uint64_t instructionLimit) {
+    if (codeSize == 0U ||
+        static_cast<std::uint64_t>(codeBase) + codeSize >
+            std::numeric_limits<std::uint32_t>::max()) {
+        return failure(initialState, StopReason::invalidState, 0,
+                       "Executable guest code range is invalid");
+    }
+    if (!memory.canExecute(codeBase, codeSize)) {
+        return failure(initialState, StopReason::memoryAccessViolation, 0,
+                       "Guest instruction fetch requires executable mapped memory");
+    }
+    if (!stack.valid() || !stack.usesMemory(memory)) {
+        return failure(initialState, StopReason::invalidState, 0,
+                       "Stack must belong to the supplied guest memory");
+    }
+    if (initialState.eip == 0U) {
+        initialState.eip = codeBase;
+    }
+
+    try {
+        std::vector<std::uint8_t> code(codeSize);
+        if (!memory.readExecutableBytes(codeBase, code)) {
+            return failure(initialState, StopReason::memoryAccessViolation, 0,
+                           "Guest instruction fetch requires executable mapped memory");
+        }
+        return run32Impl(code, initialState, instructionLimit,
+                         &memory, &stack, codeBase);
+    } catch (const std::bad_alloc&) {
+        return failure(initialState, StopReason::programTooLarge, 0,
+                       "Could not allocate the bounded instruction snapshot");
+    }
 }
 
 } // namespace wincompat::cpu
