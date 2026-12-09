@@ -133,7 +133,6 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     rmOperand.isRegister = false;
     std::int64_t effectiveAddress = 0;
     bool hasBase = true;
-    bool hasAbsoluteDisplacement = false;
 
     if (rm == 4U) {
         if (!hasRange(code, cursor, 1U)) {
@@ -149,7 +148,6 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 static_cast<std::int64_t>(state.registers[base]);
         } else {
             hasBase = false;
-            hasAbsoluteDisplacement = true;
         }
 
         if (index != 4U) {
@@ -159,7 +157,6 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
         }
     } else if (mod == 0U && rm == 5U) {
         hasBase = false;
-        hasAbsoluteDisplacement = true;
     } else {
         effectiveAddress =
             static_cast<std::int64_t>(state.registers[static_cast<std::size_t>(rm)]);
@@ -187,7 +184,6 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
         cursor += 4U;
     }
 
-    (void)hasAbsoluteDisplacement;
     if (effectiveAddress < 0 ||
         effectiveAddress >
             static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
@@ -541,8 +537,10 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 return failure(state, StopReason::truncatedInstruction,
                                executed, "Truncated short branch");
             }
-            const auto displacement = static_cast<std::int8_t>(code[cursor]);
-            ++cursor;
+            const auto rawDisplacement = code[cursor++];
+            const auto displacement = rawDisplacement < 0x80U
+                ? static_cast<std::int32_t>(rawDisplacement)
+                : static_cast<std::int32_t>(rawDisplacement) - 0x100;
             const bool take =
                 opcode == 0xEBU ||
                 conditionIsTrue(static_cast<std::uint8_t>(opcode & 0x0FU),

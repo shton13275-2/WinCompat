@@ -106,7 +106,7 @@ int main() {
     }
 
     {
-        const std::vector<std::uint8_t> code{0x0F};
+        const std::vector<std::uint8_t> code{0xCC};
         const auto result = wincompat::cpu::run32(code);
         ok &= expect(result.reason == StopReason::invalidOpcode,
                      "rejects unsupported opcodes");
@@ -114,6 +114,13 @@ int main() {
                      "does not count an unsupported opcode");
         ok &= expect(result.state.eip == 0U,
                      "keeps EIP at an unsupported opcode");
+    }
+
+    {
+        const std::vector<std::uint8_t> code{0x0F};
+        const auto result = wincompat::cpu::run32(code);
+        ok &= expect(result.reason == StopReason::truncatedInstruction,
+                     "rejects an incomplete two-byte opcode");
     }
 
     {

@@ -178,6 +178,41 @@ int main() {
     }
 
     {
+        Memory32 memory(128U);
+        ok &= expect(memory.map(0x3000U, 32U),
+                     "maps memory for no-base SIB addressing");
+        Stack32 stack(memory, 0x8000U, 16U);
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::esi)] = 2U;
+        const std::vector<std::uint8_t> code{
+            0xB8, 0x78, 0x56, 0x34, 0x12,
+            0x89, 0x04, 0xB5, 0x00, 0x30, 0x00, 0x00,
+            0x8B, 0x0C, 0xB5, 0x00, 0x30, 0x00, 0x00
+        };
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.completed(),
+                     "supports SIB with no base register");
+        ok &= expect(reg(result.state, Register32::ecx) == 0x12345678U,
+                     "combines absolute SIB displacement and scaled index");
+    }
+
+    {
+        const std::vector<std::uint8_t> code{
+            0xB8, 1, 0, 0, 0,
+            0x3D, 2, 0, 0, 0,
+            0x7E, 0x05,
+            0xBB, 1, 0, 0, 0,
+            0xBB, 2, 0, 0, 0
+        };
+        const auto result = wincompat::cpu::run32(code);
+        ok &= expect(result.completed(),
+                     "supports signed less-or-equal conditional branches");
+        ok &= expect(reg(result.state, Register32::ebx) == 2U,
+                     "JLE branches when signed comparison is less");
+    }
+
+    {
         Memory32 memory(64U);
         Stack32 stack(memory, 0x8000U, 16U);
         CpuState32 initial{};
