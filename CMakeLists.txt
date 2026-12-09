@@ -30,14 +30,9 @@ add_library(wincompat_core
     src/pe/PEParser.cpp
     src/pe/PEImage.cpp
     src/cpu/X86Interpreter.cpp
+    src/cpu/Memory32.cpp
 )
 target_include_directories(wincompat_core PUBLIC include)
-
-if(MSVC)
-    target_compile_options(wincompat_core PRIVATE /W4 /WX)
-else()
-    target_compile_options(wincompat_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
-endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -47,11 +42,17 @@ if(BUILD_TESTING)
     add_executable(wincompat_cpu_tests tests/CpuInterpreterTests.cpp)
     target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_memory_tests tests/Memory32Tests.cpp)
+    target_link_libraries(wincompat_memory_tests PRIVATE wincompat_core)
+
     if(MSVC)
-        target_compile_options(wincompat_tests PRIVATE /W4 /WX)
-        target_compile_options(wincompat_cpu_tests PRIVATE /W4 /WX)
+        foreach(target wincompat_core wincompat_tests
+                       wincompat_cpu_tests wincompat_memory_tests)
+            target_compile_options(${target} PRIVATE /W4 /WX)
+        endforeach()
     else()
-        foreach(target wincompat_tests wincompat_cpu_tests)
+        foreach(target wincompat_core wincompat_tests
+                       wincompat_cpu_tests wincompat_memory_tests)
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
         endforeach()
@@ -59,4 +60,5 @@ if(BUILD_TESTING)
 
     add_test(NAME wincompat_tests COMMAND wincompat_tests)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
+    add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
 endif()
