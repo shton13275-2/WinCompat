@@ -51,14 +51,18 @@ int main(){
  const auto base=runtime::registerCoreWin32Apis(registry,dispatcher,memory,environment,coreThunk);
  ok&=expect(base.success&&base.apiCount==10U,"installs base Win32 APIs");
  const auto install=runtime::registerMemoryWin32Apis(registry,dispatcher,memory,environment,manager,memoryThunk);
- ok&=expect(install.success&&install.apiCount==6U,"installs six memory-management APIs");
+ ok&=expect(install.success&&install.apiCount==9U,"installs nine memory-management APIs");
  const auto va=resolve(registry,"kernel32.dll","VirtualAlloc");
  const auto vp=resolve(registry,"kernel32.dll","VirtualProtect");
  const auto vf=resolve(registry,"kernelbase.dll","VirtualFree");
  const auto gp=resolve(registry,"kernel32.dll","GetProcessHeap");
  const auto ha=resolve(registry,"kernel32.dll","HeapAlloc");
+ const auto hr=resolve(registry,"kernel32.dll","HeapReAlloc");
+ const auto hs=resolve(registry,"kernel32.dll","HeapSize");
+ const auto hv=resolve(registry,"kernel32.dll","HeapValidate");
  const auto hf=resolve(registry,"kernelbase.dll","HeapFree");
- ok&=expect(va&&vp&&vf&&gp&&ha&&hf,"registers exports in kernel32 and kernelbase");
+ ok&=expect(va&&vp&&vf&&gp&&ha&&hr&&hs&&hv&&hf,
+             "registers exports in kernel32 and kernelbase");
 
  auto r=invoke(memory,stack,dispatcher,va,{0U,4096U,0x3000U,0x04U});
  const auto committed=reg(r.state,cpu::Register32::eax);
@@ -119,18 +123,63 @@ int main(){
 
  r=invoke(memory,stack,dispatcher,gp);const auto heap=reg(r.state,cpu::Register32::eax);
  ok&=expect(r.completed()&&heap==manager.processHeapHandle(),"GetProcessHeap returns process heap handle");
- r=invoke(memory,stack,dispatcher,ha,{heap,0x08U,128U});const auto block=reg(r.state,cpu::Register32::eax);
+ r=invoke(memory,stack,dispatcher,ha,{heap,0x08U,128U});
+ const auto block=reg(r.state,cpu::Register32::eax);
  ok&=expect(r.completed()&&block,"HeapAlloc creates a guest heap block");
  std::uint8_t byte=0xFFU;
  ok&=expect(memory.read8(block,byte)&&byte==0U,"new heap blocks are zero initialized");
  ok&=expect(memory.write32(block,0x0BADF00DU),"heap block is writable");
- r=invoke(memory,stack,dispatcher,hf,{heap,0U,block});
- ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,"HeapFree releases heap block");
- ok&=expect(!memory.read32(block,word)&&manager.allocationCount()==0U,"freed heap block is unmapped and untracked");
+
+ r=invoke(memory,stack,dispatcher,hs,{heap,0U,block});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==4096U,
+             "HeapSize reports the page-backed allocation size");
+ r=invoke(memory,stack,dispatcher,hv,{heap,0U,block});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "HeapValidate accepts a live heap block");
+ r=invoke(memory,stack,dispatcher,hv,{heap,0U,0U});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "HeapValidate accepts a valid whole-heap check");
+
+ r=invoke(memory,stack,dispatcher,hr,{heap,0x08U,block,8192U});
+ const auto grownBlock=reg(r.state,cpu::Register32::eax);
+ ok&=expect(r.completed()&&grownBlock&&grownBlock!=block,
+             "HeapReAlloc grows a block into a new guest allocation");
+ std::uint32_t copiedValue=0U;
+ ok&=expect(memory.read32(grownBlock,copiedValue)&&copiedValue==0x0BADF00DU,
+             "HeapReAlloc preserves the original block contents");
+ ok&=expect(memory.read8(grownBlock+4096U,byte)&&byte==0U,
+             "HeapReAlloc zeroes newly added memory with HEAP_ZERO_MEMORY");
+ ok&=expect(!memory.read32(block,word),
+             "HeapReAlloc releases the old block after moving it");
+ r=invoke(memory,stack,dispatcher,hs,{heap,0U,grownBlock});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==8192U,
+             "HeapSize reports the reallocated block size");
+ r=invoke(memory,stack,dispatcher,hv,{heap,0U,grownBlock});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "HeapValidate accepts the reallocated block");
+ r=invoke(memory,stack,dispatcher,hv,{heap,0U,block});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,
+             "HeapValidate rejects a pointer moved by HeapReAlloc");
+
+ r=invoke(memory,stack,dispatcher,hf,{heap,0U,grownBlock});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==1U,
+             "HeapFree releases the reallocated heap block");
+ ok&=expect(!memory.read32(grownBlock,word)&&manager.allocationCount()==0U,
+             "freed heap block is unmapped and untracked");
+ r=invoke(memory,stack,dispatcher,hs,{heap,0U,grownBlock});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0xFFFFFFFFU,
+             "HeapSize reports SIZE_T(-1) for an invalid block");
+ r=invoke(memory,stack,dispatcher,hv,{heap,0U,grownBlock});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,
+             "HeapValidate rejects a freed block");
+
  r=invoke(memory,stack,dispatcher,ha,{0x11111111U,0U,64U});
- ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,"HeapAlloc rejects unknown heap handle");
- ok&=expect(environment.lastError()==runtime::kWin32ErrorInvalidParameter,"invalid heap handle sets ERROR_INVALID_PARAMETER");
- r=invoke(memory,stack,dispatcher,hf,{heap,0U,block});
- ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,"HeapFree rejects double free");
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,
+             "HeapAlloc rejects unknown heap handle");
+ ok&=expect(environment.lastError()==runtime::kWin32ErrorInvalidParameter,
+             "invalid heap handle sets ERROR_INVALID_PARAMETER");
+ r=invoke(memory,stack,dispatcher,hf,{heap,0U,grownBlock});
+ ok&=expect(r.completed()&&reg(r.state,cpu::Register32::eax)==0U,
+             "HeapFree rejects double free");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }

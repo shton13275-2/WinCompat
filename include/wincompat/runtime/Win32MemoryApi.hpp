@@ -19,7 +19,7 @@ inline constexpr std::uint32_t kPageExecuteRead=0x20U;
 inline constexpr std::uint32_t kPageExecuteReadWrite=0x40U;
 inline constexpr std::uint32_t kHeapNoSerialize=0x01U;
 inline constexpr std::uint32_t kHeapZeroMemory=0x08U;
-inline constexpr std::size_t kMemoryWin32ApiCount=6U;
+inline constexpr std::size_t kMemoryWin32ApiCount=9U;
 
 class GuestMemoryManager {
 public:
@@ -35,6 +35,13 @@ public:
     [[nodiscard]] std::uint32_t processHeapHandle() const noexcept;
     [[nodiscard]] bool heapAlloc(std::uint32_t heapHandle, std::uint32_t flags,
         std::uint32_t size, std::uint32_t& allocatedAddress) noexcept;
+    [[nodiscard]] bool heapReAlloc(std::uint32_t heapHandle,
+        std::uint32_t flags, std::uint32_t address, std::uint32_t size,
+        std::uint32_t& reallocatedAddress) noexcept;
+    [[nodiscard]] std::uint32_t heapSize(std::uint32_t heapHandle,
+        std::uint32_t flags, std::uint32_t address) const noexcept;
+    [[nodiscard]] bool heapValidate(std::uint32_t heapHandle,
+        std::uint32_t flags, std::uint32_t address) const noexcept;
     [[nodiscard]] bool heapFree(std::uint32_t heapHandle, std::uint32_t flags,
         std::uint32_t address) noexcept;
     [[nodiscard]] std::size_t allocationCount() const noexcept;

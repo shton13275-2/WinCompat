@@ -262,6 +262,115 @@ bool GuestMemoryManager::virtualProtect(
 std::uint32_t GuestMemoryManager::processHeapHandle() const noexcept {
     return kProcessHeap;
 }
+bool GuestMemoryManager::heapReAlloc(
+    std::uint32_t heap,
+    std::uint32_t flags,
+    std::uint32_t address,
+    std::uint32_t size,
+    std::uint32_t& reallocatedAddress) noexcept {
+    reallocatedAddress = 0U;
+    if (memory_ == nullptr || heap != kProcessHeap ||
+        (flags & ~kHeapFlags) != 0U || address == 0U) {
+        return false;
+    }
+
+    const auto* original = findAllocation(address, Kind::processHeap);
+    if (original == nullptr) {
+        return false;
+    }
+    const auto originalSize = original->size;
+    std::uint32_t roundedSize = 0U;
+    if (!roundToPage(size, roundedSize)) {
+        return false;
+    }
+
+    // Keep the current block when its backing pages already satisfy the size.
+    if (roundedSize <= originalSize) {
+        reallocatedAddress = address;
+        return true;
+    }
+
+    std::vector<std::uint8_t> preservedBytes;
+    try {
+        preservedBytes.resize(originalSize);
+    } catch (...) {
+        return false;
+    }
+    if (!memory_->readBytes(address, preservedBytes)) {
+        return false;
+    }
+
+    std::uint32_t newAddress = 0U;
+    if (!allocateNew(
+            roundedSize, {true, true, false},
+            Kind::processHeap, true, newAddress)) {
+        return false;
+    }
+
+    const auto discardNewBlock = [&]() {
+        static_cast<void>(memory_->unmap(newAddress, roundedSize));
+        for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
+            if (it->base == newAddress &&
+                it->kind == Kind::processHeap) {
+                allocations_.erase(it);
+                break;
+            }
+        }
+        nextAddress_ = std::min(nextAddress_, newAddress);
+    };
+
+    if (!memory_->writeBytes(newAddress, preservedBytes)) {
+        discardNewBlock();
+        return false;
+    }
+    if (!memory_->unmap(address, originalSize)) {
+        discardNewBlock();
+        return false;
+    }
+
+    for (auto it = allocations_.begin(); it != allocations_.end(); ++it) {
+        if (it->base == address && it->kind == Kind::processHeap) {
+            allocations_.erase(it);
+            break;
+        }
+    }
+    nextAddress_ = std::min(nextAddress_, address);
+    reallocatedAddress = newAddress;
+    return true;
+}
+
+std::uint32_t GuestMemoryManager::heapSize(
+    std::uint32_t heap,
+    std::uint32_t flags,
+    std::uint32_t address) const noexcept {
+    if (heap != kProcessHeap || (flags & ~kHeapNoSerialize) != 0U ||
+        address == 0U) {
+        return std::numeric_limits<std::uint32_t>::max();
+    }
+    const auto* allocation = findAllocation(address, Kind::processHeap);
+    return allocation == nullptr
+        ? std::numeric_limits<std::uint32_t>::max()
+        : allocation->size;
+}
+
+bool GuestMemoryManager::heapValidate(
+    std::uint32_t heap,
+    std::uint32_t flags,
+    std::uint32_t address) const noexcept {
+    if (memory_ == nullptr || heap != kProcessHeap ||
+        (flags & ~kHeapNoSerialize) != 0U) {
+        return false;
+    }
+    if (address == 0U) {
+        return true;
+    }
+    const auto* allocation = findAllocation(address, Kind::processHeap);
+    if (allocation == nullptr) {
+        return false;
+    }
+    MemoryPermissions permissions{};
+    return memory_->permissionsAt(address, permissions);
+}
 bool GuestMemoryManager::heapAlloc(std::uint32_t heap,std::uint32_t flags,
     std::uint32_t size,std::uint32_t& address) noexcept {
     address=0U;
@@ -300,7 +409,8 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         result.error="Memory API thunk range is invalid or misaligned"; return result;
     }
     constexpr std::array<const char*,kMemoryWin32ApiCount> names{
-        "VirtualAlloc","VirtualProtect","VirtualFree","GetProcessHeap","HeapAlloc","HeapFree"};
+        "VirtualAlloc","VirtualProtect","VirtualFree","GetProcessHeap",
+        "HeapAlloc","HeapReAlloc","HeapSize","HeapValidate","HeapFree"};
     for(std::size_t i=0;i<names.size();++i) {
         const auto address=thunkBase+static_cast<std::uint32_t>(i)*kThunkStride;
         if(dispatcher.hasHandler(address)) {
@@ -377,6 +487,38 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         }
         setEax(s,out); return true;
     };
+    const auto heapReAlloc=[&manager,&environment](
+        CpuState32& s,Memory32& m,const Stack32& st) {
+        std::uint32_t h=0U,f=0U,p=0U,n=0U;
+        if(!argument(m,st,0,h)||!argument(m,st,1,f)||
+           !argument(m,st,2,p)||!argument(m,st,3,n)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(s,0U); return true;
+        }
+        std::uint32_t out=0U;
+        if(!manager.heapReAlloc(h,f,p,n,out)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(s,0U); return true;
+        }
+        setEax(s,out); return true;
+    };
+    const auto heapSize=[&manager](
+        CpuState32& s,Memory32& m,const Stack32& st) {
+        std::uint32_t h=0U,f=0U,p=0U;
+        if(!argument(m,st,0,h)||!argument(m,st,1,f)||!argument(m,st,2,p)) {
+            setEax(s,std::numeric_limits<std::uint32_t>::max());
+            return true;
+        }
+        setEax(s,manager.heapSize(h,f,p)); return true;
+    };
+    const auto heapValidate=[&manager](
+        CpuState32& s,Memory32& m,const Stack32& st) {
+        std::uint32_t h=0U,f=0U,p=0U;
+        if(!argument(m,st,0,h)||!argument(m,st,1,f)||!argument(m,st,2,p)) {
+            setEax(s,0U); return true;
+        }
+        setEax(s,manager.heapValidate(h,f,p)?1U:0U); return true;
+    };
     const auto heapFree=[&manager,&environment](
         CpuState32& s,Memory32& m,const Stack32& st) {
         std::uint32_t h=0U,f=0U,p=0U;
@@ -390,7 +532,9 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
     const std::array<Definition,kMemoryWin32ApiCount> definitions{{
         {"VirtualAlloc",16U,virtualAlloc},{"VirtualProtect",16U,virtualProtect},
         {"VirtualFree",12U,virtualFree},{"GetProcessHeap",0U,getProcessHeap},
-        {"HeapAlloc",12U,heapAlloc},{"HeapFree",12U,heapFree}}};
+        {"HeapAlloc",12U,heapAlloc},{"HeapReAlloc",16U,heapReAlloc},
+        {"HeapSize",12U,heapSize},{"HeapValidate",12U,heapValidate},
+        {"HeapFree",12U,heapFree}}};
     for(std::size_t i=0;i<definitions.size();++i) {
         const auto address=thunkBase+static_cast<std::uint32_t>(i)*kThunkStride;
         const auto& d=definitions[i];
