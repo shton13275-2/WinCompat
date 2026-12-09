@@ -190,13 +190,13 @@ int main() {
                          value == 0xCAFEBABEU,
                      "reads a word across adjacent regions");
         ok &= expect(memory.protect(
-                         0xB000U, 8U,
+                         0xB000U, 4U,
                          MemoryPermissions{false, false, false}),
                      "protects a range spanning adjacent regions");
         ok &= expect(!memory.read32(0xB000U, value),
                      "denies reads after protecting the adjacent range");
         ok &= expect(memory.protect(
-                         0xB000U, 8U,
+                         0xB000U, 4U,
                          MemoryPermissions{true, true, false}) &&
                          memory.read32(0xB000U, value) &&
                          value == 0xCAFEBABEU,

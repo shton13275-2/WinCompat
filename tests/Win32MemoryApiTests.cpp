@@ -51,7 +51,7 @@ int main(){
  const auto base=runtime::registerCoreWin32Apis(registry,dispatcher,memory,environment,coreThunk);
  ok&=expect(base.success&&base.apiCount==10U,"installs base Win32 APIs");
  const auto install=runtime::registerMemoryWin32Apis(registry,dispatcher,memory,environment,manager,memoryThunk);
- ok&=expect(install.success&&install.apiCount==5U,"installs five memory-management APIs");
+ ok&=expect(install.success&&install.apiCount==6U,"installs six memory-management APIs");
  const auto va=resolve(registry,"kernel32.dll","VirtualAlloc");
  const auto vp=resolve(registry,"kernel32.dll","VirtualProtect");
  const auto vf=resolve(registry,"kernelbase.dll","VirtualFree");
