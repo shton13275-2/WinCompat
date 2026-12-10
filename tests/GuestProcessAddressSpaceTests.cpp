@@ -648,7 +648,7 @@ int main() {
                 !process.memory().canExecute(
                     pebLoaderData,
                     runtime.processEnvironment().loaderDataSize()),
-            publishes the main EXE and empty physical-DLL lists in the PEB loader data);
+            "publishes the main EXE and empty physical-DLL lists in the PEB loader data");
 
         std::uint32_t releaseError = 0U;
         ok &= expect(runtime.releaseMainExecutableDependencies(
