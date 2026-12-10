@@ -29,11 +29,12 @@ bool expect(bool condition, const char* message) {
 }
 
 bool installCode(Memory32& memory, std::uint32_t base) {
-    constexpr std::array<std::uint8_t, 8> code{
-        0x90U, 0x90U, 0x90U, 0x90U,
-        0x90U, 0x90U, 0x90U, 0x90U
+    constexpr std::array<std::uint8_t, 7> code{
+        0xFFU, 0x15U, 0x00U, 0x30U, 0x00U, 0x00U, // call [0x3000]
+        0x90U                                      // nop
     };
-    if (!memory.map(
+    if (!memory.map(0x3000U, 4U, MemoryPermissions{true, true, false}) ||
+        !memory.map(
             base, static_cast<std::uint32_t>(code.size()),
             MemoryPermissions{true, true, false}) ||
         !memory.writeBytes(base, code)) {
@@ -110,6 +111,39 @@ int main() {
     firstRuntime.environment().setLastError(1234U);
     ok &= expect(firstRuntime.environment().lastError() == 1234U,
                  "keeps last-error state in the process runtime");
+
+    wincompat::pe::ImportedSymbol setLastErrorSymbol{};
+    setLastErrorSymbol.name = "SetLastError";
+    const auto setLastError = firstRuntime.apiRegistry().resolve(
+        "kernel32.dll", setLastErrorSymbol);
+    ok &= expect(setLastError.status == ApiLookupStatus::found &&
+                     firstMemory.write32(0x3000U, setLastError.guestAddress) &&
+                     firstStack.setStackPointer(0x30000U) &&
+                     firstStack.push32(5678U),
+                 "prepares a guest call to the process SetLastError thunk");
+    const auto setErrorExecution = wincompat::runtime::run32WithApiDispatch(
+        firstMemory, firstStack, firstCodeBase, 7U, {},
+        firstRuntime.dispatcher());
+    ok &= expect(setErrorExecution.completed() &&
+                     firstRuntime.environment().lastError() == 5678U,
+                 "dispatches SetLastError into this process environment");
+
+    wincompat::pe::ImportedSymbol getLastErrorSymbol{};
+    getLastErrorSymbol.name = "GetLastError";
+    const auto getLastError = firstRuntime.apiRegistry().resolve(
+        "kernel32.dll", getLastErrorSymbol);
+    ok &= expect(getLastError.status == ApiLookupStatus::found &&
+                     firstMemory.write32(0x3000U, getLastError.guestAddress) &&
+                     firstStack.setStackPointer(0x30000U),
+                 "prepares a guest call to the process GetLastError thunk");
+    const auto getErrorExecution = wincompat::runtime::run32WithApiDispatch(
+        firstMemory, firstStack, firstCodeBase, 7U, {},
+        firstRuntime.dispatcher());
+    ok &= expect(getErrorExecution.completed() &&
+                     getErrorExecution.state.registers[
+                         static_cast<std::size_t>(
+                             wincompat::cpu::Register32::eax)] == 5678U,
+                 "returns the process-local last-error value through the dispatcher");
 
     Memory32 secondMemory(1024U * 1024U);
     Stack32 secondStack(secondMemory, 0x20000U, 0x10000U);
