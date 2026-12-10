@@ -18,7 +18,7 @@ inline constexpr std::uint32_t kGuestPeb32LoaderDataOffset = 0x0CU;
 inline constexpr std::uint32_t kGuestPeb32ProcessParametersOffset = 0x10U;
 inline constexpr std::uint32_t kGuestPeb32ProcessHeapOffset = 0x18U;
 
-inline constexpr std::uint32_t kGuestPeb32LoaderDataOffset = 0x0CU;
+
 inline constexpr std::uint32_t kGuestPebLdrData32Length = 0x30U;
 inline constexpr std::uint32_t kGuestLdrData32InLoadOrderOffset = 0x0CU;
 inline constexpr std::uint32_t kGuestLdrData32InMemoryOrderOffset = 0x14U;
