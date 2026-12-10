@@ -359,7 +359,16 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
         const auto instructionStart =
             static_cast<std::size_t>(state.eip - codeBase);
         std::size_t cursor = instructionStart;
-        const auto opcode = code[cursor++];
+        bool fsSegmentOverride = false;
+        auto opcode = code[cursor++];
+        while (opcode == 0x64U) { // FS segment override
+            fsSegmentOverride = true;
+            if (!hasRange(code, cursor, 1U)) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated FS segment override");
+            }
+            opcode = code[cursor++];
+        }
 
         if (opcode == 0x90U) {
             state.eip = codeBase + static_cast<std::uint32_t>(cursor);
@@ -412,7 +421,17 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 return failure(state, StopReason::memoryAccessViolation,
                                executed, "Memory instruction requires guest memory");
             }
-            const auto address = readU32(code, cursor);
+            auto address = readU32(code, cursor);
+            if (fsSegmentOverride) {
+                const auto segmentedAddress =
+                    static_cast<std::uint64_t>(state.fsBase) + address;
+                if (segmentedAddress >
+                    std::numeric_limits<std::uint32_t>::max()) {
+                    return failure(state, StopReason::memoryAccessViolation,
+                                   executed, "FS-segmented address overflows 32 bits");
+                }
+                address = static_cast<std::uint32_t>(segmentedAddress);
+            }
             bool success = false;
             if (opcode == 0xA1U) {
                 std::uint32_t value = 0;
@@ -448,6 +467,18 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             if (decodeStatus == DecodeStatus::invalidAddress) {
                 return failure(state, StopReason::memoryAccessViolation,
                                executed, "Effective guest address overflows 32 bits");
+            }
+            if (fsSegmentOverride && !rmOperand.isRegister) {
+                const auto segmentedAddress =
+                    static_cast<std::uint64_t>(state.fsBase) +
+                    rmOperand.address;
+                if (segmentedAddress >
+                    std::numeric_limits<std::uint32_t>::max()) {
+                    return failure(state, StopReason::memoryAccessViolation,
+                                   executed, "FS-segmented address overflows 32 bits");
+                }
+                rmOperand.address =
+                    static_cast<std::uint32_t>(segmentedAddress);
             }
 
             const Operand32 regOperand{true, regIndex, 0U};
@@ -683,6 +714,18 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             if (decodeStatus == DecodeStatus::invalidAddress) {
                 return failure(state, StopReason::memoryAccessViolation,
                                executed, "Indirect CALL/JMP address overflows 32 bits");
+            }
+            if (fsSegmentOverride && !operand.isRegister) {
+                const auto segmentedAddress =
+                    static_cast<std::uint64_t>(state.fsBase) +
+                    operand.address;
+                if (segmentedAddress >
+                    std::numeric_limits<std::uint32_t>::max()) {
+                    return failure(state, StopReason::memoryAccessViolation,
+                                   executed, "FS-segmented indirect target overflows 32 bits");
+                }
+                operand.address =
+                    static_cast<std::uint32_t>(segmentedAddress);
             }
             if (operation != 2U && operation != 4U) {
                 return failure(state, StopReason::invalidOpcode, executed,
