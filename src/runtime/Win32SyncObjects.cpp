@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -147,6 +148,18 @@ bool readObjectName(const Memory32& memory,
     error = kEventErrorInvalidName;
     name.clear();
     return false;
+}
+
+template <typename T>
+void pruneExpiredNames(
+    std::unordered_map<std::string, std::weak_ptr<T>>& names) noexcept {
+    for (auto current = names.begin(); current != names.end();) {
+        if (current->second.expired()) {
+            current = names.erase(current);
+        } else {
+            ++current;
+        }
+    }
 }
 
 struct Definition {
@@ -356,6 +369,9 @@ bool GuestSyncObjectManager::closeEvent(
         return false;
     }
     events_.erase(found);
+    pruneExpiredNames(eventNames_);
+    pruneExpiredNames(mutexNames_);
+    pruneExpiredNames(semaphoreNames_);
     return true;
 }
 
@@ -1038,18 +1054,27 @@ bool GuestSyncObjectManager::closeHandle(
     const auto event = events_.find(handle);
     if (event != events_.end()) {
         events_.erase(event);
+        pruneExpiredNames(eventNames_);
+        pruneExpiredNames(mutexNames_);
+        pruneExpiredNames(semaphoreNames_);
         error = 0U;
         return true;
     }
     const auto mutex = mutexes_.find(handle);
     if (mutex != mutexes_.end()) {
         mutexes_.erase(mutex);
+        pruneExpiredNames(eventNames_);
+        pruneExpiredNames(mutexNames_);
+        pruneExpiredNames(semaphoreNames_);
         error = 0U;
         return true;
     }
     const auto semaphore = semaphores_.find(handle);
     if (semaphore != semaphores_.end()) {
         semaphores_.erase(semaphore);
+        pruneExpiredNames(eventNames_);
+        pruneExpiredNames(mutexNames_);
+        pruneExpiredNames(semaphoreNames_);
         error = 0U;
         return true;
     }
