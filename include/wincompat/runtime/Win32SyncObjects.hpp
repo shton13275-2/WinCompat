@@ -9,7 +9,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kEventWin32ApiCount = 3U;
+inline constexpr std::size_t kSyncObjectWin32ApiCount = 3U;
 inline constexpr std::uint32_t kEventErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kEventErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kEventErrorNotEnoughMemory = 8U;
@@ -17,7 +17,7 @@ inline constexpr std::uint32_t kEventErrorNotSupported = 50U;
 
 // Bounded in-process event objects. Names and security descriptors are not
 // modeled; handles occupy a range distinct from file handles and thread IDs.
-class GuestEventManager {
+class GuestSyncObjectManager {
 public:
     [[nodiscard]] bool createEvent(
         bool manualReset,
@@ -67,12 +67,12 @@ private:
     std::unordered_map<std::uint32_t, Event> events_;
 };
 
-[[nodiscard]] Win32ApiInstallResult registerEventWin32Apis(
+[[nodiscard]] Win32ApiInstallResult registerSyncObjectWin32Apis(
     ApiRegistry& registry,
     GuestApiDispatcher& dispatcher,
     cpu::Memory32& memory,
     Win32ApiEnvironment& environment,
-    GuestEventManager& eventManager,
+    GuestSyncObjectManager& syncObjects,
     std::uint32_t thunkBase);
 
 } // namespace wincompat::runtime
