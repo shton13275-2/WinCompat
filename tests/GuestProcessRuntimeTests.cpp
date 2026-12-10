@@ -1,0 +1,166 @@
+#include "wincompat/runtime/GuestProcessRuntime.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using wincompat::cpu::Memory32;
+using wincompat::cpu::MemoryPermissions;
+using wincompat::cpu::Stack32;
+using wincompat::runtime::ApiLookupStatus;
+using wincompat::runtime::GuestCodeRegion32;
+using wincompat::runtime::GuestProcessRuntime32;
+using wincompat::runtime::GuestProcessRuntimeOptions32;
+using wincompat::runtime::VirtualFileSystem;
+
+bool expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+    }
+    return condition;
+}
+
+bool installCode(Memory32& memory, std::uint32_t base) {
+    constexpr std::array<std::uint8_t, 8> code{
+        0x90U, 0x90U, 0x90U, 0x90U,
+        0x90U, 0x90U, 0x90U, 0x90U
+    };
+    if (!memory.map(
+            base, static_cast<std::uint32_t>(code.size()),
+            MemoryPermissions{true, true, false}) ||
+        !memory.writeBytes(base, code)) {
+        return false;
+    }
+    return memory.protect(
+        base, static_cast<std::uint32_t>(code.size()),
+        MemoryPermissions{true, false, true});
+}
+
+bool hasRegisteredApi(
+    const GuestProcessRuntime32& runtime,
+    std::string_view name) {
+    wincompat::pe::ImportedSymbol symbol{};
+    symbol.name = std::string(name);
+    const auto resolution =
+        runtime.apiRegistry().resolve("kernel32.dll", symbol);
+    return resolution.status == ApiLookupStatus::found &&
+        runtime.dispatcher().hasHandler(resolution.guestAddress);
+}
+
+} // namespace
+
+int main() {
+    bool ok = true;
+
+    Memory32 firstMemory(1024U * 1024U);
+    Stack32 firstStack(firstMemory, 0x20000U, 0x10000U);
+    VirtualFileSystem firstFileSystem;
+    constexpr std::uint32_t firstCodeBase = 0x4000U;
+    const GuestCodeRegion32 firstCodeRegion{firstCodeBase, 8U};
+    ok &= expect(installCode(firstMemory, firstCodeBase),
+                 "maps executable code for the first process");
+    ok &= expect(firstStack.valid() && firstStack.usesMemory(firstMemory),
+                 "creates the first process primary stack");
+
+    GuestProcessRuntimeOptions32 firstOptions{};
+    firstOptions.processId = 4242U;
+    firstOptions.primaryThreadId = 77U;
+    firstOptions.firstApiThunkBase = 0x10000000U;
+    GuestProcessRuntime32 firstRuntime(
+        firstMemory, firstStack, firstFileSystem,
+        std::span<const GuestCodeRegion32>(&firstCodeRegion, 1U),
+        firstOptions);
+
+    ok &= expect(firstRuntime.initialize(),
+                 "installs the complete Win32 API runtime");
+    ok &= expect(firstRuntime.initialized(),
+                 "marks the process runtime initialized");
+    ok &= expect(firstRuntime.registeredApiCount() ==
+                     wincompat::runtime::kProcessRuntimeApiCount32 &&
+                     firstRuntime.registeredApiCount() == 95U,
+                 "registers all 95 currently implemented Win32 APIs");
+    ok &= expect(firstRuntime.threadScheduler().valid(),
+                 "creates a process-local child-thread scheduler");
+    ok &= expect(firstRuntime.moduleManager().loadedModuleCount() == 0U,
+                 "starts with an empty process-local module table");
+    ok &= expect(firstRuntime.environment().processId() == 4242U &&
+                     firstRuntime.environment().threadId() == 77U,
+                 "initializes the process and primary-thread identity");
+
+    constexpr std::array<std::string_view, 7> representativeApis{
+        "GetLastError", "VirtualAlloc", "CreateEventA",
+        "GetCurrentProcess", "CreateFileA", "LoadLibraryA", "CreateThread"
+    };
+    for (const auto name : representativeApis) {
+        ok &= expect(hasRegisteredApi(firstRuntime, name),
+                     "registers a representative API from each API family");
+    }
+
+    ok &= expect(firstRuntime.initialize() &&
+                     firstRuntime.registeredApiCount() == 95U,
+                 "makes successful initialization idempotent");
+    firstRuntime.environment().setLastError(1234U);
+    ok &= expect(firstRuntime.environment().lastError() == 1234U,
+                 "keeps last-error state in the process runtime");
+
+    Memory32 secondMemory(1024U * 1024U);
+    Stack32 secondStack(secondMemory, 0x20000U, 0x10000U);
+    VirtualFileSystem secondFileSystem;
+    constexpr std::uint32_t secondCodeBase = 0x4000U;
+    const GuestCodeRegion32 secondCodeRegion{secondCodeBase, 8U};
+    ok &= expect(installCode(secondMemory, secondCodeBase),
+                 "maps executable code for the second process");
+
+    GuestProcessRuntimeOptions32 secondOptions{};
+    secondOptions.processId = 9001U;
+    secondOptions.primaryThreadId = 91U;
+    secondOptions.firstApiThunkBase = 0x10000000U;
+    GuestProcessRuntime32 secondRuntime(
+        secondMemory, secondStack, secondFileSystem,
+        std::span<const GuestCodeRegion32>(&secondCodeRegion, 1U),
+        secondOptions);
+
+    ok &= expect(secondRuntime.initialize(),
+                 "initializes another process with the same guest thunk addresses");
+    secondRuntime.environment().setLastError(4321U);
+    ok &= expect(firstRuntime.environment().processId() == 4242U &&
+                     secondRuntime.environment().processId() == 9001U &&
+                     firstRuntime.environment().lastError() == 1234U &&
+                     secondRuntime.environment().lastError() == 4321U,
+                 "isolates process IDs and last-error state between runtimes");
+    ok &= expect(firstRuntime.apiRegistry().resolve(
+                     "kernel32.dll",
+                     wincompat::pe::ImportedSymbol{.name = "CreateThread"})
+                         .guestAddress ==
+                     secondRuntime.apiRegistry().resolve(
+                         "kernel32.dll",
+                         wincompat::pe::ImportedSymbol{.name = "CreateThread"})
+                         .guestAddress,
+                 "allows identical guest thunk addresses in separate processes");
+
+    Memory32 invalidMemory(1024U * 1024U);
+    Stack32 invalidStack(invalidMemory, 0x20000U, 0x10000U);
+    VirtualFileSystem invalidFileSystem;
+    const GuestCodeRegion32 invalidRegion{0x5000U, 0x100U};
+    GuestProcessRuntime32 invalidRuntime(
+        invalidMemory, invalidStack, invalidFileSystem,
+        std::span<const GuestCodeRegion32>(&invalidRegion, 1U));
+    ok &= expect(!invalidRuntime.initialize() &&
+                     !invalidRuntime.initializationError().empty() &&
+                     invalidRuntime.registeredApiCount() == 0U,
+                 "rejects invalid executable regions before installing APIs");
+
+    if (!ok) {
+        return EXIT_FAILURE;
+    }
+    std::cout << "All per-process Win32 runtime tests passed.\n";
+    return EXIT_SUCCESS;
+}
