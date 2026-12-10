@@ -53,7 +53,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
     Win32ApiEnvironment& environment,
     GuestThreadScheduler32& scheduler,
     std::uint32_t thunkBase,
-    GuestEventManager* eventManager) {
+    GuestSyncObjectManager* syncObjects) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
 
@@ -215,7 +215,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
-    const auto waitForSingleObject = [&scheduler, &environment, eventManager](
+    const auto waitForSingleObject = [&scheduler, &environment, syncObjects](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t threadHandle = 0U;
         std::uint32_t timeout = 0U;
@@ -228,9 +228,9 @@ Win32ApiInstallResult registerThreadWin32Apis(
 
         bool signaled = false;
         std::uint32_t error = 0U;
-        if (eventManager != nullptr &&
-            eventManager->isEventHandle(threadHandle)) {
-            if (!eventManager->waitEvent(threadHandle, signaled, error)) {
+        if (syncObjects != nullptr &&
+            syncObjects->isEventHandle(threadHandle)) {
+            if (!syncObjects->waitEvent(threadHandle, signaled, error)) {
                 environment.setLastError(error);
                 setEax(state, kWaitFailed);
                 return true;
@@ -238,15 +238,15 @@ Win32ApiInstallResult registerThreadWin32Apis(
             if (!signaled && timeout == kGuestInfiniteWait) {
                 bool conditionSatisfied = false;
                 if (!scheduler.runUntilCondition(
-                        [eventManager, threadHandle]() {
-                            return eventManager->isSignaled(threadHandle);
+                        [syncObjects, threadHandle]() {
+                            return syncObjects->isSignaled(threadHandle);
                         },
                         kWaitInstructionBudget, conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
                     setEax(state, kWaitFailed);
                     return true;
                 }
-                if (!eventManager->waitEvent(threadHandle, signaled, error)) {
+                if (!syncObjects->waitEvent(threadHandle, signaled, error)) {
                     environment.setLastError(error);
                     setEax(state, kWaitFailed);
                     return true;
