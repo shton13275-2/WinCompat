@@ -33,10 +33,50 @@ GuestProcessRuntime32::GuestProcessRuntime32(
       processEnvironment_(memory, options.processEnvironment) {
     moduleManager_.setModuleListChangedCallback(
         [this]() { refreshProcessLoaderData(); });
+    threadScheduler_.setCurrentThreadChangedCallback(
+        [this](std::uint32_t threadId) {
+            environment_.setThreadId(threadId);
+            static_cast<void>(processEnvironment_.setThreadLastError(
+                threadId, environment_.lastError()));
+        });
+    threadScheduler_.setThreadCreatedCallback(
+        [this](
+            std::uint32_t threadId,
+            std::uint32_t stackBase,
+            std::uint32_t stackTop,
+            std::uint32_t& error) {
+            if (!processEnvironment_.initialized() ||
+                !environment_.registerThreadContext(threadId)) {
+                error = kGuestErrorNotEnoughMemory;
+                return false;
+            }
+
+            std::uint32_t tebAddress = 0U;
+            if (!processEnvironment_.createThreadTeb(
+                    threadId, stackBase, stackTop, tebAddress, error)) {
+                environment_.releaseThreadContext(threadId);
+                return false;
+            }
+            return true;
+        });
+    threadScheduler_.setThreadTerminatedCallback(
+        [this](std::uint32_t threadId) {
+            processEnvironment_.releaseThreadTeb(threadId);
+            environment_.releaseThreadContext(threadId);
+        });
+    environment_.setLastErrorChangedCallback(
+        [this](std::uint32_t threadId, std::uint32_t value) {
+            static_cast<void>(
+                processEnvironment_.setThreadLastError(threadId, value));
+        });
 }
 
 GuestProcessRuntime32::~GuestProcessRuntime32() {
     moduleManager_.setModuleListChangedCallback({});
+    threadScheduler_.setCurrentThreadChangedCallback({});
+    threadScheduler_.setThreadCreatedCallback({});
+    threadScheduler_.setThreadTerminatedCallback({});
+    environment_.setLastErrorChangedCallback({});
 }
 
 bool GuestProcessRuntime32::fail(std::string message) {
@@ -65,6 +105,11 @@ bool GuestProcessRuntime32::initialize() {
     if (!memoryManager_.processHeapReady()) {
         return fail("Process runtime could not map its guest process-heap anchor");
     }
+    if (!environment_.registerThreadContext(
+            threadScheduler_.primaryThreadId())) {
+        return fail("Process runtime could not initialize the primary thread error context");
+    }
+    environment_.setThreadId(threadScheduler_.primaryThreadId());
 
     const auto thunkBase = static_cast<std::uint64_t>(
         options_.firstApiThunkBase);
