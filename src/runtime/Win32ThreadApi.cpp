@@ -299,11 +299,242 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
+    enum class WaitObjectKind {
+        event,
+        mutex,
+        thread
+    };
+    struct WaitObject {
+        std::uint32_t handle{0U};
+        WaitObjectKind kind{WaitObjectKind::thread};
+    };
+
+    const auto waitForMultipleObjects = [&scheduler, &environment, syncObjects](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t count = 0U;
+        std::uint32_t handlesAddress = 0U;
+        std::uint32_t waitAllValue = 0U;
+        std::uint32_t timeout = 0U;
+        if (!readArgument(guestMemory, stack, 0U, count) ||
+            !readArgument(guestMemory, stack, 1U, handlesAddress) ||
+            !readArgument(guestMemory, stack, 2U, waitAllValue) ||
+            !readArgument(guestMemory, stack, 3U, timeout) ||
+            count == 0U || count > kWaitMaximumObjects ||
+            handlesAddress == 0U ||
+            !guestMemory.canRead(
+                handlesAddress, count * sizeof(std::uint32_t))) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kWaitFailed);
+            return true;
+        }
+
+        std::array<WaitObject, kWaitMaximumObjects> objects{};
+        std::array<bool, kWaitMaximumObjects> ready{};
+        for (std::uint32_t index = 0U; index < count; ++index) {
+            const auto address = static_cast<std::uint64_t>(handlesAddress) +
+                static_cast<std::uint64_t>(index) * sizeof(std::uint32_t);
+            std::uint32_t handle = 0U;
+            if (address > std::numeric_limits<std::uint32_t>::max() ||
+                !guestMemory.read32(static_cast<std::uint32_t>(address), handle)) {
+                environment.setLastError(kThreadErrorNoAccess);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+            for (std::uint32_t previous = 0U; previous < index; ++previous) {
+                if (objects[previous].handle == handle) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+            }
+
+            objects[index].handle = handle;
+            if (syncObjects != nullptr &&
+                syncObjects->isEventHandle(handle)) {
+                objects[index].kind = WaitObjectKind::event;
+            } else if (syncObjects != nullptr &&
+                       syncObjects->isMutexHandle(handle)) {
+                objects[index].kind = WaitObjectKind::mutex;
+            } else {
+                GuestThreadInfo32 info{};
+                std::uint32_t error = 0U;
+                if (!scheduler.getThreadInfo(handle, info, error)) {
+                    environment.setLastError(error);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+                objects[index].kind = WaitObjectKind::thread;
+            }
+        }
+
+        const auto waitingThreadId = environment.threadId();
+        bool invalidHandle = false;
+        const auto evaluateReady = [&]() {
+            bool allReady = true;
+            bool anyReady = false;
+            invalidHandle = false;
+            for (std::uint32_t index = 0U; index < count; ++index) {
+                bool objectReady = false;
+                const auto& object = objects[index];
+                switch (object.kind) {
+                case WaitObjectKind::event:
+                    if (!syncObjects->isEventHandle(object.handle)) {
+                        invalidHandle = true;
+                        return true;
+                    }
+                    objectReady = syncObjects->isSignaled(object.handle);
+                    break;
+                case WaitObjectKind::mutex:
+                    if (!syncObjects->isMutexHandle(object.handle)) {
+                        invalidHandle = true;
+                        return true;
+                    }
+                    objectReady = syncObjects->isMutexAvailable(
+                        object.handle, waitingThreadId);
+                    break;
+                case WaitObjectKind::thread: {
+                    GuestThreadInfo32 info{};
+                    std::uint32_t error = 0U;
+                    if (!scheduler.getThreadInfo(object.handle, info, error)) {
+                        invalidHandle = true;
+                        return true;
+                    }
+                    objectReady =
+                        info.state == GuestThreadState32::terminated ||
+                        info.state == GuestThreadState32::failed;
+                    break;
+                }
+                }
+                ready[index] = objectReady;
+                allReady = allReady && objectReady;
+                anyReady = anyReady || objectReady;
+            }
+            return waitAllValue != 0U ? allReady : anyReady;
+        };
+
+        bool conditionSatisfied = evaluateReady();
+        if (!conditionSatisfied && timeout == kGuestInfiniteWait) {
+            if (!scheduler.runUntilCondition(
+                    evaluateReady, kWaitInstructionBudget,
+                    conditionSatisfied)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+            conditionSatisfied = evaluateReady();
+        }
+        if (invalidHandle) {
+            environment.setLastError(kGuestErrorInvalidHandle);
+            setEax(state, kWaitFailed);
+            return true;
+        }
+        if (!conditionSatisfied) {
+            setEax(state, kWaitTimeout);
+            return true;
+        }
+
+        bool abandoned = false;
+        if (waitAllValue != 0U) {
+            for (std::uint32_t index = 0U; index < count; ++index) {
+                const auto& object = objects[index];
+                if (object.kind == WaitObjectKind::event) {
+                    bool consumed = false;
+                    std::uint32_t error = 0U;
+                    if (!syncObjects->waitEvent(
+                            object.handle, consumed, error) || !consumed) {
+                        environment.setLastError(
+                            error == 0U ? kGuestErrorInvalidHandle : error);
+                        setEax(state, kWaitFailed);
+                        return true;
+                    }
+                } else if (object.kind == WaitObjectKind::mutex) {
+                    bool acquired = false;
+                    bool objectAbandoned = false;
+                    std::uint32_t error = 0U;
+                    if (!syncObjects->acquireMutex(
+                            object.handle, waitingThreadId,
+                            acquired, objectAbandoned, error) || !acquired) {
+                        environment.setLastError(
+                            error == 0U ? kGuestErrorInvalidHandle : error);
+                        setEax(state, kWaitFailed);
+                        return true;
+                    }
+                    abandoned = abandoned || objectAbandoned;
+                } else {
+                    GuestThreadInfo32 info{};
+                    std::uint32_t error = 0U;
+                    if (!scheduler.getThreadInfo(object.handle, info, error) ||
+                        (info.state != GuestThreadState32::terminated &&
+                         info.state != GuestThreadState32::failed)) {
+                        environment.setLastError(
+                            error == 0U ? kGuestErrorInvalidHandle : error);
+                        setEax(state, kWaitFailed);
+                        return true;
+                    }
+                }
+            }
+            setEax(state, abandoned ? kWaitAbandoned0 : kWaitObject0);
+            return true;
+        }
+
+        std::uint32_t selected = count;
+        for (std::uint32_t index = 0U; index < count; ++index) {
+            if (ready[index]) {
+                selected = index;
+                break;
+            }
+        }
+        if (selected == count) {
+            setEax(state, kWaitTimeout);
+            return true;
+        }
+
+        const auto& object = objects[selected];
+        if (object.kind == WaitObjectKind::event) {
+            bool consumed = false;
+            std::uint32_t error = 0U;
+            if (!syncObjects->waitEvent(object.handle, consumed, error) ||
+                !consumed) {
+                environment.setLastError(
+                    error == 0U ? kGuestErrorInvalidHandle : error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+        } else if (object.kind == WaitObjectKind::mutex) {
+            bool acquired = false;
+            bool objectAbandoned = false;
+            std::uint32_t error = 0U;
+            if (!syncObjects->acquireMutex(
+                    object.handle, waitingThreadId,
+                    acquired, objectAbandoned, error) || !acquired) {
+                environment.setLastError(
+                    error == 0U ? kGuestErrorInvalidHandle : error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+            abandoned = objectAbandoned;
+        } else {
+            GuestThreadInfo32 info{};
+            std::uint32_t error = 0U;
+            if (!scheduler.getThreadInfo(object.handle, info, error) ||
+                (info.state != GuestThreadState32::terminated &&
+                 info.state != GuestThreadState32::failed)) {
+                environment.setLastError(
+                    error == 0U ? kGuestErrorInvalidHandle : error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+        }
+        setEax(state, (abandoned ? kWaitAbandoned0 : kWaitObject0) + selected);
+        return true;
+    };
+
     const std::array<Definition, kThreadWin32ApiCount> definitions{{
         {"CreateThread", 24U, createThread},
         {"ExitThread", 4U, exitThread, true},
         {"GetExitCodeThread", 8U, getExitCodeThread},
-        {"WaitForSingleObject", 8U, waitForSingleObject}
+        {"WaitForSingleObject", 8U, waitForSingleObject},
+        {"WaitForMultipleObjects", 16U, waitForMultipleObjects}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
