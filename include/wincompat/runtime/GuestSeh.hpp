@@ -68,6 +68,16 @@ struct GuestSehChainResult32 {
     std::uint32_t tebAddress,
     std::size_t maximumFrames = kGuestSehMaximumFrames32);
 
+// Removes registration records whose stack storage was discarded by a
+// CONTEXT-based stack-pointer restore. The TEB chain is validated before
+// mutation; records are removed only from the head in stack order.
+[[nodiscard]] bool unwindGuestSehChainToStackPointer32(
+    cpu::Memory32& memory,
+    std::uint32_t tebAddress,
+    std::uint32_t restoredStackPointer,
+    std::size_t& removedFrames,
+    std::string& error);
+
 // Serializes an x86 EXCEPTION_RECORD and CONTEXT into caller-reserved
 // writable guest memory. AccessViolation parameters are: 0=read, 1=write,
 // 8=execute, followed by the faulting guest address. No handler is invoked.
