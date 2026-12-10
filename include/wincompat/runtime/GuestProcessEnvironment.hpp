@@ -143,6 +143,7 @@ private:
     std::uint32_t imageBase_{0U};
     std::uint32_t processId_{0U};
     std::uint32_t primaryThreadId_{0U};
+    std::uint32_t processHeapAddress_{0U};
     std::string imagePath_;
     std::string commandLine_;
     std::string currentDirectory_;
