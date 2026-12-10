@@ -495,7 +495,7 @@ Win32ApiInstallResult registerFileWin32Apis(
     VirtualFileSystem& fileSystem,
     std::uint32_t thunkBase,
     GuestThreadScheduler32* threadScheduler,
-    GuestEventManager* eventManager) {
+    GuestSyncObjectManager* syncObjects) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
     if ((thunkBase % kThunkStride) != 0U ||
@@ -712,7 +712,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
-    const auto closeHandle = [&fileSystem, &environment, threadScheduler, eventManager](
+    const auto closeHandle = [&fileSystem, &environment, threadScheduler, syncObjects](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t handle = 0U;
         if (!readArgument(guestMemory, stack, 0U, handle)) {
@@ -725,8 +725,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         if (!closed && threadScheduler != nullptr) {
             closed = threadScheduler->closeThread(handle, error);
         }
-        if (!closed && eventManager != nullptr) {
-            closed = eventManager->closeEvent(handle, error);
+        if (!closed && syncObjects != nullptr) {
+            closed = syncObjects->closeEvent(handle, error);
         }
         if (!closed) {
             environment.setLastError(error);
