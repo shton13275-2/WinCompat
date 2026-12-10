@@ -32,6 +32,7 @@ constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kCriticalSectionAddress = 0x5200U;
 constexpr std::uint32_t kChildCode = 0x6000U;
 constexpr std::uint32_t kMutexOwnerCode = 0x6020U;
+constexpr std::uint32_t kCriticalWaitCode = 0x6040U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
 constexpr std::uint32_t kThreadThunkBase = 0x7400U;
@@ -132,8 +133,17 @@ int main() {
         0xFFU, 0x15U, 0x08U, 0x30U, 0x00U, 0x00U, // call [0x3008]
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
+    const std::vector<std::uint8_t> criticalWaitCode{
+        0x68U, 0x00U, 0x52U, 0x00U, 0x00U,        // push critical section pointer
+        0xFFU, 0x15U, 0x0CU, 0x30U, 0x00U, 0x00U, // call EnterCriticalSection
+        0x90U,                                    // pause while holding the lock
+        0x68U, 0x00U, 0x52U, 0x00U, 0x00U,        // push critical section pointer
+        0xFFU, 0x15U, 0x10U, 0x30U, 0x00U, 0x00U, // call LeaveCriticalSection
+        0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U,        // mov eax,42
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
 
-    ok &= expect(memory.map(kIatAddress, 12U,
+    ok &= expect(memory.map(kIatAddress, 20U,
                             MemoryPermissions{true, true, false}),
                  "maps main and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -148,10 +158,13 @@ int main() {
                  "maps the event-signaling child routine");
     ok &= expect(mapCode(memory, kMutexOwnerCode, mutexOwnerCode),
                  "maps the mutex-owning child routine");
+    ok &= expect(mapCode(memory, kCriticalWaitCode, criticalWaitCode),
+                 "maps the critical-section child routine");
 
-    const std::array<GuestCodeRegion32, 2U> childRegions{{
+    const std::array<GuestCodeRegion32, 3U> childRegions{{
         {kChildCode, static_cast<std::uint32_t>(childCode.size())},
-        {kMutexOwnerCode, static_cast<std::uint32_t>(mutexOwnerCode.size())}
+        {kMutexOwnerCode, static_cast<std::uint32_t>(mutexOwnerCode.size())},
+        {kCriticalWaitCode, static_cast<std::uint32_t>(criticalWaitCode.size())}
     }};
     GuestThreadScheduler32 scheduler(
         memory, dispatcher, childRegions,
@@ -610,6 +623,57 @@ int main() {
     ok &= expect(result.completed() &&
                      syncObjects.criticalSectionCount() == 0U,
                  "deletes the default-initialized critical section");
+
+    result = invoke(
+        memory, callerStack, dispatcher, initializeCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed(), "reinitializes the section for a scheduled waiter");
+    ok &= expect(memory.write32(0x300CU, enterCriticalSection) &&
+                     memory.write32(0x3010U, leaveCriticalSection),
+                 "binds child EnterCriticalSection and LeaveCriticalSection imports");
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kCriticalWaitCode, 0U, 0U, 0U});
+    const auto criticalWaitThread = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && criticalWaitThread != 0U,
+                 "creates a thread that acquires and releases a critical section");
+    const auto firstQuantum = scheduler.runNextQuantum(2U);
+    std::uint32_t firstOwner = 0U;
+    ok &= expect(firstQuantum.ranThread &&
+                     memory.read32(kCriticalSectionAddress + 12U, firstOwner) &&
+                     firstOwner == criticalWaitThread,
+                 "the child thread owns the critical section after its first quantum");
+
+    result = invoke(
+        memory, callerStack, dispatcher, enterCriticalSection,
+        {kCriticalSectionAddress});
+    std::uint32_t resumedOwner = 0U;
+    ok &= expect(result.completed() &&
+                     memory.read32(kCriticalSectionAddress + 12U, resumedOwner) &&
+                     resumedOwner == 77U,
+                 "EnterCriticalSection schedules the owner until it releases the lock");
+    result = invoke(
+        memory, callerStack, dispatcher, leaveCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed(), "the primary thread releases the acquired section");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {criticalWaitThread, wincompat::runtime::kGuestInfiniteWait});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "the critical-section child thread completes after releasing its lock");
+    result = invoke(
+        memory, callerStack, dispatcher, closeHandle,
+        {criticalWaitThread});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes the completed critical-section worker handle");
+    result = invoke(
+        memory, callerStack, dispatcher, deleteCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     syncObjects.criticalSectionCount() == 0U,
+                 "deletes the section after both threads have released it");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle, {semaphoreHandle});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
