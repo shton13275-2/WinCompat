@@ -67,7 +67,7 @@ struct GuestLoaderModule32 {
 };
 
 struct GuestProcessEnvironmentOptions32 {
-    std::uint32_t loaderDataAddress{0x7FFDB000U};
+    std::uint32_t loaderDataAddress{0x7FFDF000U};
     std::uint32_t pebAddress{0x7FFDE000U};
     std::uint32_t primaryTebAddress{0x7FFDD000U};
     std::uint32_t processParametersAddress{0x7FFDC000U};
