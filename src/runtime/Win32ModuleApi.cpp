@@ -286,6 +286,10 @@ bool GuestModuleManager::loadLibrary(
     std::uint32_t& error) {
     moduleHandle = 0U;
     error = 0U;
+    if (unloading_ || dllEntryCallbackActive_) {
+        error = 170U; // ERROR_BUSY: loader re-entry from DllMain is not modeled.
+        return false;
+    }
     std::vector<std::string> transactionModules;
     std::vector<std::string> attachedModules;
     const auto detachAttachedModules = [this, &attachedModules]() {
@@ -297,9 +301,11 @@ bool GuestModuleManager::loadLibrary(
             }
             bool ignoredAccepted = true;
             std::uint32_t ignoredError = 0U;
+            dllEntryCallbackActive_ = true;
             static_cast<void>(runDllEntryPoint(
                 *loaded, kDllProcessDetach,
                 ignoredAccepted, ignoredError));
+            dllEntryCallbackActive_ = false;
         }
         attachedModules.clear();
     };
@@ -422,9 +428,11 @@ bool GuestModuleManager::loadLibrary(
                 return false;
             }
             bool accepted = true;
-            if (!runDllEntryPoint(
-                    *loaded, kDllProcessAttach, accepted, error) ||
-                !accepted) {
+            dllEntryCallbackActive_ = true;
+            const bool entrySucceeded = runDllEntryPoint(
+                *loaded, kDllProcessAttach, accepted, error);
+            dllEntryCallbackActive_ = false;
+            if (!entrySucceeded || !accepted) {
                 if (error == 0U) {
                     error = kErrorDllInitFailed;
                 }
@@ -445,6 +453,164 @@ bool GuestModuleManager::loadLibrary(
         return false;
     }
 
+    if (moduleHandle != kBuiltinKernel32Handle &&
+        moduleHandle != kBuiltinKernelbaseHandle) {
+        const auto loaded = std::find_if(
+            modules_.begin(), modules_.end(),
+            [moduleHandle](const LoadedModule& module) {
+                return module.image.imageBase == moduleHandle;
+            });
+        if (loaded == modules_.end()) {
+            error = kErrorModuleNotFound;
+            moduleHandle = 0U;
+            return false;
+        }
+        if (loaded->referenceCount ==
+            std::numeric_limits<std::uint32_t>::max()) {
+            error = 534U; // ERROR_ARITHMETIC_OVERFLOW
+            moduleHandle = 0U;
+            return false;
+        }
+        ++loaded->referenceCount;
+    }
+    return true;
+}
+
+bool GuestModuleManager::freeLibrary(
+    std::uint32_t moduleHandle,
+    std::uint32_t& error) {
+    error = 0U;
+    if (moduleHandle == kBuiltinKernel32Handle ||
+        moduleHandle == kBuiltinKernelbaseHandle) {
+        return true;
+    }
+    if (unloading_ || dllEntryCallbackActive_) {
+        error = 170U; // ERROR_BUSY
+        return false;
+    }
+
+    auto target = std::find_if(
+        modules_.begin(), modules_.end(),
+        [moduleHandle](const LoadedModule& module) {
+            return module.image.imageBase == moduleHandle;
+        });
+    if (target == modules_.end() || target->referenceCount == 0U) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+
+    --target->referenceCount;
+    std::vector<std::string> unloadOrder;
+    try {
+        // Explicit LoadLibrary references are roots. Dependencies stay mapped
+        // while reachable from any live root, including across cycles.
+        std::vector<std::uint8_t> reachable(modules_.size(), 0U);
+        std::vector<std::size_t> pending;
+        pending.reserve(modules_.size());
+        for (std::size_t index = 0U; index < modules_.size(); ++index) {
+            if (modules_[index].referenceCount != 0U) {
+                reachable[index] = 1U;
+                pending.push_back(index);
+            }
+        }
+        while (!pending.empty()) {
+            const auto current = pending.back();
+            pending.pop_back();
+            for (const auto& dependencyName : modules_[current].dependencies) {
+                const auto dependency = std::find_if(
+                    modules_.begin(), modules_.end(),
+                    [&dependencyName](const LoadedModule& module) {
+                        return module.name == dependencyName;
+                    });
+                if (dependency == modules_.end()) {
+                    continue;
+                }
+                const auto dependencyIndex = static_cast<std::size_t>(
+                    std::distance(modules_.begin(), dependency));
+                if (reachable[dependencyIndex] == 0U) {
+                    reachable[dependencyIndex] = 1U;
+                    pending.push_back(dependencyIndex);
+                }
+            }
+        }
+
+        // Unload importers before dependencies so their detach callbacks can
+        // still use those images. Unreachable cycles are broken deterministically.
+        std::vector<std::uint8_t> remaining(modules_.size(), 0U);
+        std::size_t remainingCount = 0U;
+        for (std::size_t index = 0U; index < modules_.size(); ++index) {
+            if (reachable[index] == 0U) {
+                remaining[index] = 1U;
+                ++remainingCount;
+            }
+        }
+        unloadOrder.reserve(remainingCount);
+        while (remainingCount != 0U) {
+            std::size_t selected = modules_.size();
+            for (std::size_t candidate = 0U;
+                 candidate < modules_.size(); ++candidate) {
+                if (remaining[candidate] == 0U) {
+                    continue;
+                }
+                bool hasRemainingImporter = false;
+                for (std::size_t importer = 0U;
+                     importer < modules_.size(); ++importer) {
+                    if (remaining[importer] == 0U || importer == candidate) {
+                        continue;
+                    }
+                    if (std::find(
+                            modules_[importer].dependencies.begin(),
+                            modules_[importer].dependencies.end(),
+                            modules_[candidate].name) !=
+                        modules_[importer].dependencies.end()) {
+                        hasRemainingImporter = true;
+                        break;
+                    }
+                }
+                if (!hasRemainingImporter) {
+                    selected = candidate;
+                    break;
+                }
+            }
+            if (selected == modules_.size()) {
+                for (std::size_t index = 0U;
+                     index < modules_.size(); ++index) {
+                    if (remaining[index] != 0U) {
+                        selected = index;
+                        break;
+                    }
+                }
+            }
+            unloadOrder.push_back(modules_[selected].name);
+            remaining[selected] = 0U;
+            --remainingCount;
+        }
+    } catch (...) {
+        ++target->referenceCount;
+        error = 8U;
+        return false;
+    }
+
+    unloading_ = true;
+    // Keep every image mapped until all unreachable DLLs have received detach.
+    for (const auto& name : unloadOrder) {
+        const auto module = std::find_if(
+            modules_.begin(), modules_.end(),
+            [&name](const LoadedModule& candidate) {
+                return candidate.name == name;
+            });
+        if (module != modules_.end()) {
+            bool ignoredAccepted = true;
+            std::uint32_t ignoredError = 0U;
+            static_cast<void>(runDllEntryPoint(
+                *module, kDllProcessDetach,
+                ignoredAccepted, ignoredError));
+        }
+    }
+    for (const auto& name : unloadOrder) {
+        rollbackLoadedModule(name);
+    }
+    unloading_ = false;
     return true;
 }
 
@@ -594,7 +760,7 @@ bool GuestModuleManager::loadLibraryInternal(
         return false;
     }
 
-    const auto loadDependency = [this, &normalizedPath,
+    const auto loadDependency = [this, &moduleName, &normalizedPath,
                                  &transactionModules, &error](
         std::string_view requestedDependency) {
         auto dependencyName = moduleNameFromPath(requestedDependency);
@@ -609,8 +775,39 @@ bool GuestModuleManager::loadLibraryInternal(
             dependencyName.append(".dll");
         }
 
-        if (findByName(dependencyName) != nullptr ||
-            registry_->hasModule(dependencyName)) {
+        const auto linkDependency = [this, &moduleName, &error](
+            std::string_view requestedName) {
+            const auto dependency = findByName(requestedName);
+            if (dependency == nullptr) {
+                return true; // Built-in kernel32/kernelbase pseudo modules.
+            }
+            const auto importer = std::find_if(
+                modules_.begin(), modules_.end(),
+                [&moduleName](const LoadedModule& module) {
+                    return module.name == moduleName;
+                });
+            if (importer == modules_.end()) {
+                error = kErrorModuleNotFound;
+                return false;
+            }
+            if (std::find(
+                    importer->dependencies.begin(),
+                    importer->dependencies.end(), dependency->name) ==
+                importer->dependencies.end()) {
+                try {
+                    importer->dependencies.push_back(dependency->name);
+                } catch (...) {
+                    error = 8U;
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        if (findByName(dependencyName) != nullptr) {
+            return linkDependency(dependencyName);
+        }
+        if (registry_->hasModule(dependencyName)) {
             return true;
         }
 
@@ -646,7 +843,7 @@ bool GuestModuleManager::loadLibraryInternal(
             error = dependencyError;
             return false;
         }
-        return true;
+        return linkDependency(dependencyName);
     };
 
     // Load all modules referenced by forwarder strings, not just those listed
@@ -1050,7 +1247,7 @@ Win32ApiInstallResult registerModuleWin32Apis(
 
     constexpr std::array<const char*, kModuleWin32ApiCount> names{
         "LoadLibraryA", "GetModuleHandleA",
-        "GetProcAddress", "GetModuleFileNameA"
+        "GetProcAddress", "GetModuleFileNameA", "FreeLibrary"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -1113,6 +1310,24 @@ Win32ApiInstallResult registerModuleWin32Apis(
             return true;
         }
         setEax(state, handle);
+        return true;
+    };
+
+    const auto freeLibrary = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t moduleHandle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, moduleHandle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!moduleManager.freeLibrary(moduleHandle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
         return true;
     };
 
@@ -1229,7 +1444,8 @@ Win32ApiInstallResult registerModuleWin32Apis(
         {"LoadLibraryA", 4U, loadLibrary},
         {"GetModuleHandleA", 4U, getModuleHandle},
         {"GetProcAddress", 8U, getProcAddress},
-        {"GetModuleFileNameA", 12U, getModuleFileName}
+        {"GetModuleFileNameA", 12U, getModuleFileName},
+        {"FreeLibrary", 4U, freeLibrary}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

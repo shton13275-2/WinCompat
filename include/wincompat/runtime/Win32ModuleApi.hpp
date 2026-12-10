@@ -16,7 +16,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kModuleWin32ApiCount = 4U;
+inline constexpr std::size_t kModuleWin32ApiCount = 5U;
 inline constexpr std::uint32_t kErrorModuleNotFound = 126U;
 inline constexpr std::uint32_t kErrorProcedureNotFound = 127U;
 inline constexpr std::uint32_t kErrorBadExeFormat = 193U;
@@ -34,6 +34,8 @@ public:
 
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint32_t& moduleHandle,
+                                   std::uint32_t& error);
+    [[nodiscard]] bool freeLibrary(std::uint32_t moduleHandle,
                                    std::uint32_t& error);
     [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
                                        std::uint32_t& moduleHandle,
@@ -66,6 +68,8 @@ private:
         std::vector<std::uint8_t> file;
         std::uint32_t sizeOfHeaders{0U};
         std::vector<pe::ExportedSymbol> exports;
+        std::vector<std::string> dependencies;
+        std::uint32_t referenceCount{0U};
     };
 
     [[nodiscard]] static std::string moduleNameFromPath(
@@ -105,6 +109,8 @@ private:
     cpu::Stack32* dllEntryStack_{nullptr};
     const GuestApiDispatcher* dllEntryDispatcher_{nullptr};
     std::uint64_t dllEntryInstructionLimit_{10000U};
+    bool dllEntryCallbackActive_{false};
+    bool unloading_{false};
     std::vector<LoadedModule> modules_;
 };
 

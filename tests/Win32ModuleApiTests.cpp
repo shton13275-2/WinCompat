@@ -179,12 +179,13 @@ int main(){
 
  const auto apis=runtime::registerModuleWin32Apis(
   registry,dispatcher,memory,environment,modules,kModuleThunk);
- ok&=expect(apis.success&&apis.apiCount==4U,"installs four module APIs");
+ ok&=expect(apis.success&&apis.apiCount==5U,"installs five module APIs");
  const auto load=resolve(registry,"LoadLibraryA");
  const auto getModule=resolve(registry,"GetModuleHandleA");
  const auto getProc=resolve(registry,"GetProcAddress");
  const auto getFileName=resolve(registry,"GetModuleFileNameA");
- ok&=expect(load&&getModule&&getProc&&getFileName,
+ const auto freeLibrary=resolve(registry,"FreeLibrary");
+ ok&=expect(load&&getModule&&getProc&&getFileName&&freeLibrary,
   "registers module APIs in kernel32");
 
 
@@ -516,7 +517,85 @@ int main(){
             !memory.canExecute(0x01201000U,1U),
             "rolls back a DLL when its forwarded target is absent");
 
- ok&=expect(vfs.fileCount()==16U&&vfs.openHandleCount()==0U,
+ // Successful unload must run PROCESS_DETACH before unmapping the DLL.
+ ok&=expect(memory.write32(0x5400U,0U)&&memory.write32(0x5404U,0U),
+            "clears the DllMain telemetry flags before the unload test");
+ auto detachTelemetry=makeDll("",0x01600000U);
+ setDllEntry(detachTelemetry,telemetryCode);
+ ok&=expect(addVirtualDll("C:\\Apps\\DetachTelemetry.dll",detachTelemetry),
+            "stores a DLL for the normal unload callback test");
+ const char detachPath[]="C:\\Apps\\DetachTelemetry.dll";
+ const auto detachPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(detachPath),sizeof(detachPath));
+ ok&=expect(memory.writeBytes(kPath,detachPathBytes),
+            "writes the normal unload test path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto detachBase=reg(result.state,cpu::Register32::eax);
+ std::uint32_t attachFlag=0U,detachFlag=0U;
+ ok&=expect(result.completed()&&detachBase==0x01600000U&&
+            memory.read32(0x5400U,attachFlag)&&attachFlag==1U&&
+            memory.read32(0x5404U,detachFlag)&&detachFlag==0U,
+            "runs PROCESS_ATTACH for a DLL that will later unload normally");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{detachBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            memory.read32(0x5404U,detachFlag)&&detachFlag==1U&&
+            modules.loadedModuleCount()==9U&&
+            !memory.canExecute(detachBase+0x1000U,1U),
+            "runs PROCESS_DETACH and unmaps the released DLL");
+
+ // Built-in modules remain permanent pseudo handles; unknown handles fail.
+ result=invoke(memory,stack,dispatcher,freeLibrary,{0x7FFB0000U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U,
+            "FreeLibrary accepts the built-in kernel32 pseudo handle");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{0xDEAD0000U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorInvalidHandle,
+            "FreeLibrary rejects an unknown module handle");
+
+ // Repeated LoadLibrary calls hold independent references.
+ result=invoke(memory,stack,dispatcher,freeLibrary,{base});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==9U&&memory.canExecute(base+0x1000U,1U),
+            "the first FreeLibrary keeps a twice-loaded DLL mapped");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{base});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==8U&&!memory.canExecute(base+0x1000U,1U),
+            "the final FreeLibrary reference unloads the DLL");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{base});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorInvalidHandle&&
+            modules.loadedModuleCount()==8U,
+            "FreeLibrary rejects a handle after its module was unloaded");
+
+ // Circular dependency collection must work after the root is released.
+ result=invoke(memory,stack,dispatcher,freeLibrary,{parentBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==6U&&
+            !memory.canExecute(parentBase+0x1000U,1U)&&
+            !memory.canExecute(dependencyBase+0x1000U,1U),
+            "releases an unreachable circular dependency graph together");
+
+ // A forwarder target remains alive while another live module imports it.
+ result=invoke(memory,stack,dispatcher,freeLibrary,{forwarderBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==6U&&
+            memory.canExecute(forwarderBase+0x1000U,1U),
+            "keeps a dependency reachable from another loaded root");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{chainBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==3U&&
+            !memory.canExecute(chainBase+0x1000U,1U)&&
+            !memory.canExecute(chainTargetBase+0x1000U,1U),
+            "unloads a complete forwarded-export dependency chain");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{forwardingImporterBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==0U&&
+            !memory.canExecute(forwardingImporterBase+0x1000U,1U)&&
+            !memory.canExecute(forwarderBase+0x1000U,1U)&&
+            !memory.canExecute(forwardTargetBase+0x1000U,1U),
+            "unloads the final importer and its now-unreachable forwarder graph");
+
+ ok&=expect(vfs.fileCount()==17U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }
