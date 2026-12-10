@@ -81,6 +81,7 @@ std::vector<std::uint8_t> makePE32WithImports() {
     writeU16(bytes, kPeOffset + 22U, 0x010FU);
 
     writeU16(bytes, kOptionalOffset, 0x010BU);
+    writeU32(bytes, kOptionalOffset + 16U, 0x1000U);
     writeU32(bytes, kOptionalOffset + 28U, 0x00400000U);
     writeU32(bytes, kOptionalOffset + 32U, 0x1000U);
     writeU32(bytes, kOptionalOffset + 36U, 0x0200U);
@@ -90,7 +91,7 @@ std::vector<std::uint8_t> makePE32WithImports() {
     writeU32(bytes, kOptionalOffset + 96U + 8U, 0x1100U);
     writeU32(bytes, kOptionalOffset + 96U + 12U, 40U);
 
-    const std::string name = ".rdata";
+    const std::string name = ".text";
     for (std::size_t index = 0U; index < name.size(); ++index) {
         bytes[kSectionOffset + index] =
             static_cast<std::uint8_t>(name[index]);
@@ -99,7 +100,7 @@ std::vector<std::uint8_t> makePE32WithImports() {
     writeU32(bytes, kSectionOffset + 12U, 0x1000U);
     writeU32(bytes, kSectionOffset + 16U, 0x0200U);
     writeU32(bytes, kSectionOffset + 20U, 0x0200U);
-    writeU32(bytes, kSectionOffset + 36U, 0x40000040U);
+    writeU32(bytes, kSectionOffset + 36U, 0x60000020U);
 
     // IMAGE_IMPORT_DESCRIPTOR, DLL name, lookup table and IAT.
     writeU32(bytes, 0x300U, 0x1180U);
