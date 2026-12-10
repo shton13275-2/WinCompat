@@ -17,7 +17,7 @@ using cpu::Stack32;
 
 constexpr std::uint32_t kThunkStride = 16U;
 constexpr std::uint32_t kThunkBytes =
-    static_cast<std::uint32_t>(kEventWin32ApiCount) * kThunkStride;
+    static_cast<std::uint32_t>(kSyncObjectWin32ApiCount) * kThunkStride;
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
     state.registers[static_cast<std::size_t>(Register32::eax)] = value;
@@ -41,7 +41,7 @@ struct Definition {
 
 } // namespace
 
-std::uint32_t GuestEventManager::allocateHandle() noexcept {
+std::uint32_t GuestSyncObjectManager::allocateHandle() noexcept {
     constexpr std::uint32_t kHandleCount =
         static_cast<std::uint32_t>(kMaximumEvents * 4U);
     for (std::uint32_t attempt = 0U; attempt < kHandleCount; ++attempt) {
@@ -59,7 +59,7 @@ std::uint32_t GuestEventManager::allocateHandle() noexcept {
     return 0U;
 }
 
-bool GuestEventManager::createEvent(
+bool GuestSyncObjectManager::createEvent(
     bool manualReset,
     bool initialState,
     std::uint32_t& eventHandle,
@@ -91,7 +91,7 @@ bool GuestEventManager::createEvent(
     return true;
 }
 
-bool GuestEventManager::setEvent(
+bool GuestSyncObjectManager::setEvent(
     std::uint32_t eventHandle,
     std::uint32_t& error) noexcept {
     error = 0U;
@@ -104,7 +104,7 @@ bool GuestEventManager::setEvent(
     return true;
 }
 
-bool GuestEventManager::resetEvent(
+bool GuestSyncObjectManager::resetEvent(
     std::uint32_t eventHandle,
     std::uint32_t& error) noexcept {
     error = 0U;
@@ -117,7 +117,7 @@ bool GuestEventManager::resetEvent(
     return true;
 }
 
-bool GuestEventManager::closeEvent(
+bool GuestSyncObjectManager::closeEvent(
     std::uint32_t eventHandle,
     std::uint32_t& error) noexcept {
     error = 0U;
@@ -130,18 +130,18 @@ bool GuestEventManager::closeEvent(
     return true;
 }
 
-bool GuestEventManager::isEventHandle(
+bool GuestSyncObjectManager::isEventHandle(
     std::uint32_t eventHandle) const noexcept {
     return events_.find(eventHandle) != events_.end();
 }
 
-bool GuestEventManager::isSignaled(
+bool GuestSyncObjectManager::isSignaled(
     std::uint32_t eventHandle) const noexcept {
     const auto found = events_.find(eventHandle);
     return found != events_.end() && found->second.signaled;
 }
 
-bool GuestEventManager::waitEvent(
+bool GuestSyncObjectManager::waitEvent(
     std::uint32_t eventHandle,
     bool& signaled,
     std::uint32_t& error) noexcept {
@@ -160,16 +160,16 @@ bool GuestEventManager::waitEvent(
     return true;
 }
 
-std::size_t GuestEventManager::eventCount() const noexcept {
+std::size_t GuestSyncObjectManager::eventCount() const noexcept {
     return events_.size();
 }
 
-Win32ApiInstallResult registerEventWin32Apis(
+Win32ApiInstallResult registerSyncObjectWin32Apis(
     ApiRegistry& registry,
     GuestApiDispatcher& dispatcher,
     Memory32& memory,
     Win32ApiEnvironment& environment,
-    GuestEventManager& eventManager,
+    GuestSyncObjectManager& syncObjects,
     std::uint32_t thunkBase) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
@@ -181,7 +181,7 @@ Win32ApiInstallResult registerEventWin32Apis(
         return result;
     }
 
-    constexpr std::array<const char*, kEventWin32ApiCount> names{
+    constexpr std::array<const char*, kSyncObjectWin32ApiCount> names{
         "CreateEventA", "SetEvent", "ResetEvent"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
@@ -223,7 +223,7 @@ Win32ApiInstallResult registerEventWin32Apis(
         return result;
     }
 
-    const auto createEvent = [&eventManager, &environment](
+    const auto createEvent = [&syncObjects, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t securityAttributes = 0U;
         std::uint32_t manualReset = 0U;
@@ -248,7 +248,7 @@ Win32ApiInstallResult registerEventWin32Apis(
 
         std::uint32_t eventHandle = 0U;
         std::uint32_t error = 0U;
-        if (!eventManager.createEvent(
+        if (!syncObjects.createEvent(
                 manualReset != 0U, initialState != 0U,
                 eventHandle, error)) {
             environment.setLastError(error);
@@ -259,7 +259,7 @@ Win32ApiInstallResult registerEventWin32Apis(
         return true;
     };
 
-    const auto setEvent = [&eventManager, &environment](
+    const auto setEvent = [&syncObjects, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t eventHandle = 0U;
         if (!readArgument(guestMemory, stack, 0U, eventHandle)) {
@@ -268,7 +268,7 @@ Win32ApiInstallResult registerEventWin32Apis(
             return true;
         }
         std::uint32_t error = 0U;
-        const bool success = eventManager.setEvent(eventHandle, error);
+        const bool success = syncObjects.setEvent(eventHandle, error);
         if (!success) {
             environment.setLastError(error);
         }
@@ -276,7 +276,7 @@ Win32ApiInstallResult registerEventWin32Apis(
         return true;
     };
 
-    const auto resetEvent = [&eventManager, &environment](
+    const auto resetEvent = [&syncObjects, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t eventHandle = 0U;
         if (!readArgument(guestMemory, stack, 0U, eventHandle)) {
@@ -285,7 +285,7 @@ Win32ApiInstallResult registerEventWin32Apis(
             return true;
         }
         std::uint32_t error = 0U;
-        const bool success = eventManager.resetEvent(eventHandle, error);
+        const bool success = syncObjects.resetEvent(eventHandle, error);
         if (!success) {
             environment.setLastError(error);
         }
@@ -293,7 +293,7 @@ Win32ApiInstallResult registerEventWin32Apis(
         return true;
     };
 
-    const std::array<Definition, kEventWin32ApiCount> definitions{{
+    const std::array<Definition, kSyncObjectWin32ApiCount> definitions{{
         {"CreateEventA", 16U, createEvent},
         {"SetEvent", 4U, setEvent},
         {"ResetEvent", 4U, resetEvent}
