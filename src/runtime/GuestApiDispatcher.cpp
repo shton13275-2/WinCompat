@@ -11,18 +11,23 @@ bool GuestApiDispatcher::registerHandler(
     std::uint32_t stackCleanupBytes,
     GuestApiHandler handler,
     bool terminatesThread,
-    bool terminatesProcess) {
+    bool terminatesProcess,
+    bool allowsControlTransfer) {
     constexpr std::uint32_t kMaximumStackCleanup = 4096U;
     if (guestAddress == 0U || !handler ||
         stackCleanupBytes > kMaximumStackCleanup ||
-        (stackCleanupBytes % 4U) != 0U) {
+        (stackCleanupBytes % 4U) != 0U ||
+        (allowsControlTransfer &&
+         (stackCleanupBytes != 0U || terminatesThread ||
+          terminatesProcess))) {
         return false;
     }
 
     return handlers_.emplace(
         guestAddress,
         Registration{stackCleanupBytes, std::move(handler),
-                     terminatesThread, terminatesProcess}).second;
+                     terminatesThread, terminatesProcess,
+                     allowsControlTransfer}).second;
 }
 
 bool GuestApiDispatcher::hasHandler(
@@ -77,6 +82,24 @@ ApiDispatchResult GuestApiDispatcher::dispatch(
         return ApiDispatchResult{
             false, "Guest API handler changed the stack pointer unexpectedly"
         };
+    }
+
+    if (found->second.allowsControlTransfer) {
+        const auto targetEsp = state.registers[
+            static_cast<std::size_t>(cpu::Register32::esp)];
+        if (!memory.canExecute(state.eip, 1U)) {
+            return ApiDispatchResult{
+                false, "Guest API control-transfer target is not executable"};
+        }
+        if (targetEsp < stack.base() || targetEsp > stack.top() ||
+            (targetEsp & 3U) != 0U ||
+            !stack.setStackPointer(targetEsp)) {
+            return ApiDispatchResult{
+                false, "Guest API control-transfer stack pointer is outside the active stack"};
+        }
+        state.registers[static_cast<std::size_t>(cpu::Register32::esp)] =
+            stack.stackPointer();
+        return ApiDispatchResult{true, {}};
     }
 
     // ExitProcess/TerminateProcess handlers opt in and move EIP to the
