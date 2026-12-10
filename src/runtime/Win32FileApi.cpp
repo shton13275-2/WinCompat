@@ -161,6 +161,18 @@ bool readGuestWideString(const Memory32& memory,
     value.clear();
     return false;
 }
+bool isChildPath(std::string_view candidate,
+                 std::string_view parent) noexcept {
+    if (parent.empty() || candidate.size() <= parent.size() ||
+        candidate.compare(0U, parent.size(), parent) != 0) {
+        return false;
+    }
+    if (parent == "/") {
+        return candidate.front() == '/';
+    }
+    return candidate[parent.size()] == '/';
+}
+
 struct Definition {
     const char* name;
     std::uint32_t cleanup;
@@ -254,6 +266,37 @@ bool VirtualFileSystem::normalizePath(
         return false;
     }
 }
+
+bool VirtualFileSystem::directoryExistsNormalized(
+    std::string_view path) const noexcept {
+    for (const auto& directory : directories_) {
+        if (directory == path || isChildPath(directory, path)) {
+            return true;
+        }
+    }
+    for (const auto& file : files_) {
+        if (isChildPath(file.first, path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool VirtualFileSystem::directoryHasChildrenNormalized(
+    std::string_view path) const noexcept {
+    for (const auto& directory : directories_) {
+        if (isChildPath(directory, path)) {
+            return true;
+        }
+    }
+    for (const auto& file : files_) {
+        if (isChildPath(file.first, path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::uint32_t VirtualFileSystem::allocateHandle() noexcept {
     constexpr std::uint32_t kFirstHandle = 0x10000U;
     for (std::uint32_t attempt = 0U; attempt < 0x100000U; ++attempt) {
@@ -299,6 +342,10 @@ bool VirtualFileSystem::createFile(
     }
 
     try {
+        if (directoryExistsNormalized(normalized)) {
+            error = kErrorAccessDenied;
+            return false;
+        }
         auto file = files_.find(normalized);
         const bool existed = file != files_.end();
         if (existed && (desiredAccess & kGenericWrite) != 0U) {
@@ -595,6 +642,10 @@ bool VirtualFileSystem::getFileAttributes(
         return false;
     }
     if (files_.find(normalized) == files_.end()) {
+        if (directoryExistsNormalized(normalized)) {
+            attributes = kFileAttributeDirectory;
+            return true;
+        }
         error = kErrorFileNotFound;
         return false;
     }
@@ -627,7 +678,9 @@ bool VirtualFileSystem::setFileAttributes(
         return false;
     }
     if (files_.find(normalized) == files_.end()) {
-        error = kErrorFileNotFound;
+        error = directoryExistsNormalized(normalized)
+            ? kErrorAccessDenied
+            : kErrorFileNotFound;
         return false;
     }
     try {
@@ -637,6 +690,100 @@ bool VirtualFileSystem::setFileAttributes(
         error = 8U; // ERROR_NOT_ENOUGH_MEMORY
         return false;
     }
+}
+
+
+bool VirtualFileSystem::createDirectory(
+    std::string_view path,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (files_.find(normalized) != files_.end() ||
+        directoryExistsNormalized(normalized)) {
+        error = kErrorAlreadyExists;
+        return false;
+    }
+
+    const auto separator = normalized.find_last_of('/');
+    if (separator != std::string::npos) {
+        const auto parent = normalized.substr(0U, separator);
+        const bool rootParent = parent.empty() || parent == "/" ||
+            (parent.size() == 2U && parent[1] == ':');
+        if (!rootParent && !directoryExistsNormalized(parent)) {
+            error = kErrorPathNotFound;
+            return false;
+        }
+    }
+
+    try {
+        directories_.insert(std::move(normalized));
+        return true;
+    } catch (...) {
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+}
+
+bool VirtualFileSystem::removeDirectory(
+    std::string_view path,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (files_.find(normalized) != files_.end()) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    if (!directoryExistsNormalized(normalized)) {
+        error = kErrorPathNotFound;
+        return false;
+    }
+    if (directoryHasChildrenNormalized(normalized)) {
+        error = kErrorDirectoryNotEmpty;
+        return false;
+    }
+    directories_.erase(normalized);
+    return true;
+}
+
+bool VirtualFileSystem::deleteFile(
+    std::string_view path,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    const auto file = files_.find(normalized);
+    if (file == files_.end()) {
+        error = directoryExistsNormalized(normalized)
+            ? kErrorAccessDenied
+            : kErrorFileNotFound;
+        return false;
+    }
+    const auto storedAttributes = attributes_.find(normalized);
+    if (storedAttributes != attributes_.end() &&
+        (storedAttributes->second & kFileAttributeReadOnly) != 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    for (const auto& open : handles_) {
+        if (open.second.path == normalized) {
+            error = kErrorAccessDenied;
+            return false;
+        }
+    }
+    files_.erase(file);
+    attributes_.erase(normalized);
+    return true;
 }
 
 std::size_t VirtualFileSystem::fileCount() const noexcept {
@@ -670,7 +817,10 @@ Win32ApiInstallResult registerFileWin32Apis(
         "CreateFileA", "CreateFileW", "ReadFile", "WriteFile",
         "CloseHandle", "GetFileSize", "SetFilePointer",
         "GetFileAttributesA", "GetFileAttributesW",
-        "SetFileAttributesA", "SetFileAttributesW"
+        "SetFileAttributesA", "SetFileAttributesW",
+        "CreateDirectoryA", "CreateDirectoryW",
+        "RemoveDirectoryA", "RemoveDirectoryW",
+        "DeleteFileA", "DeleteFileW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -830,6 +980,86 @@ Win32ApiInstallResult registerFileWin32Apis(
     };
     const auto setFileAttributesA = makeSetFileAttributes(false);
     const auto setFileAttributesW = makeSetFileAttributes(true);
+
+
+    const auto makeCreateDirectory = [&fileSystem, &environment](bool wide) {
+        return [&fileSystem, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t pathAddress = 0U;
+            std::uint32_t securityAttributes = 0U;
+            if (!readArgument(guestMemory, stack, 0U, pathAddress) ||
+                !readArgument(guestMemory, stack, 1U, securityAttributes)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            if (securityAttributes != 0U) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            std::string path;
+            const bool pathRead = wide
+                ? readGuestWideString(guestMemory, pathAddress, path)
+                : readGuestAnsiString(guestMemory, pathAddress, path);
+            if (!pathRead) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            std::uint32_t error = 0U;
+            if (!fileSystem.createDirectory(path, error)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            setEax(state, 1U);
+            return true;
+        };
+    };
+    const auto createDirectoryA = makeCreateDirectory(false);
+    const auto createDirectoryW = makeCreateDirectory(true);
+
+    const auto makeDirectoryOrFileRemoval =
+        [&fileSystem, &environment](bool wide, bool directory) {
+            return [&fileSystem, &environment, wide, directory](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t pathAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, pathAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                std::string path;
+                const bool pathRead = wide
+                    ? readGuestWideString(guestMemory, pathAddress, path)
+                    : readGuestAnsiString(guestMemory, pathAddress, path);
+                if (!pathRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                std::uint32_t error = 0U;
+                const bool succeeded = directory
+                    ? fileSystem.removeDirectory(path, error)
+                    : fileSystem.deleteFile(path, error);
+                if (!succeeded) {
+                    environment.setLastError(error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto removeDirectoryA =
+        makeDirectoryOrFileRemoval(false, true);
+    const auto removeDirectoryW =
+        makeDirectoryOrFileRemoval(true, true);
+    const auto deleteFileA =
+        makeDirectoryOrFileRemoval(false, false);
+    const auto deleteFileW =
+        makeDirectoryOrFileRemoval(true, false);
 
     const auto readFile = [&fileSystem, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -1065,7 +1295,13 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"GetFileAttributesA", 4U, getFileAttributesA},
         {"GetFileAttributesW", 4U, getFileAttributesW},
         {"SetFileAttributesA", 8U, setFileAttributesA},
-        {"SetFileAttributesW", 8U, setFileAttributesW}
+        {"SetFileAttributesW", 8U, setFileAttributesW},
+        {"CreateDirectoryA", 8U, createDirectoryA},
+        {"CreateDirectoryW", 8U, createDirectoryW},
+        {"RemoveDirectoryA", 4U, removeDirectoryA},
+        {"RemoveDirectoryW", 4U, removeDirectoryW},
+        {"DeleteFileA", 4U, deleteFileA},
+        {"DeleteFileW", 4U, deleteFileW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

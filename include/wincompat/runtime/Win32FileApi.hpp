@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -33,17 +34,20 @@ inline constexpr std::uint32_t kInvalidFileHandle = 0xFFFFFFFFU;
 inline constexpr std::uint32_t kInvalidFileAttributes = 0xFFFFFFFFU;
 inline constexpr std::uint32_t kFileAttributeReadOnly = 0x00000001U;
 inline constexpr std::uint32_t kFileAttributeHidden = 0x00000002U;
+inline constexpr std::uint32_t kFileAttributeDirectory = 0x00000010U;
 inline constexpr std::uint32_t kFileAttributeSystem = 0x00000004U;
 inline constexpr std::uint32_t kFileAttributeArchive = 0x00000020U;
 inline constexpr std::uint32_t kFileAttributeNormal = 0x00000080U;
 inline constexpr std::uint32_t kFileAttributeTemporary = 0x00000100U;
 inline constexpr std::uint32_t kErrorFileNotFound = 2U;
+inline constexpr std::uint32_t kErrorPathNotFound = 3U;
 inline constexpr std::uint32_t kErrorAccessDenied = 5U;
 inline constexpr std::uint32_t kErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kErrorFileExists = 80U;
 inline constexpr std::uint32_t kErrorAlreadyExists = 183U;
+inline constexpr std::uint32_t kErrorDirectoryNotEmpty = 145U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
-inline constexpr std::size_t kFileWin32ApiCount = 11U;
+inline constexpr std::size_t kFileWin32ApiCount = 17U;
 
 // A bounded, in-memory file namespace for guest processes. Paths are
 // case-insensitive and never resolve to host filesystem paths.
@@ -102,6 +106,18 @@ public:
         std::uint32_t attributes,
         std::uint32_t& error) noexcept;
 
+    [[nodiscard]] bool createDirectory(
+        std::string_view path,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool removeDirectory(
+        std::string_view path,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool deleteFile(
+        std::string_view path,
+        std::uint32_t& error) noexcept;
+
     [[nodiscard]] std::size_t fileCount() const noexcept;
     [[nodiscard]] std::size_t openHandleCount() const noexcept;
 
@@ -117,11 +133,16 @@ private:
         std::string& normalized) noexcept;
 
     [[nodiscard]] std::uint32_t allocateHandle() noexcept;
+    [[nodiscard]] bool directoryExistsNormalized(
+        std::string_view path) const noexcept;
+    [[nodiscard]] bool directoryHasChildrenNormalized(
+        std::string_view path) const noexcept;
 
     std::size_t maximumFileBytes_;
     std::uint32_t nextHandle_{0x10000U};
     std::unordered_map<std::string, std::vector<std::uint8_t>> files_;
     std::unordered_map<std::string, std::uint32_t> attributes_;
+    std::unordered_set<std::string> directories_;
     std::unordered_map<std::uint32_t, OpenFile> handles_;
 };
 

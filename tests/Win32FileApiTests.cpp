@@ -116,8 +116,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 11U,
-                 "installs file I/O and file-attribute APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 17U,
+                 "installs file, attribute, directory and deletion APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -135,10 +135,25 @@ int main() {
         resolve(registry, "kernel32.dll", "SetFileAttributesA");
     const auto setFileAttributesW =
         resolve(registry, "kernel32.dll", "SetFileAttributesW");
+    const auto createDirectoryA =
+        resolve(registry, "kernel32.dll", "CreateDirectoryA");
+    const auto createDirectoryW =
+        resolve(registry, "kernel32.dll", "CreateDirectoryW");
+    const auto removeDirectoryA =
+        resolve(registry, "kernel32.dll", "RemoveDirectoryA");
+    const auto removeDirectoryW =
+        resolve(registry, "kernel32.dll", "RemoveDirectoryW");
+    const auto deleteFileA =
+        resolve(registry, "kernel32.dll", "DeleteFileA");
+    const auto deleteFileW =
+        resolve(registry, "kernel32.dll", "DeleteFileW");
     ok &= expect(createFile && createFileW && readFile && writeFile &&
                      closeHandle && getFileSize && setFilePointer &&
                      getFileAttributesA && getFileAttributesW &&
-                     setFileAttributesA && setFileAttributesW,
+                     setFileAttributesA && setFileAttributesW &&
+                     createDirectoryA && createDirectoryW &&
+                     removeDirectoryA && removeDirectoryW &&
+                     deleteFileA && deleteFileW,
                  "registers file APIs in kernel32 and kernelbase");
 
     const char path[] = "C:\\Data\\Test.txt";
@@ -177,6 +192,11 @@ int main() {
     ok &= expect(memory.read32(kBytesRead, byteCount) &&
                      byteCount == payload.size(),
                  "WriteFile reports the number of bytes written");
+    result = invoke(memory, stack, dispatcher, deleteFileA, {kPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorAccessDenied,
+                 "DeleteFileA rejects deletion while a file handle is open");
 
     result = invoke(memory, stack, dispatcher, getFileAttributesA, {kPath});
     ok &= expect(result.completed() &&
@@ -426,6 +446,118 @@ int main() {
                      environment.lastError() ==
                          runtime::kWin32ErrorInvalidParameter,
                  "CreateFileW rejects an unpaired UTF-16 surrogate");
+
+
+    // DeleteFileW removes a closed Unicode file and its saved attributes.
+    ok &= expect(memory.writeBytes(kUnicodePath, unicodePathBytes),
+                 "restores a valid UTF-16 path for DeleteFileW");
+    result = invoke(memory, stack, dispatcher, deleteFileW, {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "DeleteFileW removes an existing Unicode file");
+    result = invoke(memory, stack, dispatcher, getFileAttributesW, {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kInvalidFileAttributes &&
+                     environment.lastError() == runtime::kErrorFileNotFound,
+                 "GetFileAttributesW reports a deleted file as missing");
+
+    const char directoryPath[] = "C:\\Work";
+    const auto directoryBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(directoryPath),
+        sizeof(directoryPath));
+    ok &= expect(memory.writeBytes(kDirectoryPath, directoryBytes),
+                 "writes an ANSI directory path");
+    result = invoke(
+        memory, stack, dispatcher, createDirectoryA,
+        {kDirectoryPath, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "CreateDirectoryA creates a directory");
+    result = invoke(
+        memory, stack, dispatcher, createDirectoryA,
+        {kDirectoryPath, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorAlreadyExists,
+                 "CreateDirectoryA rejects an existing directory");
+
+    const std::u16string unicodeDirectory = u"C:\\Work\\資料";
+    std::vector<std::uint8_t> unicodeDirectoryBytes;
+    unicodeDirectoryBytes.reserve((unicodeDirectory.size() + 1U) * 2U);
+    for (const char16_t unit : unicodeDirectory) {
+        unicodeDirectoryBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+        unicodeDirectoryBytes.push_back(static_cast<std::uint8_t>(
+            (static_cast<std::uint16_t>(unit) >> 8U) & 0xFFU));
+    }
+    unicodeDirectoryBytes.push_back(0U);
+    unicodeDirectoryBytes.push_back(0U);
+    ok &= expect(memory.writeBytes(kUnicodePath, unicodeDirectoryBytes),
+                 "writes a UTF-16LE directory path");
+    result = invoke(
+        memory, stack, dispatcher, createDirectoryW,
+        {kUnicodePath, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "CreateDirectoryW creates a Unicode directory");
+    result = invoke(
+        memory, stack, dispatcher, getFileAttributesW,
+        {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kFileAttributeDirectory,
+                 "GetFileAttributesW identifies a directory");
+
+    const char nestedDirectory[] = "C:\\Work\\資料\\Child";
+    const auto nestedDirectoryBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(nestedDirectory),
+        sizeof(nestedDirectory));
+    ok &= expect(memory.writeBytes(kDirectoryPath, nestedDirectoryBytes),
+                 "writes a nested ANSI directory path");
+    result = invoke(
+        memory, stack, dispatcher, createDirectoryA,
+        {kDirectoryPath, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "CreateDirectoryA creates a child directory");
+    result = invoke(
+        memory, stack, dispatcher, removeDirectoryW,
+        {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         runtime::kErrorDirectoryNotEmpty,
+                 "RemoveDirectoryW rejects a non-empty directory");
+
+    result = invoke(
+        memory, stack, dispatcher, removeDirectoryA,
+        {kDirectoryPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "RemoveDirectoryA removes an empty child directory");
+    result = invoke(
+        memory, stack, dispatcher, removeDirectoryW,
+        {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "RemoveDirectoryW removes an empty Unicode directory");
+    result = invoke(
+        memory, stack, dispatcher, removeDirectoryA,
+        {kDirectoryPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "RemoveDirectoryA removes the now-empty parent directory");
+
+    result = invoke(memory, stack, dispatcher, deleteFileA, {kPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "DeleteFileA removes an existing file");
+    result = invoke(memory, stack, dispatcher, getFileAttributesA, {kPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kInvalidFileAttributes &&
+                     environment.lastError() == runtime::kErrorFileNotFound,
+                 "GetFileAttributesA reports a deleted file as missing");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
