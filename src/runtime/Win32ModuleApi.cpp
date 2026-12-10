@@ -308,7 +308,7 @@ bool GuestModuleManager::loadLibrary(
                 *loaded, kDllProcessDetach,
                 ignoredAccepted, ignoredError));
             static_cast<void>(runDllTlsCallbacks(
-                *loaded, kDllProcessDetach, true, ignoredError));
+                *loaded, kDllProcessDetach, false, ignoredError));
             dllEntryCallbackActive_ = false;
         }
         attachedModules.clear();
@@ -480,7 +480,7 @@ bool GuestModuleManager::loadLibrary(
                 if (tlsCallbacksSucceeded) {
                     std::uint32_t ignoredError = 0U;
                     static_cast<void>(runDllTlsCallbacks(
-                        *loaded, kDllProcessDetach, true, ignoredError));
+                        *loaded, kDllProcessDetach, false, ignoredError));
                 }
                 dllEntryCallbackActive_ = false;
                 if (needsDetach && !attachedModules.empty()) {
@@ -660,7 +660,7 @@ bool GuestModuleManager::freeLibrary(
                 *module, kDllProcessDetach,
                 ignoredAccepted, ignoredError));
             static_cast<void>(runDllTlsCallbacks(
-                *module, kDllProcessDetach, true, ignoredError));
+                *module, kDllProcessDetach, false, ignoredError));
         }
     }
     for (const auto& name : unloadOrder) {
@@ -1255,7 +1255,7 @@ void GuestModuleManager::detachThreadFromModule(
     static_cast<void>(runDllEntryPoint(
         module, kDllThreadDetach, accepted, ignoredError));
     static_cast<void>(runDllTlsCallbacks(
-        module, kDllThreadDetach, true, ignoredError));
+        module, kDllThreadDetach, false, ignoredError));
 }
 
 bool GuestModuleManager::notifyThreadAttached(
@@ -1293,7 +1293,7 @@ bool GuestModuleManager::notifyThreadAttached(
                 if (hasTlsCallbacks) {
                     std::uint32_t ignoredError = 0U;
                     static_cast<void>(runDllTlsCallbacks(
-                        *module, kDllThreadDetach, true, ignoredError));
+                        *module, kDllThreadDetach, false, ignoredError));
                 }
                 error = moduleError == 0U ? kErrorDllInitFailed : moduleError;
                 break;
@@ -1302,7 +1302,7 @@ bool GuestModuleManager::notifyThreadAttached(
                 if (hasTlsCallbacks) {
                     std::uint32_t ignoredError = 0U;
                     static_cast<void>(runDllTlsCallbacks(
-                        *module, kDllThreadDetach, true, ignoredError));
+                        *module, kDllThreadDetach, false, ignoredError));
                 }
                 error = kErrorDllInitFailed;
                 break;
