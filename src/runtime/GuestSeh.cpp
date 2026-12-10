@@ -215,8 +215,9 @@ bool buildGuestAccessViolationPacket32(
     writeLittleEndian32(record, 20U, accessType);
     writeLittleEndian32(record, 24U, execution.memoryFault->faultAddress);
 
-    // Win32 x86 CONTEXT layout. Fields not represented by CpuState32,
-    // including floating-point, debug, and extended registers, are zeroed.
+    // Win32 x86 CONTEXT layout. Only the integer register group is marked
+    // valid; control selectors and floating-point/debug/extended state are
+    // not modeled. EIP/EFLAGS/ESP/EBP are still copied for diagnostics.
     constexpr std::size_t kContextFlagsOffset = 0U;
     constexpr std::size_t kEdiOffset = 156U;
     constexpr std::size_t kEsiOffset = 160U;
@@ -231,7 +232,7 @@ bool buildGuestAccessViolationPacket32(
 
     std::array<std::uint8_t, kGuestContext32Size> context{};
     writeLittleEndian32(
-        context, kContextFlagsOffset, kGuestContextI386ControlInteger32);
+        context, kContextFlagsOffset, kGuestContextI386Integer32);
     writeLittleEndian32(
         context, kEdiOffset,
         execution.state.registers[
