@@ -1123,11 +1123,16 @@ bool GuestModuleManager::runDllEntryPoint(
             error = kErrorDllInitFailed;
             return false;
         }
-        accepted = execution.state.registers[
-            static_cast<std::size_t>(cpu::Register32::eax)] != 0U;
-        if (!accepted) {
-            error = kErrorDllInitFailed;
-            return false;
+        // The entry-point return value controls load success only for
+        // DLL_PROCESS_ATTACH. Windows ignores it for thread notifications
+        // and DLL_PROCESS_DETACH.
+        if (reason == kDllProcessAttach) {
+            accepted = execution.state.registers[
+                static_cast<std::size_t>(cpu::Register32::eax)] != 0U;
+            if (!accepted) {
+                error = kErrorDllInitFailed;
+                return false;
+            }
         }
         return true;
     } catch (...) {
@@ -1332,15 +1337,6 @@ bool GuestModuleManager::notifyThreadAttached(
                         *module, kDllThreadDetach, false, ignoredError));
                 }
                 error = moduleError == 0U ? kErrorDllInitFailed : moduleError;
-                break;
-            }
-            if (hasEntryPoint && !accepted) {
-                if (hasTlsCallbacks) {
-                    std::uint32_t ignoredError = 0U;
-                    static_cast<void>(runDllTlsCallbacks(
-                        *module, kDllThreadDetach, false, ignoredError));
-                }
-                error = kErrorDllInitFailed;
                 break;
             }
             attached.push_back(module->image.imageBase);
