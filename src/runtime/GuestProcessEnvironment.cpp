@@ -510,7 +510,8 @@ bool GuestProcessEnvironment32::initialize(
         !primaryStack.usesMemory(*memory_) ||
         primaryStack.base() >= primaryStack.top() ||
         (processHeapAddress != 0U &&
-            (!memory_->canRead(processHeapAddress, kGuestEnvironmentPageSize32) ||
+            ((processHeapAddress % kGuestEnvironmentPageSize32) != 0U ||
+             !memory_->canRead(processHeapAddress, kGuestEnvironmentPageSize32) ||
              !memory_->canWrite(processHeapAddress, kGuestEnvironmentPageSize32) ||
              memory_->canExecute(processHeapAddress, kGuestEnvironmentPageSize32))) ||
         !validPageAddress(options_.pebAddress) ||
