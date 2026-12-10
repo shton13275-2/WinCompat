@@ -168,6 +168,13 @@ public:
     // Returns the active scheduler-owned stack for a child thread.
     [[nodiscard]] cpu::Stack32* threadStack(
         std::uint32_t threadId) noexcept;
+    [[nodiscard]] std::span<const GuestCodeRegion32> executableRegions() const noexcept;
+
+    // Lets the process runtime handle a child-thread access violation before
+    // the scheduler marks the thread as failed.
+    void setThreadFaultHandler(
+        std::function<bool(
+            std::uint32_t, cpu::ExecutionResult&, cpu::Stack32&, std::uint64_t)> callback);
 
     // TLS indexes are process-wide while each guest thread owns independent
     // values. New threads observe zero until a value is assigned.
@@ -235,6 +242,9 @@ private:
         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t&)>
         threadCreatedCallback_;
     std::function<void(std::uint32_t)> threadTerminatedCallback_;
+    std::function<bool(
+        std::uint32_t, cpu::ExecutionResult&, cpu::Stack32&, std::uint64_t)>
+        threadFaultHandler_;
     std::function<void(std::uint32_t, std::uint32_t, std::uint32_t)>
         tlsValueChangedCallback_;
     std::array<bool, kGuestTlsMaximumSlots> tlsIndexAllocated_{};
