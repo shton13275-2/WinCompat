@@ -97,6 +97,95 @@ int main() {
     bool ok = true;
 
     {
+        std::vector<std::uint8_t> code(0x200U, 0x90U);
+        const std::array<std::uint8_t, 20U> childCode{
+            0xB8U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, 0xDEADBEEF
+            0xBBU, 0x01U, 0x00U, 0x00U, 0x00U, // mov ebx, 1
+            0x89U, 0x18U,                     // mov [eax], ebx (write AV)
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // recovery: mov eax, 42
+            0xC2U, 0x04U, 0x00U                // ret 4
+        };
+        std::copy(childCode.begin(), childCode.end(), code.begin());
+
+        constexpr std::uint32_t childStartAddress = 0x00401000U;
+        constexpr std::uint32_t handlerAddress = 0x00401100U;
+        const std::array<std::uint8_t, 23U> handlerCode{
+            0x8BU, 0x44U, 0x24U, 0x0CU,         // mov eax, [esp+12] (CONTEXT*)
+            0xBBU, 0x0CU, 0x10U, 0x40U, 0x00U, // mov ebx, child recovery at 0x0040100C
+            0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U, // mov [eax+184], ebx
+            0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, // ExceptionContinueExecution
+            0xC2U, 0x10U, 0x00U                // ret 16
+        };
+        std::copy(handlerCode.begin(), handlerCode.end(), code.begin() + 0x100);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x7FF00000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 addressSpace(addressOptions);
+        const auto executable = makePE32(code);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "maps an executable for child-thread SEH dispatch");
+
+        std::vector<wincompat::runtime::GuestCodeRegion32> regions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back({section.base, section.mappedSize});
+            }
+        }
+        wincompat::runtime::VirtualFileSystem fileSystem;
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5154U;
+        runtimeOptions.primaryThreadId = 92U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            regions, runtimeOptions);
+        ok &= expect(initializeProcess(addressSpace, runtime),
+                     "initializes the process before child-thread SEH dispatch");
+
+        std::uint32_t childHandle = 0U;
+        std::uint32_t createError = 0U;
+        ok &= expect(
+            runtime.threadScheduler().createThread(
+                childStartAddress, 0x12345678U,
+                childHandle, createError),
+            "creates a child thread with its own TEB and stack");
+
+        const auto childTeb = runtime.processEnvironment().threadTebAddress(childHandle);
+        auto* childStack = runtime.threadScheduler().threadStack(childHandle);
+        const auto frameAddress = childStack != nullptr
+            ? childStack->base() + 0x100U : 0U;
+        auto& memory = addressSpace.memory();
+        ok &= expect(
+            childTeb != 0U && childStack != nullptr &&
+                memory.write32(
+                    childTeb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    frameAddress) &&
+                memory.write32(
+                    frameAddress,
+                    wincompat::runtime::kGuestSehNoExceptionList32) &&
+                memory.write32(frameAddress + 4U, handlerAddress),
+            "registers the SEH handler in the child thread's own TEB chain");
+
+        const auto step = runtime.threadScheduler().runNextQuantum(200U);
+        wincompat::runtime::GuestThreadInfo32 info{};
+        std::uint32_t infoError = 0U;
+        const bool gotInfo = runtime.threadScheduler().getThreadInfo(
+            childHandle, info, infoError);
+        ok &= expect(
+            step.ranThread && step.threadId == childHandle &&
+                step.state == wincompat::runtime::GuestThreadState32::terminated &&
+                gotInfo && info.state == wincompat::runtime::GuestThreadState32::terminated &&
+                info.exitCode == 42U,
+            "dispatches child-thread access violations and resumes at the handler-selected CONTEXT.Eip");
+        ok &= expect(
+            childStack != nullptr &&
+                childStack->stackPointer() == childStack->top(),
+            "restores the child thread stack after SEH dispatch and thread return");
+    }
+
+    {
         const std::array<std::uint8_t, 1> placeholder{0xC3U};
         wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
         addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
