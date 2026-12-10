@@ -288,7 +288,8 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     std::uint64_t instructionLimit,
     Memory32* memory,
     Stack32* stack,
-    std::uint32_t codeBase) {
+    std::uint32_t codeBase,
+    bool allowExternalBranches) {
     if (code.size() > std::numeric_limits<std::uint32_t>::max()) {
         return failure(initialState, StopReason::programTooLarge, 0,
                        "Program is too large for the 32-bit instruction pointer");
@@ -323,7 +324,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     bool externalCallTransfer = false;
     bool externalBranchTransfer = false;
     const auto setGuestBranchDestination =
-        [&state, codeBase, codeEnd, memory,
+        [&state, codeBase, codeEnd, allowExternalBranches,
          &externalBranchTransfer](std::size_t cursor,
                                   std::int32_t displacement) {
             const auto destination =
@@ -334,7 +335,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 return false;
             }
             state.eip = static_cast<std::uint32_t>(destination);
-            if (memory != nullptr &&
+            if (allowExternalBranches &&
                 (destination < codeBase ||
                  static_cast<std::uint64_t>(destination) >= codeEnd)) {
                 externalBranchTransfer = true;
@@ -681,7 +682,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                                 state.eflags);
             std::uint32_t target = 0;
             if (take) {
-                if (memory != nullptr) {
+                if (allowExternalBranches) {
                     if (!setGuestBranchDestination(cursor, displacement)) {
                         return failure(state, StopReason::invalidBranch, executed,
                                        "Short branch target exceeds the 32-bit address space");
@@ -704,7 +705,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             const auto displacement = signedDisp32(readU32(code, cursor));
             cursor += 4U;
             std::uint32_t target = 0;
-            if (memory != nullptr) {
+            if (allowExternalBranches) {
                 if (!setGuestBranchDestination(cursor, displacement)) {
                     return failure(state, StopReason::invalidBranch, executed,
                                    "Near JMP target exceeds the 32-bit address space");
@@ -736,7 +737,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     static_cast<std::uint8_t>(secondOpcode & 0x0FU),
                     state.eflags)) {
                 std::uint32_t target = 0;
-                if (memory != nullptr) {
+                if (allowExternalBranches) {
                     if (!setGuestBranchDestination(cursor, displacement)) {
                         return failure(state, StopReason::invalidBranch, executed,
                                        "Near conditional branch target exceeds the 32-bit address space");
@@ -780,7 +781,7 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
 ExecutionResult run32(std::span<const std::uint8_t> code,
                       CpuState32 initialState,
                       std::uint64_t instructionLimit) {
-    return run32Impl(code, initialState, instructionLimit, nullptr, nullptr, 0U);
+    return run32Impl(code, initialState, instructionLimit, nullptr, nullptr, 0U, false);
 }
 
 ExecutionResult run32(std::span<const std::uint8_t> code,
@@ -788,7 +789,7 @@ ExecutionResult run32(std::span<const std::uint8_t> code,
                       Memory32& memory,
                       Stack32& stack,
                       std::uint64_t instructionLimit) {
-    return run32Impl(code, initialState, instructionLimit, &memory, &stack, 0U);
+    return run32Impl(code, initialState, instructionLimit, &memory, &stack, 0U, false);
 }
 
 ExecutionResult run32FromMemory(Memory32& memory,
@@ -822,7 +823,7 @@ ExecutionResult run32FromMemory(Memory32& memory,
                            "Guest instruction fetch requires executable mapped memory");
         }
         return run32Impl(code, initialState, instructionLimit,
-                         &memory, &stack, codeBase);
+                         &memory, &stack, codeBase, true);
     } catch (const std::bad_alloc&) {
         return failure(initialState, StopReason::programTooLarge, 0,
                        "Could not allocate the bounded instruction snapshot");

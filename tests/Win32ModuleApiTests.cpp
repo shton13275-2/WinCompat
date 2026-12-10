@@ -628,18 +628,26 @@ int main(){
  result=invoke(memory,stack,dispatcher,load,{kPath});
  const auto crossParentBase=reg(result.state,cpu::Register32::eax);
  std::uint32_t crossDependencyBase=0U,crossCallFlag=0U;
- ok&=expect(result.completed()&&crossParentBase==0x01800000U&&
-            modules.getModuleHandle(
-                "CrossDependency.dll",crossDependencyBase,error)&&
-            crossDependencyBase==0x01700000U&&
-            memory.read32(0x5500U,crossCallFlag)&&crossCallFlag==1U,
-            "executes a dependency export called by the parent's DllMain");
- result=invoke(memory,stack,dispatcher,freeLibrary,{crossParentBase});
- ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
-            modules.loadedModuleCount()==0U&&
-            !memory.canExecute(crossParentBase+0x1000U,1U)&&
-            !memory.canExecute(crossDependencyBase+0x1020U,1U),
-            "detaches and unmaps both modules after releasing their root reference");
+ ok&=expect(result.completed(),
+            "LoadLibraryA dispatcher call completes in cross-DLL test");
+ ok&=expect(crossParentBase==0x01800000U,
+            "parent DLL DllMain accepts the cross-DLL function call");
+ const bool foundCrossDependency=modules.getModuleHandle(
+     "CrossDependency.dll",crossDependencyBase,error);
+ ok&=expect(foundCrossDependency&&crossDependencyBase==0x01700000U,
+            "dependency remains mapped while parent is loaded");
+ const bool readCrossCallFlag=memory.read32(0x5500U,crossCallFlag);
+ ok&=expect(readCrossCallFlag&&crossCallFlag==1U,
+            "dependency export executes when called from parent DllMain");
+ if(crossParentBase!=0U) {
+  result=invoke(memory,stack,dispatcher,freeLibrary,{crossParentBase});
+  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U,
+             "FreeLibrary accepts cross-DLL parent handle");
+  ok&=expect(modules.loadedModuleCount()==0U&&
+             !memory.canExecute(crossParentBase+0x1000U,1U)&&
+             !memory.canExecute(crossDependencyBase+0x1020U,1U),
+             "detaches and unmaps both cross-DLL modules");
+ }
 
  ok&=expect(vfs.fileCount()==19U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
