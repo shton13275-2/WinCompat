@@ -53,7 +53,8 @@ std::uint32_t GuestSyncObjectManager::allocateHandle() noexcept {
         }
         if (candidate != 0U && candidate != 0xFFFFFFFFU &&
             events_.find(candidate) == events_.end() &&
-            mutexes_.find(candidate) == mutexes_.end()) {
+            mutexes_.find(candidate) == mutexes_.end() &&
+            semaphores_.find(candidate) == semaphores_.end()) {
             return candidate;
         }
     }
@@ -67,7 +68,7 @@ bool GuestSyncObjectManager::createEvent(
     std::uint32_t& error) noexcept {
     eventHandle = 0U;
     error = 0U;
-    if (events_.size() + mutexes_.size() >= kMaximumSyncObjects) {
+    if (events_.size() + mutexes_.size() + semaphores_.size() >= kMaximumSyncObjects) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
@@ -173,7 +174,7 @@ bool GuestSyncObjectManager::createMutex(
     mutexHandle = 0U;
     error = 0U;
     if ((initialOwner && ownerThreadId == 0U) ||
-        events_.size() + mutexes_.size() >= kMaximumSyncObjects) {
+        events_.size() + mutexes_.size() + semaphores_.size() >= kMaximumSyncObjects) {
         error = initialOwner && ownerThreadId == 0U
             ? kEventErrorInvalidParameter
             : kEventErrorNotEnoughMemory;
@@ -300,20 +301,120 @@ std::size_t GuestSyncObjectManager::mutexCount() const noexcept {
     return mutexes_.size();
 }
 
+bool GuestSyncObjectManager::createSemaphore(
+    std::uint32_t initialCount,
+    std::uint32_t maximumCount,
+    std::uint32_t& semaphoreHandle,
+    std::uint32_t& error) noexcept {
+    semaphoreHandle = 0U;
+    error = 0U;
+    if (maximumCount == 0U || initialCount > maximumCount) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() >=
+        kMaximumSyncObjects) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+
+    const auto candidate = allocateHandle();
+    if (candidate == 0U) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        const auto inserted = semaphores_.emplace(
+            candidate, Semaphore{initialCount, maximumCount});
+        if (!inserted.second) {
+            error = kEventErrorNotEnoughMemory;
+            return false;
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    semaphoreHandle = candidate;
+    return true;
+}
+
+bool GuestSyncObjectManager::isSemaphoreHandle(
+    std::uint32_t semaphoreHandle) const noexcept {
+    return semaphores_.find(semaphoreHandle) != semaphores_.end();
+}
+
+bool GuestSyncObjectManager::isSemaphoreAvailable(
+    std::uint32_t semaphoreHandle) const noexcept {
+    const auto found = semaphores_.find(semaphoreHandle);
+    return found != semaphores_.end() && found->second.currentCount > 0U;
+}
+
+bool GuestSyncObjectManager::acquireSemaphore(
+    std::uint32_t semaphoreHandle,
+    bool& acquired,
+    std::uint32_t& error) noexcept {
+    acquired = false;
+    error = 0U;
+    const auto found = semaphores_.find(semaphoreHandle);
+    if (found == semaphores_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    if (found->second.currentCount == 0U) {
+        return true;
+    }
+    --found->second.currentCount;
+    acquired = true;
+    return true;
+}
+
+bool GuestSyncObjectManager::releaseSemaphore(
+    std::uint32_t semaphoreHandle,
+    std::uint32_t releaseCount,
+    std::uint32_t& previousCount,
+    std::uint32_t& error) noexcept {
+    previousCount = 0U;
+    error = 0U;
+    const auto found = semaphores_.find(semaphoreHandle);
+    if (found == semaphores_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    if (releaseCount == 0U ||
+        releaseCount > found->second.maximumCount -
+            found->second.currentCount) {
+        error = kSemaphoreErrorTooManyPosts;
+        return false;
+    }
+    previousCount = found->second.currentCount;
+    found->second.currentCount += releaseCount;
+    return true;
+}
+
+std::size_t GuestSyncObjectManager::semaphoreCount() const noexcept {
+    return semaphores_.size();
+}
+
 bool GuestSyncObjectManager::closeHandle(
     std::uint32_t handle,
     std::uint32_t& error) noexcept {
     if (closeEvent(handle, error)) {
         return true;
     }
-    const auto found = mutexes_.find(handle);
-    if (found == mutexes_.end()) {
-        error = kEventErrorInvalidHandle;
-        return false;
+    const auto mutex = mutexes_.find(handle);
+    if (mutex != mutexes_.end()) {
+        mutexes_.erase(mutex);
+        error = 0U;
+        return true;
     }
-    mutexes_.erase(found);
-    error = 0U;
-    return true;
+    const auto semaphore = semaphores_.find(handle);
+    if (semaphore != semaphores_.end()) {
+        semaphores_.erase(semaphore);
+        error = 0U;
+        return true;
+    }
+    error = kEventErrorInvalidHandle;
+    return false;
 }
 
 Win32ApiInstallResult registerSyncObjectWin32Apis(
@@ -335,7 +436,8 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
 
     constexpr std::array<const char*, kSyncObjectWin32ApiCount> names{
         "CreateEventA", "SetEvent", "ResetEvent",
-        "CreateMutexA", "ReleaseMutex"
+        "CreateMutexA", "ReleaseMutex",
+        "CreateSemaphoreA", "ReleaseSemaphore"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -498,12 +600,86 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         return true;
     };
 
+    const auto createSemaphore = [&syncObjects, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t securityAttributes = 0U;
+        std::uint32_t initialCount = 0U;
+        std::uint32_t maximumCount = 0U;
+        std::uint32_t nameAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+            !readArgument(guestMemory, stack, 1U, initialCount) ||
+            !readArgument(guestMemory, stack, 2U, maximumCount) ||
+            !readArgument(guestMemory, stack, 3U, nameAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (securityAttributes != 0U || nameAddress != 0U) {
+            environment.setLastError(
+                nameAddress != 0U
+                    ? kEventErrorNotSupported
+                    : kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::uint32_t semaphoreHandle = 0U;
+        std::uint32_t error = 0U;
+        if (!syncObjects.createSemaphore(
+                initialCount, maximumCount, semaphoreHandle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, semaphoreHandle);
+        return true;
+    };
+
+    const auto releaseSemaphore = [&syncObjects, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t semaphoreHandle = 0U;
+        std::uint32_t releaseCount = 0U;
+        std::uint32_t previousCountAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, semaphoreHandle) ||
+            !readArgument(guestMemory, stack, 1U, releaseCount) ||
+            !readArgument(guestMemory, stack, 2U, previousCountAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (previousCountAddress != 0U &&
+            !guestMemory.canWrite(
+                previousCountAddress, sizeof(std::uint32_t))) {
+            environment.setLastError(998U);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t previousCount = 0U;
+        std::uint32_t error = 0U;
+        if (!syncObjects.releaseSemaphore(
+                semaphoreHandle, releaseCount, previousCount, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        if (previousCountAddress != 0U &&
+            !guestMemory.write32(previousCountAddress, previousCount)) {
+            environment.setLastError(998U);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
     const std::array<Definition, kSyncObjectWin32ApiCount> definitions{{
         {"CreateEventA", 16U, createEvent},
         {"SetEvent", 4U, setEvent},
         {"ResetEvent", 4U, resetEvent},
         {"CreateMutexA", 12U, createMutex},
-        {"ReleaseMutex", 4U, releaseMutex}
+        {"ReleaseMutex", 4U, releaseMutex},
+        {"CreateSemaphoreA", 16U, createSemaphore},
+        {"ReleaseSemaphore", 12U, releaseSemaphore}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
