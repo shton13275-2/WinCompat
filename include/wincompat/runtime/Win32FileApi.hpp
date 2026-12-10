@@ -14,6 +14,7 @@
 namespace wincompat::runtime {
 
 class GuestThreadScheduler32;
+class GuestEventManager;
 
 inline constexpr std::uint32_t kGenericRead = 0x80000000U;
 inline constexpr std::uint32_t kGenericWrite = 0x40000000U;
@@ -113,6 +114,7 @@ private:
     Win32ApiEnvironment& environment,
     VirtualFileSystem& fileSystem,
     std::uint32_t thunkBase,
-    GuestThreadScheduler32* threadScheduler = nullptr);
+    GuestThreadScheduler32* threadScheduler = nullptr,
+    GuestEventManager* eventManager = nullptr);
 
 } // namespace wincompat::runtime
