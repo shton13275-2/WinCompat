@@ -43,7 +43,7 @@ struct Definition {
 
 std::uint32_t GuestSyncObjectManager::allocateHandle() noexcept {
     constexpr std::uint32_t kHandleCount =
-        static_cast<std::uint32_t>(kMaximumEvents * 4U);
+        static_cast<std::uint32_t>(kMaximumSyncObjects * 4U);
     for (std::uint32_t attempt = 0U; attempt < kHandleCount; ++attempt) {
         const auto candidate = nextHandle_;
         ++nextHandle_;
@@ -52,7 +52,8 @@ std::uint32_t GuestSyncObjectManager::allocateHandle() noexcept {
             nextHandle_ = kFirstEventHandle;
         }
         if (candidate != 0U && candidate != 0xFFFFFFFFU &&
-            events_.find(candidate) == events_.end()) {
+            events_.find(candidate) == events_.end() &&
+            mutexes_.find(candidate) == mutexes_.end()) {
             return candidate;
         }
     }
@@ -66,7 +67,7 @@ bool GuestSyncObjectManager::createEvent(
     std::uint32_t& error) noexcept {
     eventHandle = 0U;
     error = 0U;
-    if (events_.size() >= kMaximumEvents) {
+    if (events_.size() + mutexes_.size() >= kMaximumSyncObjects) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
@@ -164,6 +165,157 @@ std::size_t GuestSyncObjectManager::eventCount() const noexcept {
     return events_.size();
 }
 
+bool GuestSyncObjectManager::createMutex(
+    bool initialOwner,
+    std::uint32_t ownerThreadId,
+    std::uint32_t& mutexHandle,
+    std::uint32_t& error) noexcept {
+    mutexHandle = 0U;
+    error = 0U;
+    if ((initialOwner && ownerThreadId == 0U) ||
+        events_.size() + mutexes_.size() >= kMaximumSyncObjects) {
+        error = initialOwner && ownerThreadId == 0U
+            ? kEventErrorInvalidParameter
+            : kEventErrorNotEnoughMemory;
+        return false;
+    }
+
+    const auto candidate = allocateHandle();
+    if (candidate == 0U) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        const auto inserted = mutexes_.emplace(
+            candidate,
+            Mutex{initialOwner ? ownerThreadId : 0U,
+                  initialOwner ? 1U : 0U,
+                  false});
+        if (!inserted.second) {
+            error = kEventErrorNotEnoughMemory;
+            return false;
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    mutexHandle = candidate;
+    return true;
+}
+
+bool GuestSyncObjectManager::isMutexHandle(
+    std::uint32_t mutexHandle) const noexcept {
+    return mutexes_.find(mutexHandle) != mutexes_.end();
+}
+
+bool GuestSyncObjectManager::isMutexAvailable(
+    std::uint32_t mutexHandle,
+    std::uint32_t threadId) const noexcept {
+    const auto found = mutexes_.find(mutexHandle);
+    return found != mutexes_.end() &&
+        (found->second.ownerThreadId == 0U ||
+         found->second.ownerThreadId == threadId);
+}
+
+bool GuestSyncObjectManager::acquireMutex(
+    std::uint32_t mutexHandle,
+    std::uint32_t threadId,
+    bool& acquired,
+    bool& abandoned,
+    std::uint32_t& error) noexcept {
+    acquired = false;
+    abandoned = false;
+    error = 0U;
+    if (threadId == 0U) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+
+    const auto found = mutexes_.find(mutexHandle);
+    if (found == mutexes_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+
+    auto& mutex = found->second;
+    if (mutex.ownerThreadId == 0U) {
+        mutex.ownerThreadId = threadId;
+        mutex.recursionCount = 1U;
+        acquired = true;
+        abandoned = mutex.abandoned;
+        mutex.abandoned = false;
+        return true;
+    }
+    if (mutex.ownerThreadId != threadId) {
+        return true;
+    }
+    if (mutex.recursionCount == std::numeric_limits<std::uint32_t>::max()) {
+        error = kMutexErrorTooManyPosts;
+        return false;
+    }
+    ++mutex.recursionCount;
+    acquired = true;
+    return true;
+}
+
+bool GuestSyncObjectManager::releaseMutex(
+    std::uint32_t mutexHandle,
+    std::uint32_t threadId,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = mutexes_.find(mutexHandle);
+    if (found == mutexes_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    auto& mutex = found->second;
+    if (threadId == 0U || mutex.ownerThreadId != threadId ||
+        mutex.recursionCount == 0U) {
+        error = kMutexErrorNotOwner;
+        return false;
+    }
+    --mutex.recursionCount;
+    if (mutex.recursionCount == 0U) {
+        mutex.ownerThreadId = 0U;
+    }
+    return true;
+}
+
+void GuestSyncObjectManager::abandonMutexesOwnedBy(
+    std::uint32_t threadId) noexcept {
+    if (threadId == 0U) {
+        return;
+    }
+    for (auto& [handle, mutex] : mutexes_) {
+        static_cast<void>(handle);
+        if (mutex.ownerThreadId == threadId) {
+            mutex.ownerThreadId = 0U;
+            mutex.recursionCount = 0U;
+            mutex.abandoned = true;
+        }
+    }
+}
+
+std::size_t GuestSyncObjectManager::mutexCount() const noexcept {
+    return mutexes_.size();
+}
+
+bool GuestSyncObjectManager::closeHandle(
+    std::uint32_t handle,
+    std::uint32_t& error) noexcept {
+    if (closeEvent(handle, error)) {
+        return true;
+    }
+    const auto found = mutexes_.find(handle);
+    if (found == mutexes_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    mutexes_.erase(found);
+    error = 0U;
+    return true;
+}
+
 Win32ApiInstallResult registerSyncObjectWin32Apis(
     ApiRegistry& registry,
     GuestApiDispatcher& dispatcher,
@@ -182,7 +334,8 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
     }
 
     constexpr std::array<const char*, kSyncObjectWin32ApiCount> names{
-        "CreateEventA", "SetEvent", "ResetEvent"
+        "CreateEventA", "SetEvent", "ResetEvent",
+        "CreateMutexA", "ReleaseMutex"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -293,10 +446,64 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         return true;
     };
 
+    const auto createMutex = [&syncObjects, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t securityAttributes = 0U;
+        std::uint32_t initialOwner = 0U;
+        std::uint32_t nameAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+            !readArgument(guestMemory, stack, 1U, initialOwner) ||
+            !readArgument(guestMemory, stack, 2U, nameAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (securityAttributes != 0U || nameAddress != 0U) {
+            environment.setLastError(
+                nameAddress != 0U
+                    ? kEventErrorNotSupported
+                    : kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::uint32_t mutexHandle = 0U;
+        std::uint32_t error = 0U;
+        if (!syncObjects.createMutex(
+                initialOwner != 0U, environment.threadId(),
+                mutexHandle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, mutexHandle);
+        return true;
+    };
+
+    const auto releaseMutex = [&syncObjects, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t mutexHandle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, mutexHandle)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool success = syncObjects.releaseMutex(
+            mutexHandle, environment.threadId(), error);
+        if (!success) {
+            environment.setLastError(error);
+        }
+        setEax(state, success ? 1U : 0U);
+        return true;
+    };
+
     const std::array<Definition, kSyncObjectWin32ApiCount> definitions{{
         {"CreateEventA", 16U, createEvent},
         {"SetEvent", 4U, setEvent},
-        {"ResetEvent", 4U, resetEvent}
+        {"ResetEvent", 4U, resetEvent},
+        {"CreateMutexA", 12U, createMutex},
+        {"ReleaseMutex", 4U, releaseMutex}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
