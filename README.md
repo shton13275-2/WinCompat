@@ -100,8 +100,12 @@ invoke its registered frame handlers on that thread's own guest stack, and
 resume validated `CONTEXT` state for `ExceptionContinueExecution`.
 `ExceptionContinueSearch` advances through the same thread's chain, and
 `ExceptionNestedException` exposes the bounded nested-call flag region.
-Unhandled faults and invalid handler state fail the child thread. Handler-raised
-nested exceptions, automatic dispatch on the process-runner-owned primary
+A fault raised inside a frame handler creates a linked nested exception record;
+dispatch continues only through older frames on the same thread, and a nested
+handler may repair the interrupted handler context before that handler resumes.
+Nested records share one instruction budget and the existing eight-record cap.
+Unhandled faults and invalid handler state fail the child thread. Full collided
+unwind integration, automatic dispatch on the process-runner-owned primary
 thread through the scheduler, language-specific C++ exception handlers, and
 complete Windows exception/unwind semantics remain outside this milestone.
 
