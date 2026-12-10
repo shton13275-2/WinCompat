@@ -639,8 +639,8 @@ int main() {
             runtime.releaseMainExecutableDependencies(
                 addressSpace, releaseError) &&
                 releaseError == 0U &&
-                runtime.environment().lastError() == 0x1111U,
-            "runs TLS process-detach callbacks in reverse order before unload");
+                runtime.environment().lastError() == 0x2222U,
+            "runs TLS process-detach callbacks in table order before unload");
         std::uint32_t releasedTlsIndex = 0xFFFFFFFFU;
         ok &= expect(
             addressSpace.memory().read32(indexAddress, releasedTlsIndex) &&
