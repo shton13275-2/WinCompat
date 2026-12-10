@@ -508,6 +508,12 @@ int main() {
                     image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
                 mainTlsCallbackSnapshot == 0x1002U,
             "runs main EXE TLS THREAD_ATTACH callbacks on the new thread");
+        std::uint32_t busyReleaseError = 0U;
+        ok &= expect(
+            !runtime.releaseMainExecutableDependencies(
+                addressSpace, busyReleaseError) &&
+                busyReleaseError == 170U,
+            "prevents main EXE unload while a TLS-attached child thread is active");
         std::uint8_t primaryFirstByte = 0U;
         ok &= expect(addressSpace.memory().write8(childBlock, 0x5AU) &&
                          addressSpace.memory().read8(
