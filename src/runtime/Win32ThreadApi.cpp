@@ -87,7 +87,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
     constexpr std::array<const char*, kThreadWin32ApiCount> names{
         "CreateThread", "ExitThread", "GetExitCodeThread",
         "WaitForSingleObject", "WaitForMultipleObjects",
-        "SwitchToThread", "Sleep"
+        "SwitchToThread", "Sleep", "QueueUserAPC", "SleepEx"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -640,6 +640,53 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
+    const auto queueUserApc = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t callbackAddress = 0U;
+        std::uint32_t threadHandle = 0U;
+        std::uint32_t data = 0U;
+        if (!readArgument(guestMemory, stack, 0U, callbackAddress) ||
+            !readArgument(guestMemory, stack, 1U, threadHandle) ||
+            !readArgument(guestMemory, stack, 2U, data)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::uint32_t error = 0U;
+        if (!scheduler.queueUserApc(
+                threadHandle, callbackAddress, data, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto sleepEx = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t milliseconds = 0U;
+        std::uint32_t alertable = 0U;
+        if (!readArgument(guestMemory, stack, 0U, milliseconds) ||
+            !readArgument(guestMemory, stack, 1U, alertable)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kWaitFailed);
+            return true;
+        }
+
+        bool ioCompletion = false;
+        if (!scheduler.sleepCurrentThreadEx(
+                state, const_cast<Stack32&>(stack), milliseconds,
+                alertable != 0U, kWaitInstructionBudget, ioCompletion)) {
+            environment.setLastError(kErrorNotSupported);
+            setEax(state, kWaitFailed);
+            return true;
+        }
+        setEax(state, ioCompletion ? kWaitIoCompletion : kWaitObject0);
+        return true;
+    };
+
     const std::array<Definition, kThreadWin32ApiCount> definitions{{
         {"CreateThread", 24U, createThread},
         {"ExitThread", 4U, exitThread, true},
@@ -647,7 +694,9 @@ Win32ApiInstallResult registerThreadWin32Apis(
         {"WaitForSingleObject", 8U, waitForSingleObject},
         {"WaitForMultipleObjects", 16U, waitForMultipleObjects},
         {"SwitchToThread", 0U, switchToThread},
-        {"Sleep", 4U, sleep}
+        {"Sleep", 4U, sleep},
+        {"QueueUserAPC", 12U, queueUserApc},
+        {"SleepEx", 8U, sleepEx}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
