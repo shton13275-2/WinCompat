@@ -452,7 +452,7 @@ int main() {
                           << std::dec << " access="
                           << static_cast<int>(execution.memoryFault->access);
             }
-            std::cerr << '\\n';
+            std::cerr << '\n';
         }
         ok &= expect(
             execution.completed() &&
