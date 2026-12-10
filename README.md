@@ -39,6 +39,12 @@ The address-space object retains the original executable bytes and can bind its 
 
 This is still a process-image foundation, not a complete Windows process. Automatic loading of the main EXE's imported DLLs, child-specific Win32 API thunk installation, PEB/TEB and process-parameter construction, child thread scheduling, process handles, and actual child entry-point execution remain future work. `CreateProcessA/W` is not yet implemented.
 
+## Main executable DLL dependency loading
+
+A process address space can coordinate the main executable's import table with the existing recursive PE32 DLL loader. It reads the main EXE's import descriptors, resolves each imported DLL from the executable's virtual directory first and then the virtual filesystem root, loads each distinct import once, and lets the module manager recursively load that DLL's own dependencies. After all dependencies have registered their exports, the main executable's IAT is bound against the same process-local API registry. The load operation rolls back acquired DLL references if a later dependency or the main IAT binding fails. Successful dependency loading is idempotent, and the address-space owner exposes an explicit teardown method to release its DLL references while the module manager is still alive.
+
+This still requires the caller to install the process's built-in Win32 API handlers before binding imports. It does not yet build PEB/TEB data or process parameters, install a complete child-process API environment, create the child scheduler, or execute the main EXE entry point. `CreateProcessA/W` remains unimplemented.
+
 ## Build
 
 Requires CMake 3.20+ and a C++20 compiler.
