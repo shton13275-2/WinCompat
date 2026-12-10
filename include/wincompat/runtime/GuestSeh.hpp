@@ -18,6 +18,8 @@ inline constexpr std::size_t kGuestSehMaximumFrames32 = 64U;
 inline constexpr std::uint32_t kGuestExceptionAccessViolation32 = 0xC0000005U;
 inline constexpr std::uint32_t kGuestExceptionUnwindingFlag32 = 0x00000002U;
 inline constexpr std::uint32_t kGuestExceptionExitUnwindFlag32 = 0x00000004U;
+inline constexpr std::uint32_t kGuestExceptionNestedCallFlag32 = 0x00000010U;
+inline constexpr std::size_t kGuestExceptionMaximumNestedRecords32 = 8U;
 inline constexpr std::uint32_t kGuestContextI386Integer32 = 0x00010002U;
 inline constexpr std::size_t kGuestExceptionRecord32Size = 80U;
 inline constexpr std::size_t kGuestContext32Size = 716U;
@@ -29,6 +31,27 @@ struct GuestExceptionPacket32 {
     std::uint32_t exceptionAddress{0U};
     std::uint32_t accessType{0U};
     std::uint32_t faultAddress{0U};
+};
+
+enum class GuestExceptionRecordChainStatus32 {
+    success,
+    invalidInput,
+    invalidRecordAddress,
+    unreadableRecord,
+    cycleDetected,
+    recordLimitExceeded
+};
+
+struct GuestExceptionRecordChainResult32 {
+    GuestExceptionRecordChainStatus32 status{
+        GuestExceptionRecordChainStatus32::success};
+    std::array<std::uint32_t, kGuestExceptionMaximumNestedRecords32> addresses{};
+    std::size_t recordCount{0U};
+    std::string error;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return status == GuestExceptionRecordChainStatus32::success;
+    }
 };
 
 struct GuestSehRegistrationRecord32 {
@@ -115,6 +138,25 @@ struct GuestSehUnwindPlan32 {
     const cpu::Memory32& memory,
     std::uint32_t tebAddress,
     std::size_t maximumFrames = kGuestSehMaximumFrames32);
+
+// Walks the EXCEPTION_RECORD.ExceptionRecord links with alignment, mapping,
+// cycle and depth checks. The starting record is included in the result.
+[[nodiscard]] GuestExceptionRecordChainResult32 inspectGuestExceptionRecordChain32(
+    const cpu::Memory32& memory,
+    std::uint32_t exceptionRecordAddress,
+    std::size_t maximumRecords = kGuestExceptionMaximumNestedRecords32);
+
+// Builds a nested access-violation packet whose EXCEPTION_RECORD links to the
+// parent packet and carries EXCEPTION_NESTED_CALL. Parent records remain the
+// caller's responsibility to keep mapped until nested dispatch has completed.
+[[nodiscard]] bool buildGuestNestedAccessViolationPacket32(
+    const cpu::ExecutionResult& execution,
+    cpu::Memory32& memory,
+    std::uint32_t exceptionRecordAddress,
+    std::uint32_t contextAddress,
+    const GuestExceptionPacket32& parentPacket,
+    GuestExceptionPacket32& packet,
+    std::string& error);
 
 // Serializes an x86 EXCEPTION_RECORD and CONTEXT into caller-reserved
 // writable guest memory. AccessViolation parameters are: 0=read, 1=write,

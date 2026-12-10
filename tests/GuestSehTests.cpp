@@ -332,6 +332,75 @@ int main() {
             packet.contextAddress == contextAddress,
         "rebuilds a valid access-violation packet after invalid-input tests");
 
+    constexpr std::uint32_t nestedRecordAddress1 = recordAddress + 0x100U;
+    constexpr std::uint32_t nestedRecordAddress2 = recordAddress + 0x200U;
+    constexpr std::uint32_t nestedContextAddress1 = contextAddress + 0x400U;
+    constexpr std::uint32_t nestedContextAddress2 = contextAddress + 0x800U;
+    wincompat::runtime::GuestExceptionPacket32 nestedPacket1{};
+    wincompat::runtime::GuestExceptionPacket32 nestedPacket2{};
+    std::string nestedPacketError;
+    ok &= expect(
+        wincompat::runtime::buildGuestNestedAccessViolationPacket32(
+            faultExecution, memory, nestedRecordAddress1,
+            nestedContextAddress1, packet, nestedPacket1,
+            nestedPacketError) &&
+            memory.read32(nestedRecordAddress1 + 4U, value) &&
+            (value & wincompat::runtime::kGuestExceptionNestedCallFlag32) != 0U &&
+            memory.read32(nestedRecordAddress1 + 8U, value) &&
+            value == recordAddress,
+        "links a nested exception record to its readable parent packet");
+
+    ok &= expect(
+        wincompat::runtime::buildGuestNestedAccessViolationPacket32(
+            faultExecution, memory, nestedRecordAddress2,
+            nestedContextAddress2, nestedPacket1, nestedPacket2,
+            nestedPacketError),
+        "builds a second nested exception record without overwriting its parent");
+
+    const auto nestedChain =
+        wincompat::runtime::inspectGuestExceptionRecordChain32(
+            memory, nestedRecordAddress2);
+    ok &= expect(
+        nestedChain.valid() && nestedChain.recordCount == 3U &&
+            nestedChain.addresses[0] == nestedRecordAddress2 &&
+            nestedChain.addresses[1] == nestedRecordAddress1 &&
+            nestedChain.addresses[2] == recordAddress,
+        "validates a bounded three-record nested exception chain");
+
+    ok &= expect(
+        wincompat::runtime::inspectGuestExceptionRecordChain32(
+            memory, nestedRecordAddress2, 2U).status ==
+                wincompat::runtime::GuestExceptionRecordChainStatus32::
+                    recordLimitExceeded,
+        "rejects nested exception chains that exceed the requested depth");
+
+    ok &= expect(
+        memory.write32(recordAddress + 8U, nestedRecordAddress2) &&
+            wincompat::runtime::inspectGuestExceptionRecordChain32(
+                memory, nestedRecordAddress2).status ==
+                wincompat::runtime::GuestExceptionRecordChainStatus32::
+                    cycleDetected &&
+            memory.write32(recordAddress + 8U, 0U),
+        "detects a nested exception-record cycle without changing the chain");
+
+    ok &= expect(
+        memory.write32(recordAddress + 8U, recordAddress + 0x40U) &&
+            wincompat::runtime::inspectGuestExceptionRecordChain32(
+                memory, nestedRecordAddress2).status ==
+                wincompat::runtime::GuestExceptionRecordChainStatus32::
+                    invalidRecordAddress &&
+            memory.write32(recordAddress + 8U, 0U),
+        "rejects partially overlapping exception records in the parent chain");
+
+    wincompat::runtime::GuestExceptionPacket32 invalidParent{};
+    ok &= expect(
+        !wincompat::runtime::buildGuestNestedAccessViolationPacket32(
+            faultExecution, memory, recordAddress + 0x300U,
+            contextAddress + 0x300U, invalidParent, nestedPacket1,
+            nestedPacketError) &&
+            !nestedPacketError.empty(),
+        "rejects nested packets whose parent exception context is invalid");
+
     ok &= expect(
         memory.write32(
             teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
