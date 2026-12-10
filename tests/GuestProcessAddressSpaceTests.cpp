@@ -650,6 +650,95 @@ int main() {
                     runtime.processEnvironment().loaderDataSize()),
             "publishes the main EXE and empty physical-DLL lists in the PEB loader data");
 
+        const auto dynamicDll = makeExportingDll();
+        std::uint32_t dynamicFileHandle = 0U;
+        std::uint32_t dynamicFileError = 0U;
+        ok &= expect(
+            fileSystem.createFile(
+                "C:\\Apps\\Dynamic.dll",
+                wincompat::runtime::kGenericRead |
+                    wincompat::runtime::kGenericWrite,
+                wincompat::runtime::kCreateAlways,
+                dynamicFileHandle, dynamicFileError),
+            "creates a virtual DLL for dynamic loader-list testing");
+        std::uint32_t dynamicBytesWritten = 0U;
+        ok &= expect(
+            fileSystem.writeFile(
+                dynamicFileHandle, dynamicDll,
+                dynamicBytesWritten, dynamicFileError) &&
+                dynamicBytesWritten == dynamicDll.size() &&
+                fileSystem.closeHandle(dynamicFileHandle, dynamicFileError),
+            "stores the dynamic DLL in the process virtual filesystem");
+
+        std::uint32_t dynamicModuleHandle = 0U;
+        std::uint32_t dynamicLoadError = 0U;
+        ok &= expect(
+            runtime.moduleManager().loadLibrary(
+                "C:\\Apps\\Dynamic.dll",
+                dynamicModuleHandle, dynamicLoadError) &&
+                dynamicLoadError == 0U &&
+                dynamicModuleHandle == 0x00600000U &&
+                runtime.loaderDataRefreshError() == 0U,
+            "refreshes PEB loader lists after a successful dynamic DLL load");
+
+        const auto dynamicLoaderAddress =
+            runtime.processEnvironment().loaderDataAddress();
+        const auto dynamicLoadHead = dynamicLoaderAddress +
+            wincompat::runtime::kGuestLdrData32InLoadOrderOffset;
+        const auto dynamicMainEntry = dynamicLoaderAddress +
+            wincompat::runtime::kGuestPebLdrData32Length;
+        const auto dynamicDllEntry = dynamicMainEntry +
+            wincompat::runtime::kGuestLdrDataTableEntry32Size;
+        std::uint32_t dynamicPldr = 0U;
+        std::uint32_t dynamicFirstEntry = 0U;
+        std::uint32_t dynamicNextEntry = 0U;
+        std::uint32_t dynamicDllBase = 0U;
+        std::uint32_t dynamicInitEntry = 0U;
+        ok &= expect(
+            process.memory().read32(
+                bindingPeb + wincompat::runtime::kGuestPeb32LoaderDataOffset,
+                dynamicPldr) &&
+                dynamicPldr == dynamicLoaderAddress &&
+                process.memory().read32(
+                    dynamicLoadHead, dynamicFirstEntry) &&
+                dynamicFirstEntry == dynamicMainEntry &&
+                process.memory().read32(
+                    dynamicMainEntry, dynamicNextEntry) &&
+                dynamicNextEntry == dynamicDllEntry &&
+                process.memory().read32(
+                    dynamicDllEntry + wincompat::runtime::kGuestLdrEntry32DllBaseOffset,
+                    dynamicDllBase) &&
+                dynamicDllBase == dynamicModuleHandle &&
+                process.memory().read32(
+                    dynamicLoaderAddress +
+                        wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
+                    dynamicInitEntry) &&
+                dynamicInitEntry == dynamicDllEntry +
+                    wincompat::runtime::kGuestLdrEntry32InInitializationOrderLinksOffset,
+            "adds dynamically loaded DLL entries to all PEB loader lists");
+
+        std::uint32_t dynamicFreeError = 0U;
+        ok &= expect(
+            runtime.moduleManager().freeLibrary(
+                dynamicModuleHandle, dynamicFreeError) &&
+                dynamicFreeError == 0U &&
+                runtime.moduleManager().loadedModuleCount() == 0U &&
+                runtime.loaderDataRefreshError() == 0U,
+            "refreshes PEB loader lists after a successful DLL unload");
+        std::uint32_t dynamicMainForward = 0U;
+        std::uint32_t dynamicInitHeadForward = 0U;
+        ok &= expect(
+            process.memory().read32(
+                dynamicMainEntry, dynamicMainForward) &&
+                dynamicMainForward == dynamicLoadHead &&
+                process.memory().read32(
+                    dynamicLoaderAddress +
+                        wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
+                    dynamicInitHeadForward) &&
+                dynamicInitHeadForward == dynamicLoaderAddress +
+                    wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
+            "removes dynamically unloaded DLL entries from PEB loader lists");
+
         std::uint32_t releaseError = 0U;
         ok &= expect(runtime.releaseMainExecutableDependencies(
                          process, releaseError) &&

@@ -55,6 +55,8 @@ public:
         std::span<const GuestCodeRegion32> executableRegions,
         const GuestProcessRuntimeOptions32& options = {});
 
+    ~GuestProcessRuntime32();
+
     GuestProcessRuntime32(const GuestProcessRuntime32&) = delete;
     GuestProcessRuntime32& operator=(const GuestProcessRuntime32&) = delete;
     GuestProcessRuntime32(GuestProcessRuntime32&&) = delete;
@@ -91,6 +93,7 @@ public:
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] const std::string& initializationError() const noexcept;
     [[nodiscard]] std::size_t registeredApiCount() const noexcept;
+    [[nodiscard]] std::uint32_t loaderDataRefreshError() const noexcept;
 
     [[nodiscard]] ApiRegistry& apiRegistry() noexcept;
     [[nodiscard]] const ApiRegistry& apiRegistry() const noexcept;
@@ -109,6 +112,7 @@ public:
 
 private:
     [[nodiscard]] bool fail(std::string message);
+    void refreshProcessLoaderData() noexcept;
 
     GuestProcessRuntimeOptions32 options_;
     cpu::Memory32* memory_{nullptr};
@@ -125,6 +129,9 @@ private:
     GuestModuleManager moduleManager_;
 
     GuestProcessEnvironment32 processEnvironment_;
+    GuestLoaderModule32 mainExecutableLoaderModule_{};
+    bool mainExecutableLoaderModuleSet_{false};
+    std::uint32_t loaderDataRefreshError_{0U};
 
     std::string initializationError_;
     std::size_t registeredApiCount_{0U};

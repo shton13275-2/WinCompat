@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -62,6 +63,10 @@ public:
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
     [[nodiscard]] std::vector<GuestLoadedModuleInfo32>
     snapshotLoadedModules() const;
+
+    // Called after a successful transaction changes the set of mapped DLLs.
+    // Callback failures are isolated from the already-committed DLL operation.
+    void setModuleListChangedCallback(std::function<void()> callback) noexcept;
     // Enables DllMain execution on the guest stack through registered API
     // thunks. The instruction limit must be between 1 and 1,000,000.
     [[nodiscard]] bool configureDllEntryExecution(
@@ -94,6 +99,7 @@ private:
         std::uint32_t& error,
         std::vector<std::string>& transactionModules);
     void rollbackLoadedModule(std::string_view moduleName) noexcept;
+    void notifyModuleListChanged() noexcept;
     [[nodiscard]] bool runDllEntryPoint(
         const LoadedModule& module,
         std::uint32_t reason,
@@ -122,6 +128,7 @@ private:
     bool dllEntryCallbackActive_{false};
     bool unloading_{false};
     std::vector<LoadedModule> modules_;
+    std::function<void()> moduleListChangedCallback_;
 };
 
 [[nodiscard]] Win32ApiInstallResult registerModuleWin32Apis(

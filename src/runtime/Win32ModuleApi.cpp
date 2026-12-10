@@ -473,6 +473,9 @@ bool GuestModuleManager::loadLibrary(
         }
         ++loaded->referenceCount;
     }
+    if (!transactionModules.empty()) {
+        notifyModuleListChanged();
+    }
     return true;
 }
 
@@ -611,6 +614,9 @@ bool GuestModuleManager::freeLibrary(
         rollbackLoadedModule(name);
     }
     unloading_ = false;
+    if (!unloadOrder.empty()) {
+        notifyModuleListChanged();
+    }
     return true;
 }
 
@@ -1244,6 +1250,22 @@ GuestModuleManager::snapshotLoadedModules() const {
         });
     }
     return snapshot;
+}
+
+void GuestModuleManager::setModuleListChangedCallback(
+    std::function<void()> callback) noexcept {
+    moduleListChangedCallback_ = std::move(callback);
+}
+
+void GuestModuleManager::notifyModuleListChanged() noexcept {
+    if (!moduleListChangedCallback_) {
+        return;
+    }
+    try {
+        moduleListChangedCallback_();
+    } catch (...) {
+        // Loader-list diagnostics must never unwind through guest API dispatch.
+    }
 }
 
 

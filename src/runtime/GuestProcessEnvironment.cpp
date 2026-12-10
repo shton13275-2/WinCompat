@@ -425,9 +425,10 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
     if (memory_ != nullptr) {
         if (loaderDataMapped_) {
             static_cast<void>(memory_->unmap(
-                options_.loaderDataAddress, loaderDataSize_));
+                loaderDataAddress_, loaderDataSize_));
             loaderDataMapped_ = false;
             loaderDataSize_ = 0U;
+            loaderDataAddress_ = 0U;
             loaderDataInitialized_ = false;
         }
         if (processParametersMapped_) {
@@ -652,21 +653,203 @@ bool GuestProcessEnvironment32::initializeLoaderData(
     }
     loaderDataMapped_ = true;
     loaderDataSize_ = mappedSize;
+    loaderDataAddress_ = options_.loaderDataAddress;
 
-    if (!memory_->writeBytes(options_.loaderDataAddress, blob) ||
+    if (!memory_->writeBytes(loaderDataAddress_, blob) ||
         !memory_->write32(
             options_.pebAddress + kGuestPeb32LoaderDataOffset,
-            options_.loaderDataAddress)) {
+            loaderDataAddress_)) {
         static_cast<void>(memory_->unmap(
-            options_.loaderDataAddress, mappedSize));
+            loaderDataAddress_, mappedSize));
         loaderDataMapped_ = false;
         loaderDataSize_ = 0U;
+        loaderDataAddress_ = 0U;
         error = kErrorNoAccess;
         error_ = "Could not initialize the guest PEB loader-data pointer";
         return false;
     }
 
     loaderDataInitialized_ = true;
+    error_.clear();
+    return true;
+}
+
+bool GuestProcessEnvironment32::refreshLoaderData(
+    std::span<const GuestLoaderModule32> modules,
+    std::uint32_t& error) {
+    error = 0U;
+    if (memory_ == nullptr || !initialized_ || !loaderDataInitialized_ ||
+        !loaderDataMapped_ || loaderDataAddress_ == 0U ||
+        loaderDataSize_ == 0U) {
+        error = kErrorInvalidParameter;
+        error_ = "The guest PEB loader data has not been initialized";
+        return false;
+    }
+
+    std::vector<std::uint8_t> blob;
+    std::uint32_t requiredSize = 0U;
+    try {
+        if (!buildLoaderDataBlob(
+                loaderDataAddress_, modules, blob, requiredSize)) {
+            error = kErrorInvalidParameter;
+            error_ = "The refreshed guest module snapshot is invalid or exceeds loader-data limits";
+            return false;
+        }
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not rebuild the guest loader-data lists";
+        return false;
+    }
+
+    const auto permissions = cpu::MemoryPermissions{true, true, false};
+    if (requiredSize <= loaderDataSize_) {
+        try {
+            std::vector<std::uint8_t> replacement(loaderDataSize_, 0U);
+            std::copy(blob.begin(), blob.end(), replacement.begin());
+            if (!memory_->writeBytes(loaderDataAddress_, replacement)) {
+                error = kErrorNoAccess;
+                error_ = "Could not update the guest loader-data pages";
+                return false;
+            }
+        } catch (...) {
+            error = kErrorNotEnoughMemory;
+            error_ = "Could not stage the refreshed guest loader-data pages";
+            return false;
+        }
+        error_.clear();
+        return true;
+    }
+
+    const auto mappedBytes = memory_->mappedBytes();
+    if (mappedBytes < loaderDataSize_ ||
+        requiredSize > memory_->capacityBytes() -
+            (mappedBytes - loaderDataSize_)) {
+        error = kErrorNotEnoughMemory;
+        error_ = "The guest address space has insufficient capacity to grow PEB loader data";
+        return false;
+    }
+
+    std::vector<std::uint8_t> previous;
+    try {
+        previous.resize(loaderDataSize_);
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not preserve the previous guest loader-data pages";
+        return false;
+    }
+    const auto previousAddress = loaderDataAddress_;
+    const auto previousSize = loaderDataSize_;
+    if (!memory_->readBytes(previousAddress, previous)) {
+        error = kErrorNoAccess;
+        error_ = "Could not preserve the previous guest loader-data pages";
+        return false;
+    }
+    if (!memory_->unmap(previousAddress, previousSize)) {
+        error = kErrorNoAccess;
+        error_ = "Could not replace the previous guest loader-data mapping";
+        return false;
+    }
+    loaderDataMapped_ = false;
+
+    const auto restorePreviousMapping = [&]() {
+        if (!memory_->map(previousAddress, previousSize, permissions)) {
+            return false;
+        }
+        if (!memory_->writeBytes(previousAddress, previous)) {
+            static_cast<void>(memory_->unmap(previousAddress, previousSize));
+            return false;
+        }
+        loaderDataAddress_ = previousAddress;
+        loaderDataSize_ = previousSize;
+        loaderDataMapped_ = true;
+        return true;
+    };
+
+    std::uint32_t replacementAddress = 0U;
+    bool replacementMapped = false;
+    constexpr std::uint32_t kLoaderRelocationStart = 0x7F000000U;
+    constexpr std::uint32_t kLoaderRelocationStep = 0x10000U;
+    constexpr std::size_t kLoaderRelocationCandidates = 256U;
+    for (std::size_t index = 0U;
+         index < kLoaderRelocationCandidates; ++index) {
+        const auto candidate = kLoaderRelocationStart -
+            static_cast<std::uint32_t>(index) * kLoaderRelocationStep;
+        if (candidate == previousAddress) {
+            continue;
+        }
+        if (memory_->map(candidate, requiredSize, permissions)) {
+            replacementAddress = candidate;
+            replacementMapped = true;
+            break;
+        }
+    }
+
+    const auto restoreOrInvalidatePreviousMapping = [&]() {
+        if (restorePreviousMapping()) {
+            return true;
+        }
+        // Never advertise a loader-data address that is no longer mapped.
+        loaderDataMapped_ = false;
+        loaderDataInitialized_ = false;
+        loaderDataAddress_ = 0U;
+        loaderDataSize_ = 0U;
+        static_cast<void>(memory_->write32(
+            options_.pebAddress + kGuestPeb32LoaderDataOffset, 0U));
+        return false;
+    };
+
+    if (!replacementMapped) {
+        const bool restored = restoreOrInvalidatePreviousMapping();
+        error = restored ? kErrorNotEnoughMemory : kErrorNoAccess;
+        error_ = restored
+            ? "Could not find a free guest range for expanded PEB loader data"
+            : "Could not restore the previous PEB loader-data mapping";
+        return false;
+    }
+
+    std::vector<std::uint8_t> relocatedBlob;
+    std::uint32_t relocatedSize = 0U;
+    try {
+        if (!buildLoaderDataBlob(
+                replacementAddress, modules,
+                relocatedBlob, relocatedSize) ||
+            relocatedSize != requiredSize) {
+            static_cast<void>(memory_->unmap(
+                replacementAddress, requiredSize));
+            const bool restored = restoreOrInvalidatePreviousMapping();
+            error = restored ? kErrorInvalidParameter : kErrorNoAccess;
+            error_ = restored
+                ? "Could not rebuild PEB loader lists at the relocated address"
+                : "Could not restore the previous PEB loader-data mapping";
+            return false;
+        }
+    } catch (...) {
+        static_cast<void>(memory_->unmap(
+            replacementAddress, requiredSize));
+        const bool restored = restoreOrInvalidatePreviousMapping();
+        error = restored ? kErrorNotEnoughMemory : kErrorNoAccess;
+        error_ = restored
+            ? "Could not allocate relocated PEB loader lists"
+            : "Could not restore the previous PEB loader-data mapping";
+        return false;
+    }
+
+    if (!memory_->writeBytes(replacementAddress, relocatedBlob) ||
+        !memory_->write32(
+            options_.pebAddress + kGuestPeb32LoaderDataOffset,
+            replacementAddress)) {
+        static_cast<void>(memory_->unmap(replacementAddress, requiredSize));
+        const bool restored = restoreOrInvalidatePreviousMapping();
+        error = kErrorNoAccess;
+        error_ = restored
+            ? "Could not publish the expanded PEB loader-data mapping"
+            : "Could not restore the previous PEB loader-data mapping";
+        return false;
+    }
+
+    loaderDataAddress_ = replacementAddress;
+    loaderDataSize_ = requiredSize;
+    loaderDataMapped_ = true;
     error_.clear();
     return true;
 }
@@ -680,7 +863,7 @@ bool GuestProcessEnvironment32::loaderDataInitialized() const noexcept {
 }
 
 std::uint32_t GuestProcessEnvironment32::loaderDataAddress() const noexcept {
-    return loaderDataInitialized_ ? options_.loaderDataAddress : 0U;
+    return loaderDataInitialized_ ? loaderDataAddress_ : 0U;
 }
 
 std::uint32_t GuestProcessEnvironment32::loaderDataSize() const noexcept {
