@@ -15,7 +15,7 @@ An experimental iOS-oriented Windows compatibility layer.
 
 The PE inspection layer identifies executable architecture and reads structural metadata, including image base, entry-point RVA, alignment and image sizes, data directories, and section headers. It rejects a range of malformed layouts.
 
-The PE metadata layer can parse the normal import directory for PE32 and PE32+. It reads imported DLL names, import-by-name entries and hints, and import-by-ordinal entries. It supports the OriginalFirstThunk-to-FirstThunk fallback, validates file-backed RVA ranges and string termination, and rejects malformed descriptor/thunk tables. This is metadata parsing only: DLL loading and API execution are not implemented.
+The PE metadata layer can parse the normal import directory for PE32 and PE32+. It reads imported DLL names, import-by-name entries and hints, and import-by-ordinal entries. It supports the OriginalFirstThunk-to-FirstThunk fallback, validates file-backed RVA ranges and string termination, and rejects malformed descriptor/thunk tables. Runtime DLL loading, import binding, and API execution are currently limited to PE32 x86.
 
 The runtime API registry stores explicit guest thunk addresses or resolved guest addresses for DLL exports by name or ordinal. Module lookup is case-insensitive, while exported function names retain exact matching. The PE32 import binder resolves every import before changing memory, reports missing DLLs separately from missing functions, verifies that registered thunk addresses are executable guest memory, and writes resolved addresses into the image's IAT. It temporarily enables writes to the relevant IAT section and restores the section's original permissions.
 
@@ -29,7 +29,7 @@ The PE32 x86 loader maps headers and section contents into bounded guest memory,
 
 The loader can optionally place an image at a requested 64 KiB-aligned base. When the requested base differs from the preferred ImageBase, it parses the base-relocation directory and applies PE32 HIGHLOW relocations. ABSOLUTE entries are treated as padding. Unsupported relocation types, malformed relocation blocks, out-of-image targets, and targets outside mapped memory are rejected. Rebase attempts without a relocation directory fail without leaving partial mappings.
 
-These are still emulator building blocks, not a complete Windows executable runtime. Only explicitly registered guest thunk addresses can be dispatched; broad Win32 API compatibility remains future work. PE32+ x64 execution/import binding, DLL loading, a full process environment, and broader compatibility remain future work.
+These are still emulator building blocks, not a complete Windows executable runtime. WinCompat supports a bounded PE32 x86 process runtime with per-process API state, but does not yet construct Windows PEB/TEB structures or process parameters, launch child processes, or execute arbitrary Windows applications. PE32+ x64 execution and broader API compatibility remain future work.
 
 ## Process address-space foundation
 
@@ -37,13 +37,21 @@ The runtime now has a `GuestProcessAddressSpace32` owner for one PE32 process im
 
 The address-space object retains the original executable bytes and can bind its main executable's PE32 import address table against a process-local `ApiRegistry`. Import binding is all-or-nothing: unresolved exports leave the IAT unchanged, and a caller may register the missing exports and retry. Successful binding is idempotent. The runtime distinguishes a mapped address space from an execution-ready image: `executionReady()` becomes true only after a valid executable entry point, primary stack, and successful import binding are all present. The imported guest thunk addresses must already be mapped executable memory in that same process address space.
 
-This is still a process-image foundation, not a complete Windows process. Automatic loading of the main EXE's imported DLLs, child-specific Win32 API thunk installation, PEB/TEB and process-parameter construction, child thread scheduling, process handles, and actual child entry-point execution remain future work. `CreateProcessA/W` is not yet implemented.
+This is still a process-image foundation, not a complete Windows process. The process runtime now composes process-local Win32 APIs, memory, synchronization, thread, process-handle, file, and DLL managers. PEB/TEB and process-parameter construction, child-process creation, and execution of the child main entry point remain future work. `CreateProcessA/W` is not yet implemented.
 
 ## Main executable DLL dependency loading
 
 A process address space can coordinate the main executable's import table with the existing recursive PE32 DLL loader. It reads the main EXE's import descriptors, resolves each imported DLL from the executable's virtual directory first and then the virtual filesystem root, loads each distinct import once, and lets the module manager recursively load that DLL's own dependencies. After all dependencies have registered their exports, the main executable's IAT is bound against the same process-local API registry. The load operation rolls back acquired DLL references if a later dependency or the main IAT binding fails. Successful dependency loading is idempotent, and the address-space owner exposes an explicit teardown method to release its DLL references while the module manager is still alive.
 
-This still requires the caller to install the process's built-in Win32 API handlers before binding imports. It does not yet build PEB/TEB data or process parameters, install a complete child-process API environment, create the child scheduler, or execute the main EXE entry point. `CreateProcessA/W` remains unimplemented.
+The process host should initialize a `GuestProcessRuntime32` before loading dependencies so the built-in API handlers and bounded DLL entry-point execution context are available. PEB/TEB data and process parameters, child-process creation, and execution of the main EXE entry point are not included. `CreateProcessA/W` remains unimplemented.
+
+## Per-process Win32 runtime composition
+
+`GuestProcessRuntime32` now assembles the existing Win32 API families into one process-owned runtime. It owns a private `ApiRegistry`, `GuestApiDispatcher`, `Win32ApiEnvironment`, virtual-memory manager, synchronization-object manager, process-handle manager, guest-thread scheduler, and DLL module manager. The guest `Memory32`, primary stack, virtual file system, and validated executable code regions are supplied by the process host.
+
+Calling `initialize()` registers all seven implemented API families (95 API entries): core, memory, synchronization, process, file, module, and thread APIs. Each family receives a separate thunk range from a configurable, 4 KiB-spaced base address. The runtime wires shared handle closing and thread identity/termination callbacks, then configures bounded `DllMain` execution on the supplied primary stack. A separate runtime can use the same guest thunk virtual addresses because its registry, dispatcher, managers, and memory are process-local.
+
+Initialization is intentionally one-shot: if an API family fails after earlier families have installed their thunks, the partially initialized runtime cannot be retried. The caller must choose a free thunk range that does not overlap the process image, stack, or other guest allocations. This composition layer does not itself load the main EXE, populate its imports, construct PEB/TEB or process parameters, or execute its entry point. `CreateProcessA/W` and child-process launch orchestration remain future work.
 
 ## Build
 
