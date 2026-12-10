@@ -150,6 +150,120 @@ GuestSehChainResult32 inspectGuestSehChain32(
 }
 
 
+GuestSehUnwindPlan32 prepareGuestSehUnwind32(
+    const cpu::Memory32& memory,
+    std::uint32_t tebAddress,
+    std::uint32_t targetFrame,
+    std::size_t maximumFrames) {
+    GuestSehUnwindPlan32 plan{};
+    plan.tebAddress = tebAddress;
+    plan.targetFrame = targetFrame;
+
+    const auto chain = inspectGuestSehChain32(
+        memory, tebAddress, maximumFrames);
+    if (!chain.valid()) {
+        plan.status = GuestSehUnwindPlanStatus32::invalidChain;
+        plan.error = chain.error;
+        return plan;
+    }
+
+    plan.chainFrameCount = chain.frameCount;
+    plan.chainFrames = chain.frames;
+    plan.originalHead = chain.frameCount == 0U
+        ? kGuestSehNoExceptionList32
+        : chain.frames[0U].frameAddress;
+
+    if (targetFrame == kGuestSehNoExceptionList32) {
+        plan.removedFrameCount = chain.frameCount;
+    } else {
+        std::size_t targetIndex = chain.frameCount;
+        for (std::size_t index = 0U; index < chain.frameCount; ++index) {
+            if (chain.frames[index].frameAddress == targetFrame) {
+                targetIndex = index;
+                break;
+            }
+        }
+        if (targetIndex == chain.frameCount) {
+            plan.status = GuestSehUnwindPlanStatus32::targetNotFound;
+            plan.error = "The target frame is not present in the active SEH chain";
+            return plan;
+        }
+        plan.removedFrameCount = targetIndex;
+    }
+
+    plan.status = GuestSehUnwindPlanStatus32::success;
+    plan.error.clear();
+    return plan;
+}
+
+bool applyGuestSehUnwind32(
+    cpu::Memory32& memory,
+    const GuestSehUnwindPlan32& plan,
+    std::string& error) {
+    error.clear();
+    if (!plan.valid() || plan.tebAddress == 0U ||
+        plan.chainFrameCount > kGuestSehMaximumFrames32 ||
+        plan.removedFrameCount > plan.chainFrameCount) {
+        error = "The SEH unwind plan is invalid";
+        return false;
+    }
+
+    const auto current = inspectGuestSehChain32(
+        memory, plan.tebAddress, kGuestSehMaximumFrames32);
+    if (!current.valid() ||
+        current.frameCount != plan.chainFrameCount) {
+        error = "The active SEH chain changed after the unwind plan was prepared";
+        return false;
+    }
+
+    const auto currentHead = current.frameCount == 0U
+        ? kGuestSehNoExceptionList32
+        : current.frames[0U].frameAddress;
+    if (currentHead != plan.originalHead) {
+        error = "The active SEH chain head no longer matches the unwind plan";
+        return false;
+    }
+    for (std::size_t index = 0U; index < current.frameCount; ++index) {
+        const auto& actual = current.frames[index];
+        const auto& expected = plan.chainFrames[index];
+        if (actual.frameAddress != expected.frameAddress ||
+            actual.next != expected.next ||
+            actual.handler != expected.handler) {
+            error = "An SEH registration record changed after planning";
+            return false;
+        }
+    }
+
+    if (plan.targetFrame == kGuestSehNoExceptionList32) {
+        if (plan.removedFrameCount != current.frameCount) {
+            error = "The full-chain unwind plan has an inconsistent boundary";
+            return false;
+        }
+    } else if (plan.removedFrameCount >= current.frameCount ||
+               current.frames[plan.removedFrameCount].frameAddress !=
+                   plan.targetFrame) {
+        error = "The unwind target no longer matches the planned chain boundary";
+        return false;
+    }
+
+    const auto exceptionListAddress =
+        static_cast<std::uint64_t>(plan.tebAddress) +
+        kGuestTeb32ExceptionListOffset;
+    if (exceptionListAddress >
+            std::numeric_limits<std::uint32_t>::max() ||
+        !memory.canWrite(
+            static_cast<std::uint32_t>(exceptionListAddress),
+            sizeof(std::uint32_t)) ||
+        !memory.write32(
+            static_cast<std::uint32_t>(exceptionListAddress),
+            plan.targetFrame)) {
+        error = "Could not update TEB.ExceptionList for the SEH unwind";
+        return false;
+    }
+    return true;
+}
+
+
 
 bool buildGuestAccessViolationPacket32(
     const cpu::ExecutionResult& execution,

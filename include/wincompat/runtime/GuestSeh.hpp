@@ -59,6 +59,51 @@ struct GuestSehChainResult32 {
     }
 };
 
+
+enum class GuestSehUnwindPlanStatus32 {
+    success,
+    invalidChain,
+    targetNotFound
+};
+
+// A snapshot-based plan. It records the entire chain so commit can reject
+// stale plans instead of unlinking frames from a chain that changed meanwhile.
+struct GuestSehUnwindPlan32 {
+    GuestSehUnwindPlanStatus32 status{
+        GuestSehUnwindPlanStatus32::invalidChain};
+    std::uint32_t tebAddress{0U};
+    std::uint32_t originalHead{kGuestSehNoExceptionList32};
+    std::uint32_t targetFrame{kGuestSehNoExceptionList32};
+    std::array<GuestSehRegistrationRecord32, kGuestSehMaximumFrames32>
+        chainFrames{};
+    std::size_t chainFrameCount{0U};
+    std::size_t removedFrameCount{0U};
+    std::string error;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return status == GuestSehUnwindPlanStatus32::success;
+    }
+};
+
+// Plans removal of the registration records newer than targetFrame. The target
+// remains linked, matching x86 RtlUnwind's target-frame boundary. Passing the
+// sentinel removes every frame. This does not invoke termination handlers or
+// restore CPU registers/ESP.
+[[nodiscard]] GuestSehUnwindPlan32 prepareGuestSehUnwind32(
+    const cpu::Memory32& memory,
+    std::uint32_t tebAddress,
+    std::uint32_t targetFrame,
+    std::size_t maximumFrames = kGuestSehMaximumFrames32);
+
+// Commits a previously prepared plan only if the entire active chain still
+// matches its snapshot. Commit atomically advances TEB.ExceptionList to the
+// target; callers remain responsible for handler callbacks and CPU context.
+[[nodiscard]] bool applyGuestSehUnwind32(
+    cpu::Memory32& memory,
+    const GuestSehUnwindPlan32& plan,
+    std::string& error);
+
+
 // Reads the active x86 thread's FS:[0] registration chain from its TEB.
 // Every record must be aligned, fully contained in the TEB-reported stack,
 // and point to executable guest code. Traversal is bounded and cycle-checked.
