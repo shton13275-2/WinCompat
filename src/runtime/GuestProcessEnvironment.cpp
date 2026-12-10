@@ -579,7 +579,7 @@ bool GuestProcessEnvironment32::initialize(
             options_.pebAddress + kGuestPeb32ImageBaseOffset, imageBase) &&
         memory_->write32(
             options_.pebAddress + kGuestPeb32ProcessParametersOffset,
-            options_.processParametersAddress);
+            options_.processParametersAddress) &&
         memory_->write32(
             options_.pebAddress + kGuestPeb32ProcessHeapOffset,
             processHeapAddress);
