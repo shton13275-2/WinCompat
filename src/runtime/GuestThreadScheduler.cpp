@@ -1,0 +1,464 @@
+#include "wincompat/runtime/GuestThreadScheduler.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace wincompat::runtime {
+namespace {
+
+constexpr std::uint32_t kPageSize = 4096U;
+constexpr std::uint32_t kMinimumStackSize = 4096U;
+constexpr std::uint32_t kMaximumStackSize = 1024U * 1024U;
+constexpr std::size_t kMaximumGuestThreads = 64U;
+constexpr std::size_t kMaximumExecutableRegions = 4096U;
+
+std::uint32_t alignUp(std::uint32_t value, std::uint32_t alignment) noexcept {
+    const auto aligned =
+        (static_cast<std::uint64_t>(value) + alignment - 1U) /
+        alignment * alignment;
+    return aligned > std::numeric_limits<std::uint32_t>::max()
+        ? 0U
+        : static_cast<std::uint32_t>(aligned);
+}
+
+bool isFinished(GuestThreadState32 state) noexcept {
+    return state == GuestThreadState32::terminated ||
+           state == GuestThreadState32::failed;
+}
+
+} // namespace
+
+GuestThreadScheduler32::GuestThreadScheduler32(
+    cpu::Memory32& memory,
+    const GuestApiDispatcher& dispatcher,
+    std::span<const GuestCodeRegion32> codeRegions,
+    std::uint32_t primaryThreadId,
+    std::uint32_t defaultStackSize,
+    std::uint32_t firstStackBase)
+    : memory_(&memory),
+      dispatcher_(&dispatcher),
+      primaryThreadId_(primaryThreadId == 0U ? 1U : primaryThreadId),
+      currentThreadId_(primaryThreadId_),
+      nextStackBase_(firstStackBase) {
+    if (codeRegions.empty() ||
+        codeRegions.size() > kMaximumExecutableRegions) {
+        initializationError_ =
+            "Scheduler requires between one and 4096 executable guest regions";
+        return;
+    }
+
+    try {
+        codeRegions_.assign(codeRegions.begin(), codeRegions.end());
+    } catch (...) {
+        initializationError_ = "Could not copy executable guest regions";
+        return;
+    }
+
+    for (std::size_t index = 0U; index < codeRegions_.size(); ++index) {
+        const auto& region = codeRegions_[index];
+        const auto end =
+            static_cast<std::uint64_t>(region.base) + region.size;
+        if (region.size == 0U ||
+            end > std::numeric_limits<std::uint32_t>::max() ||
+            !memory.canExecute(region.base, region.size)) {
+            initializationError_ =
+                "A scheduler code region is not mapped executable memory";
+            return;
+        }
+        for (std::size_t other = 0U; other < index; ++other) {
+            const auto& previous = codeRegions_[other];
+            const auto previousEnd =
+                static_cast<std::uint64_t>(previous.base) + previous.size;
+            if (static_cast<std::uint64_t>(region.base) < previousEnd &&
+                static_cast<std::uint64_t>(previous.base) < end) {
+                initializationError_ =
+                    "Scheduler executable guest regions overlap";
+                return;
+            }
+        }
+    }
+
+    const auto alignedStackSize = alignUp(
+        std::max(defaultStackSize, kMinimumStackSize), kPageSize);
+    if (alignedStackSize == 0U ||
+        alignedStackSize > kMaximumStackSize ||
+        (firstStackBase % kPageSize) != 0U) {
+        initializationError_ = "Default thread stack configuration is invalid";
+        return;
+    }
+    defaultStackSize_ = alignedStackSize;
+    valid_ = true;
+}
+
+GuestThreadScheduler32::~GuestThreadScheduler32() {
+    for (auto& thread : threads_) {
+        releaseStack(thread);
+    }
+}
+
+bool GuestThreadScheduler32::valid() const noexcept {
+    return valid_;
+}
+
+const std::string& GuestThreadScheduler32::initializationError() const noexcept {
+    return initializationError_;
+}
+
+bool GuestThreadScheduler32::isExecutableAddress(
+    std::uint32_t address) const noexcept {
+    for (const auto& region : codeRegions_) {
+        const auto end =
+            static_cast<std::uint64_t>(region.base) + region.size;
+        if (address >= region.base &&
+            static_cast<std::uint64_t>(address) < end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GuestThreadScheduler32::createThread(
+    std::uint32_t startAddress,
+    std::uint32_t parameter,
+    std::uint32_t& threadHandle,
+    std::uint32_t& error,
+    std::uint32_t stackSize) {
+    threadHandle = 0U;
+    error = 0U;
+    if (!valid_ || memory_ == nullptr || dispatcher_ == nullptr) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+    if (!isExecutableAddress(startAddress)) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    std::size_t openCount = 0U;
+    for (const auto& thread : threads_) {
+        if (thread.handleOpen) {
+            ++openCount;
+        }
+    }
+    if (openCount >= kMaximumGuestThreads) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+
+    const auto requestedStackSize = stackSize == 0U
+        ? defaultStackSize_
+        : alignUp(std::max(stackSize, kMinimumStackSize), kPageSize);
+    if (requestedStackSize == 0U ||
+        requestedStackSize > kMaximumStackSize) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    std::unique_ptr<cpu::Stack32> stack;
+    std::uint32_t stackBase = 0U;
+    constexpr std::size_t kMaximumStackAllocationAttempts = 32U;
+    for (std::size_t attempt = 0U;
+         attempt < kMaximumStackAllocationAttempts; ++attempt) {
+        const auto candidate = alignUp(nextStackBase_, kPageSize);
+        const auto next = static_cast<std::uint64_t>(candidate) +
+            requestedStackSize + kPageSize;
+        if (candidate == 0U ||
+            next > std::numeric_limits<std::uint32_t>::max()) {
+            break;
+        }
+        nextStackBase_ = static_cast<std::uint32_t>(next);
+        try {
+            auto candidateStack =
+                std::make_unique<cpu::Stack32>(
+                    *memory_, candidate, requestedStackSize);
+            if (candidateStack->valid()) {
+                stackBase = candidate;
+                stack = std::move(candidateStack);
+                break;
+            }
+        } catch (...) {
+            error = kGuestErrorNotEnoughMemory;
+            return false;
+        }
+    }
+    if (!stack || stackBase == 0U) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+
+    if (!stack->push32(parameter) ||
+        !stack->push32(kGuestThreadReturnAddress)) {
+        stack.reset();
+        static_cast<void>(memory_->unmap(stackBase, requestedStackSize));
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+
+    auto candidateId = nextThreadId_++;
+    if (candidateId == 0U || candidateId == primaryThreadId_ ||
+        findThread(candidateId) != nullptr) {
+        candidateId = nextThreadId_++;
+    }
+    if (nextThreadId_ == 0U) {
+        nextThreadId_ = 2U;
+    }
+
+    try {
+        Thread thread{};
+        thread.id = candidateId;
+        thread.stackBase = stackBase;
+        thread.stackSize = requestedStackSize;
+        thread.stack = std::move(stack);
+        thread.cpuState.eip = startAddress;
+        thread.cpuState.registers[
+            static_cast<std::size_t>(cpu::Register32::esp)] =
+            thread.stack->stackPointer();
+        threads_.push_back(std::move(thread));
+    } catch (...) {
+        stack.reset();
+        static_cast<void>(memory_->unmap(stackBase, requestedStackSize));
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+
+    threadHandle = candidateId;
+    return true;
+}
+
+GuestThreadScheduler32::Thread* GuestThreadScheduler32::findThread(
+    std::uint32_t id) noexcept {
+    const auto found = std::find_if(
+        threads_.begin(), threads_.end(),
+        [id](const Thread& thread) { return thread.id == id; });
+    return found == threads_.end() ? nullptr : &*found;
+}
+
+const GuestThreadScheduler32::Thread* GuestThreadScheduler32::findThread(
+    std::uint32_t id) const noexcept {
+    const auto found = std::find_if(
+        threads_.begin(), threads_.end(),
+        [id](const Thread& thread) { return thread.id == id; });
+    return found == threads_.end() ? nullptr : &*found;
+}
+
+void GuestThreadScheduler32::releaseStack(Thread& thread) noexcept {
+    if (thread.stack) {
+        thread.stack.reset();
+        if (memory_ != nullptr && thread.stackBase != 0U &&
+            thread.stackSize != 0U) {
+            static_cast<void>(
+                memory_->unmap(thread.stackBase, thread.stackSize));
+        }
+    }
+}
+
+void GuestThreadScheduler32::notifyCurrentThreadChanged() noexcept {
+    if (!currentThreadChangedCallback_) {
+        return;
+    }
+    try {
+        currentThreadChangedCallback_(currentThreadId_);
+    } catch (...) {
+        // A callback must never unwind guest execution.
+    }
+}
+
+GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
+    std::uint64_t instructionBudget) {
+    GuestThreadStep32 step{};
+    if (!valid_ || instructionBudget == 0U || threads_.empty()) {
+        return step;
+    }
+
+    std::size_t selected = threads_.size();
+    for (std::size_t offset = 0U; offset < threads_.size(); ++offset) {
+        const auto index = (nextThreadIndex_ + offset) % threads_.size();
+        if (threads_[index].state == GuestThreadState32::ready &&
+            threads_[index].stack) {
+            selected = index;
+            break;
+        }
+    }
+    if (selected == threads_.size()) {
+        return step;
+    }
+
+    auto& thread = threads_[selected];
+    const auto previousThreadId = currentThreadId_;
+    thread.state = GuestThreadState32::running;
+    currentThreadId_ = thread.id;
+    notifyCurrentThreadChanged();
+
+    cpu::ExecutionResult execution{};
+    try {
+        execution = run32WithApiDispatch(
+            *memory_, *thread.stack, codeRegions_, thread.cpuState,
+            *dispatcher_, kGuestThreadReturnAddress, instructionBudget);
+    } catch (...) {
+        execution.state = thread.cpuState;
+        execution.reason = cpu::StopReason::invalidState;
+        execution.error = "Guest thread execution raised an exception";
+    }
+
+    thread.cpuState = execution.state;
+    thread.instructionsExecuted += execution.instructionsExecuted;
+    step.ranThread = true;
+    step.threadId = thread.id;
+    step.instructionsExecuted = execution.instructionsExecuted;
+
+    if (execution.completed()) {
+        thread.state = GuestThreadState32::terminated;
+        thread.exitCode = execution.state.registers[
+            static_cast<std::size_t>(cpu::Register32::eax)];
+        if (!thread.handleOpen) {
+            releaseStack(thread);
+        }
+    } else if (execution.reason == cpu::StopReason::instructionLimit) {
+        thread.state = GuestThreadState32::ready;
+    } else {
+        thread.state = GuestThreadState32::failed;
+        thread.exitCode = 0U;
+        thread.error = execution.error.empty()
+            ? "Guest thread execution failed"
+            : execution.error;
+        if (!thread.handleOpen) {
+            releaseStack(thread);
+        }
+    }
+
+    step.state = thread.state;
+    step.error = thread.error;
+    nextThreadIndex_ = (selected + 1U) % threads_.size();
+
+    currentThreadId_ = previousThreadId;
+    notifyCurrentThreadChanged();
+    return step;
+}
+
+bool GuestThreadScheduler32::waitForThread(
+    std::uint32_t threadHandle,
+    std::uint32_t timeoutMilliseconds,
+    std::uint64_t totalInstructionBudget,
+    bool& signaled,
+    std::uint32_t& error) {
+    signaled = false;
+    error = 0U;
+    auto* target = findThread(threadHandle);
+    if (target == nullptr || !target->handleOpen) {
+        error = kGuestErrorInvalidHandle;
+        return false;
+    }
+    if (isFinished(target->state)) {
+        signaled = true;
+        return true;
+    }
+    if (timeoutMilliseconds == 0U ||
+        timeoutMilliseconds != kGuestInfiniteWait) {
+        return true;
+    }
+
+    const auto waiterId = currentThreadId_;
+    auto* waiter = waiterId == primaryThreadId_
+        ? nullptr
+        : findThread(waiterId);
+    const auto previousWaiterState =
+        waiter != nullptr ? waiter->state : GuestThreadState32::ready;
+    if (waiter != nullptr &&
+        waiter->state == GuestThreadState32::running) {
+        waiter->state = GuestThreadState32::waiting;
+    }
+
+    std::uint64_t executed = 0U;
+    while (executed < totalInstructionBudget) {
+        target = findThread(threadHandle);
+        if (target == nullptr || !target->handleOpen) {
+            error = kGuestErrorInvalidHandle;
+            break;
+        }
+        if (isFinished(target->state)) {
+            signaled = true;
+            break;
+        }
+
+        const auto remaining = totalInstructionBudget - executed;
+        const auto step = runNextQuantum(
+            std::min<std::uint64_t>(remaining, 1000U));
+        if (!step.ranThread) {
+            break;
+        }
+        executed += step.instructionsExecuted;
+    }
+
+    target = findThread(threadHandle);
+    if (target != nullptr && target->handleOpen &&
+        isFinished(target->state)) {
+        signaled = true;
+    }
+    if (waiter != nullptr &&
+        waiter->state == GuestThreadState32::waiting) {
+        waiter->state = previousWaiterState;
+    }
+    currentThreadId_ = waiterId;
+    notifyCurrentThreadChanged();
+    return error == 0U;
+}
+
+bool GuestThreadScheduler32::getThreadInfo(
+    std::uint32_t threadHandle,
+    GuestThreadInfo32& info,
+    std::uint32_t& error) const noexcept {
+    error = 0U;
+    const auto* thread = findThread(threadHandle);
+    if (thread == nullptr || !thread->handleOpen) {
+        error = kGuestErrorInvalidHandle;
+        return false;
+    }
+    info.threadId = thread->id;
+    info.state = thread->state;
+    info.exitCode = isFinished(thread->state)
+        ? thread->exitCode
+        : kGuestStillActive;
+    info.instructionsExecuted = thread->instructionsExecuted;
+    info.handleOpen = thread->handleOpen;
+    info.error = thread->error;
+    return true;
+}
+
+bool GuestThreadScheduler32::closeThread(
+    std::uint32_t threadHandle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    auto* thread = findThread(threadHandle);
+    if (thread == nullptr || !thread->handleOpen) {
+        error = kGuestErrorInvalidHandle;
+        return false;
+    }
+    thread->handleOpen = false;
+    if (isFinished(thread->state)) {
+        releaseStack(*thread);
+    }
+    return true;
+}
+
+std::uint32_t GuestThreadScheduler32::currentThreadId() const noexcept {
+    return currentThreadId_;
+}
+
+std::uint32_t GuestThreadScheduler32::primaryThreadId() const noexcept {
+    return primaryThreadId_;
+}
+
+std::size_t GuestThreadScheduler32::threadCount() const noexcept {
+    return static_cast<std::size_t>(std::count_if(
+        threads_.begin(), threads_.end(),
+        [](const Thread& thread) { return thread.handleOpen; }));
+}
+
+void GuestThreadScheduler32::setCurrentThreadChangedCallback(
+    std::function<void(std::uint32_t)> callback) {
+    currentThreadChangedCallback_ = std::move(callback);
+    notifyCurrentThreadChanged();
+}
+
+} // namespace wincompat::runtime

@@ -1,0 +1,145 @@
+#pragma once
+
+#include "wincompat/cpu/Memory32.hpp"
+#include "wincompat/cpu/X86Interpreter.hpp"
+#include "wincompat/runtime/GuestApiDispatcher.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace wincompat::runtime {
+
+inline constexpr std::uint32_t kGuestThreadReturnAddress = 0xFFFFFFFCU;
+inline constexpr std::uint32_t kGuestInfiniteWait = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kGuestStillActive = 259U;
+inline constexpr std::uint32_t kGuestErrorInvalidHandle = 6U;
+inline constexpr std::uint32_t kGuestErrorInvalidParameter = 87U;
+inline constexpr std::uint32_t kGuestErrorNotEnoughMemory = 8U;
+
+enum class GuestThreadState32 {
+    ready,
+    running,
+    waiting,
+    terminated,
+    failed
+};
+
+struct GuestThreadInfo32 {
+    std::uint32_t threadId{0U};
+    GuestThreadState32 state{GuestThreadState32::ready};
+    std::uint32_t exitCode{kGuestStillActive};
+    std::uint64_t instructionsExecuted{0U};
+    bool handleOpen{false};
+    std::string error;
+};
+
+struct GuestThreadStep32 {
+    bool ranThread{false};
+    std::uint32_t threadId{0U};
+    std::uint64_t instructionsExecuted{0U};
+    GuestThreadState32 state{GuestThreadState32::ready};
+    std::string error;
+};
+
+// Deterministic cooperative scheduler for bounded PE32 guest threads.
+// Each thread owns independent CPU state and a guest stack. Ready threads run
+// in round-robin instruction quanta; API calls use the shared dispatcher.
+class GuestThreadScheduler32 {
+public:
+    GuestThreadScheduler32(
+        cpu::Memory32& memory,
+        const GuestApiDispatcher& dispatcher,
+        std::span<const GuestCodeRegion32> codeRegions,
+        std::uint32_t primaryThreadId = 1U,
+        std::uint32_t defaultStackSize = 64U * 1024U,
+        std::uint32_t firstStackBase = 0x70000000U);
+
+    ~GuestThreadScheduler32();
+
+    GuestThreadScheduler32(const GuestThreadScheduler32&) = delete;
+    GuestThreadScheduler32& operator=(const GuestThreadScheduler32&) = delete;
+    GuestThreadScheduler32(GuestThreadScheduler32&&) = delete;
+    GuestThreadScheduler32& operator=(GuestThreadScheduler32&&) = delete;
+
+    [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] const std::string& initializationError() const noexcept;
+
+    [[nodiscard]] bool createThread(
+        std::uint32_t startAddress,
+        std::uint32_t parameter,
+        std::uint32_t& threadHandle,
+        std::uint32_t& error,
+        std::uint32_t stackSize = 0U);
+
+    [[nodiscard]] GuestThreadStep32 runNextQuantum(
+        std::uint64_t instructionBudget = 1000U);
+
+    // INFINITE waits cooperatively schedule ready threads until completion or
+    // the total instruction budget is exhausted. Timeout zero only checks state.
+    // Finite nonzero wall-clock timeout values are not emulated yet.
+    [[nodiscard]] bool waitForThread(
+        std::uint32_t threadHandle,
+        std::uint32_t timeoutMilliseconds,
+        std::uint64_t totalInstructionBudget,
+        bool& signaled,
+        std::uint32_t& error);
+
+    [[nodiscard]] bool getThreadInfo(
+        std::uint32_t threadHandle,
+        GuestThreadInfo32& info,
+        std::uint32_t& error) const noexcept;
+
+    // Closing an active handle does not stop execution. Its stack is released
+    // once the thread terminates.
+    [[nodiscard]] bool closeThread(
+        std::uint32_t threadHandle,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
+    [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
+    [[nodiscard]] std::size_t threadCount() const noexcept;
+    void setCurrentThreadChangedCallback(
+        std::function<void(std::uint32_t)> callback);
+
+private:
+    struct Thread {
+        std::uint32_t id{0U};
+        std::uint32_t stackBase{0U};
+        std::uint32_t stackSize{0U};
+        std::unique_ptr<cpu::Stack32> stack;
+        cpu::CpuState32 cpuState{};
+        GuestThreadState32 state{GuestThreadState32::ready};
+        std::uint32_t exitCode{kGuestStillActive};
+        std::uint64_t instructionsExecuted{0U};
+        bool handleOpen{true};
+        std::string error;
+    };
+
+    [[nodiscard]] Thread* findThread(std::uint32_t id) noexcept;
+    [[nodiscard]] const Thread* findThread(std::uint32_t id) const noexcept;
+    [[nodiscard]] bool isExecutableAddress(std::uint32_t address) const noexcept;
+    void releaseStack(Thread& thread) noexcept;
+    void notifyCurrentThreadChanged() noexcept;
+
+    cpu::Memory32* memory_{nullptr};
+    const GuestApiDispatcher* dispatcher_{nullptr};
+    std::vector<GuestCodeRegion32> codeRegions_;
+    std::deque<Thread> threads_;
+    std::size_t nextThreadIndex_{0U};
+    std::uint32_t nextThreadId_{2U};
+    std::uint32_t nextStackBase_{0x70000000U};
+    std::uint32_t defaultStackSize_{64U * 1024U};
+    std::uint32_t currentThreadId_{1U};
+    std::uint32_t primaryThreadId_{1U};
+    std::function<void(std::uint32_t)> currentThreadChangedCallback_;
+    std::string initializationError_;
+    bool valid_{false};
+};
+
+} // namespace wincompat::runtime
