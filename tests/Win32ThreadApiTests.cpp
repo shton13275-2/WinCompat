@@ -292,6 +292,27 @@ int main() {
                      sleepElapsed >= std::chrono::milliseconds(2),
                  "Sleep with a finite timeout waits on the monotonic clock");
 
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kNormalThreadCode, 0U, 0U, 0U});
+    const auto finiteWaitThreadHandle = reg(result.state, Register32::eax);
+    const auto finiteThreadWait = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {finiteWaitThreadHandle, 1000U});
+    wincompat::runtime::GuestThreadInfo32 finiteWaitInfo{};
+    ok &= expect(finiteThreadWait.completed() &&
+                     reg(finiteThreadWait.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0 &&
+                     scheduler.getThreadInfo(
+                         finiteWaitThreadHandle, finiteWaitInfo, threadError) &&
+                     finiteWaitInfo.state ==
+                         wincompat::runtime::GuestThreadState32::terminated,
+                 "finite thread wait schedules the target until it exits");
+
+    result = invoke(memory, callerStack, dispatcher, closeHandle,
+                    {finiteWaitThreadHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes the finite-wait thread handle");
     result = invoke(memory, callerStack, dispatcher, closeHandle,
                     {switcherHandle});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
