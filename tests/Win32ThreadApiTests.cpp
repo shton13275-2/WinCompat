@@ -2,6 +2,7 @@
 #include "wincompat/runtime/Win32ThreadApi.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -26,9 +27,11 @@ using wincompat::runtime::Win32ApiEnvironment;
 constexpr std::uint32_t kIatAddress = 0x3000U;
 constexpr std::uint32_t kChildIatAddress = 0x3004U;
 constexpr std::uint32_t kCurrentThreadIatAddress = 0x3008U;
+constexpr std::uint32_t kChildSwitchIatAddress = 0x300CU;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kNormalThreadCode = 0x6000U;
 constexpr std::uint32_t kExitThreadCode = 0x6010U;
+constexpr std::uint32_t kSwitchThreadCode = 0x6020U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
@@ -120,7 +123,12 @@ int main() {
         0xFFU, 0x15U, 0x04U, 0x30U, 0x00U, 0x00U, // call [0x3004]
         0x0FU, 0x0BU                              // ud2: must not run
     };
-    ok &= expect(memory.map(kIatAddress, 12U,
+    const std::vector<std::uint8_t> switchThreadCode{
+        0xFFU, 0x15U, 0x0CU, 0x30U, 0x00U, 0x00U, // call [0x300c]
+        0xB8U, 0x7BU, 0x00U, 0x00U, 0x00U,        // mov eax,123
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+    ok &= expect(memory.map(kIatAddress, 16U,
                             MemoryPermissions{true, true, false}),
                  "maps caller and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -132,10 +140,13 @@ int main() {
                  "maps a normal thread start routine");
     ok &= expect(mapCode(memory, kExitThreadCode, exitThreadCode),
                  "maps an ExitThread start routine");
+    ok &= expect(mapCode(memory, kSwitchThreadCode, switchThreadCode),
+                 "maps a SwitchToThread start routine");
 
-    const std::array<GuestCodeRegion32, 2U> threadCodeRegions{{
+    const std::array<GuestCodeRegion32, 3U> threadCodeRegions{{
         {kNormalThreadCode, static_cast<std::uint32_t>(normalThreadCode.size())},
-        {kExitThreadCode, static_cast<std::uint32_t>(exitThreadCode.size())}
+        {kExitThreadCode, static_cast<std::uint32_t>(exitThreadCode.size())},
+        {kSwitchThreadCode, static_cast<std::uint32_t>(switchThreadCode.size())}
     }};
     GuestThreadScheduler32 scheduler(
         memory, dispatcher, threadCodeRegions, 77U, 64U * 1024U, 0x70000000U);
@@ -151,19 +162,22 @@ int main() {
     ok &= expect(files.success, "installs shared CloseHandle with thread support");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler, kThreadThunkBase);
-    ok &= expect(threads.success && threads.apiCount == 5U,
-                 "installs four thread-control APIs");
+    ok &= expect(threads.success && threads.apiCount == 7U,
+                 "installs seven thread-control and scheduling APIs");
 
     const auto createThread = resolveAddress(registry, "CreateThread");
     const auto exitThread = resolveAddress(registry, "ExitThread");
     const auto getExitCode = resolveAddress(registry, "GetExitCodeThread");
     const auto waitForObject = resolveAddress(registry, "WaitForSingleObject");
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
+    const auto switchToThread = resolveAddress(registry, "SwitchToThread");
+    const auto sleep = resolveAddress(registry, "Sleep");
     const auto getCurrentThreadId = resolveAddress(registry, "GetCurrentThreadId");
     ok &= expect(createThread != 0U && exitThread != 0U &&
                      getExitCode != 0U && waitForObject != 0U &&
-                     closeHandle != 0U && getCurrentThreadId != 0U,
-                 "resolves thread APIs and shared CloseHandle");
+                     closeHandle != 0U && getCurrentThreadId != 0U &&
+                     switchToThread != 0U && sleep != 0U,
+                 "resolves thread, scheduling, and shared CloseHandle APIs");
 
     ok &= expect(memory.write32(
                      kCurrentThreadIatAddress, getCurrentThreadId),
@@ -231,6 +245,63 @@ int main() {
                      memory.read32(kOutputAddress, exitCode) &&
                      exitCode == 77U,
                  "ExitThread preserves the supplied exit code");
+
+    // A guest thread calls SwitchToThread while it is running. The scheduler
+    // must run the next ready worker before resuming the yielding thread.
+    ok &= expect(memory.write32(kChildSwitchIatAddress, switchToThread),
+                 "binds the child SwitchToThread import");
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kSwitchThreadCode, 0U, 0U, 0U});
+    const auto switcherHandle = reg(result.state, Register32::eax);
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kNormalThreadCode, 0U, 0U, 0U});
+    const auto yieldedWorkerHandle = reg(result.state, Register32::eax);
+    const auto switchStep = scheduler.runNextQuantum(100U);
+    GuestThreadInfo32 switcherInfo{};
+    GuestThreadInfo32 yieldedWorkerInfo{};
+    ok &= expect(switchStep.ranThread &&
+                     switchStep.threadId == switcherHandle &&
+                     scheduler.getThreadInfo(switcherHandle, switcherInfo, error) &&
+                     switcherInfo.state == wincompat::runtime::GuestThreadState32::terminated &&
+                     switcherInfo.exitCode == 123U &&
+                     scheduler.getThreadInfo(yieldedWorkerHandle, yieldedWorkerInfo, error) &&
+                     yieldedWorkerInfo.state == wincompat::runtime::GuestThreadState32::terminated,
+                 "SwitchToThread runs another worker before the caller resumes");
+
+    // Sleep(0) yields one quantum; positive finite sleeps use the monotonic
+    // host clock and do not busy-spin while no guest thread is ready.
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kNormalThreadCode, 0U, 0U, 0U});
+    const auto sleepWorkerHandle = reg(result.state, Register32::eax);
+    result = invoke(memory, callerStack, dispatcher, sleep, {0U});
+    GuestThreadInfo32 sleepWorkerInfo{};
+    ok &= expect(result.completed() &&
+                     scheduler.getThreadInfo(sleepWorkerHandle, sleepWorkerInfo, error) &&
+                     sleepWorkerInfo.state == wincompat::runtime::GuestThreadState32::terminated,
+                 "Sleep(0) yields to a ready guest thread");
+
+    const auto sleepStart = std::chrono::steady_clock::now();
+    result = invoke(memory, callerStack, dispatcher, sleep, {2U});
+    const auto sleepElapsed = std::chrono::steady_clock::now() - sleepStart;
+    ok &= expect(result.completed() &&
+                     sleepElapsed >= std::chrono::milliseconds(2),
+                 "Sleep with a finite timeout waits on the monotonic clock");
+
+    result = invoke(memory, callerStack, dispatcher, closeHandle,
+                    {switcherHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes the SwitchToThread caller handle");
+    result = invoke(memory, callerStack, dispatcher, closeHandle,
+                    {yieldedWorkerHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes the yielded worker handle");
+    result = invoke(memory, callerStack, dispatcher, closeHandle,
+                    {sleepWorkerHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes the Sleep worker handle");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle,
                     {firstHandle});
