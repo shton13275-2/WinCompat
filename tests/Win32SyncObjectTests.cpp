@@ -29,6 +29,7 @@ constexpr std::uint32_t kIatAddress = 0x3000U;
 constexpr std::uint32_t kChildIatAddress = 0x3004U;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
+constexpr std::uint32_t kCriticalSectionAddress = 0x5200U;
 constexpr std::uint32_t kChildCode = 0x6000U;
 constexpr std::uint32_t kMutexOwnerCode = 0x6020U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
@@ -138,6 +139,9 @@ int main() {
     ok &= expect(memory.map(kOutputAddress, 16U,
                             MemoryPermissions{true, true, false}),
                  "maps writable output storage");
+    ok &= expect(memory.map(kCriticalSectionAddress, 24U,
+                            MemoryPermissions{true, true, false}),
+                 "maps a guest CRITICAL_SECTION structure");
     ok &= expect(mapCode(memory, kCallerCode, callerCode),
                  "maps the API caller code");
     ok &= expect(mapCode(memory, kChildCode, childCode),
@@ -167,9 +171,9 @@ int main() {
     ok &= expect(threads.success, "connects WaitForSingleObject to events");
     const auto events = wincompat::runtime::registerSyncObjectWin32Apis(
         registry, dispatcher, memory, environment, syncObjects,
-        kEventThunkBase);
-    ok &= expect(events.success && events.apiCount == 7U,
-                 "registers event and mutex APIs");
+        kEventThunkBase, &scheduler);
+    ok &= expect(events.success && events.apiCount == 13U,
+                 "registers event, mutex, semaphore and critical section APIs");
 
     const auto createEvent = resolveAddress(registry, "CreateEventA");
     const auto setEvent = resolveAddress(registry, "SetEvent");
@@ -181,12 +185,30 @@ int main() {
     const auto releaseMutex = resolveAddress(registry, "ReleaseMutex");
     const auto createSemaphore = resolveAddress(registry, "CreateSemaphoreA");
     const auto releaseSemaphore = resolveAddress(registry, "ReleaseSemaphore");
+    const auto initializeCriticalSection =
+        resolveAddress(registry, "InitializeCriticalSection");
+    const auto initializeCriticalSectionAndSpinCount =
+        resolveAddress(registry, "InitializeCriticalSectionAndSpinCount");
+    const auto enterCriticalSection =
+        resolveAddress(registry, "EnterCriticalSection");
+    const auto tryEnterCriticalSection =
+        resolveAddress(registry, "TryEnterCriticalSection");
+    const auto leaveCriticalSection =
+        resolveAddress(registry, "LeaveCriticalSection");
+    const auto deleteCriticalSection =
+        resolveAddress(registry, "DeleteCriticalSection");
     ok &= expect(createEvent != 0U && setEvent != 0U && resetEvent != 0U &&
                      waitForObject != 0U && createThread != 0U &&
                      closeHandle != 0U && createMutex != 0U &&
                      releaseMutex != 0U && createSemaphore != 0U &&
-                     releaseSemaphore != 0U,
-                 "resolves event, wait, thread and handle APIs");
+                     releaseSemaphore != 0U &&
+                     initializeCriticalSection != 0U &&
+                     initializeCriticalSectionAndSpinCount != 0U &&
+                     enterCriticalSection != 0U &&
+                     tryEnterCriticalSection != 0U &&
+                     leaveCriticalSection != 0U &&
+                     deleteCriticalSection != 0U,
+                 "resolves event, mutex, semaphore and critical section APIs");
 
     auto result = invoke(
         memory, callerStack, dispatcher, createEvent, {0U, 1U, 0U, 0U});
@@ -476,6 +498,118 @@ int main() {
                      environment.lastError() ==
                          wincompat::runtime::kEventErrorInvalidParameter,
                  "rejects duplicate handles in WaitForMultipleObjects");
+
+    result = invoke(
+        memory, callerStack, dispatcher,
+        initializeCriticalSectionAndSpinCount,
+        {kCriticalSectionAddress, 123U});
+    std::uint32_t criticalLockCount = 0U;
+    std::uint32_t criticalRecursionCount = 0U;
+    std::uint32_t criticalOwner = 0U;
+    std::uint32_t criticalSpinCount = 0U;
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 1U &&
+                     memory.read32(kCriticalSectionAddress + 4U, criticalLockCount) &&
+                     criticalLockCount == 0xFFFFFFFFU &&
+                     memory.read32(kCriticalSectionAddress + 20U, criticalSpinCount) &&
+                     criticalSpinCount == 123U,
+                 "initializes the guest CRITICAL_SECTION layout and spin count");
+
+    result = invoke(
+        memory, callerStack, dispatcher, enterCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     memory.read32(kCriticalSectionAddress + 8U, criticalRecursionCount) &&
+                     criticalRecursionCount == 1U &&
+                     memory.read32(kCriticalSectionAddress + 12U, criticalOwner) &&
+                     criticalOwner == environment.threadId(),
+                 "EnterCriticalSection records ownership and recursion");
+
+    result = invoke(
+        memory, callerStack, dispatcher, enterCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     memory.read32(kCriticalSectionAddress + 8U, criticalRecursionCount) &&
+                     criticalRecursionCount == 2U,
+                 "critical sections support recursive entry");
+
+    result = invoke(
+        memory, callerStack, dispatcher, tryEnterCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 1U &&
+                     memory.read32(kCriticalSectionAddress + 8U, criticalRecursionCount) &&
+                     criticalRecursionCount == 3U,
+                 "TryEnterCriticalSection succeeds for the owner");
+
+    environment.setThreadId(88U);
+    result = invoke(
+        memory, callerStack, dispatcher, tryEnterCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U,
+                 "TryEnterCriticalSection fails without blocking for another owner");
+    result = invoke(
+        memory, callerStack, dispatcher, leaveCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     environment.lastError() ==
+                         wincompat::runtime::kMutexErrorNotOwner,
+                 "LeaveCriticalSection rejects a non-owner");
+    environment.setThreadId(77U);
+
+    result = invoke(
+        memory, callerStack, dispatcher, leaveCriticalSection,
+        {kCriticalSectionAddress});
+    result = invoke(
+        memory, callerStack, dispatcher, leaveCriticalSection,
+        {kCriticalSectionAddress});
+    result = invoke(
+        memory, callerStack, dispatcher, leaveCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     memory.read32(kCriticalSectionAddress + 4U, criticalLockCount) &&
+                     criticalLockCount == 0xFFFFFFFFU &&
+                     memory.read32(kCriticalSectionAddress + 12U, criticalOwner) &&
+                     criticalOwner == 0U,
+                 "LeaveCriticalSection releases the recursive lock");
+
+    result = invoke(
+        memory, callerStack, dispatcher, tryEnterCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 1U,
+                 "TryEnterCriticalSection acquires an available critical section");
+    result = invoke(
+        memory, callerStack, dispatcher, deleteCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     environment.lastError() ==
+                         wincompat::runtime::kCriticalSectionErrorBusy &&
+                     syncObjects.criticalSectionCount() == 1U,
+                 "DeleteCriticalSection rejects a section that is still owned");
+    result = invoke(
+        memory, callerStack, dispatcher, leaveCriticalSection,
+        {kCriticalSectionAddress});
+    result = invoke(
+        memory, callerStack, dispatcher, deleteCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     syncObjects.criticalSectionCount() == 0U,
+                 "DeleteCriticalSection removes an unowned critical section");
+
+    result = invoke(
+        memory, callerStack, dispatcher, initializeCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     syncObjects.criticalSectionCount() == 1U,
+                 "InitializeCriticalSection initializes with the default spin count");
+    result = invoke(
+        memory, callerStack, dispatcher, deleteCriticalSection,
+        {kCriticalSectionAddress});
+    ok &= expect(result.completed() &&
+                     syncObjects.criticalSectionCount() == 0U,
+                 "deletes the default-initialized critical section");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle, {semaphoreHandle});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
