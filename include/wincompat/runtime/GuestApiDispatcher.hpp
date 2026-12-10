@@ -36,7 +36,8 @@ public:
         std::uint32_t stackCleanupBytes,
         GuestApiHandler handler,
         bool terminatesThread = false,
-        bool terminatesProcess = false);
+        bool terminatesProcess = false,
+        bool allowsControlTransfer = false);
 
     [[nodiscard]] bool hasHandler(std::uint32_t guestAddress) const noexcept;
 
@@ -44,9 +45,10 @@ public:
     [[nodiscard]] bool processTerminationRequested() const noexcept;
     [[nodiscard]] std::uint32_t processExitCode() const noexcept;
 
-    // Dispatches one external CALL. The handler must not change the guest
-    // stack pointer. The dispatcher performs the RET and optional stdcall
-    // argument cleanup after validating the return address.
+    // Dispatches one external CALL. Normal handlers must not change the
+    // guest stack pointer; the dispatcher performs RET and stdcall cleanup.
+    // A control-transfer handler may instead supply a validated executable
+    // EIP and in-stack ESP; the dispatcher installs that state without RET.
     [[nodiscard]] ApiDispatchResult dispatch(
         std::uint32_t guestAddress,
         cpu::CpuState32& state,
@@ -59,6 +61,7 @@ private:
         GuestApiHandler handler;
         bool terminatesThread{false};
         bool terminatesProcess{false};
+        bool allowsControlTransfer{false};
     };
 
     std::unordered_map<std::uint32_t, Registration> handlers_;
