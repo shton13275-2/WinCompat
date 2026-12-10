@@ -106,6 +106,10 @@ int main() {
         std::uint32_t currentDirectoryBuffer = 0U;
         std::uint32_t imagePathBuffer = 0U;
         std::uint32_t commandLineBuffer = 0U;
+        std::uint16_t imagePathLength = 0U;
+        std::uint16_t imagePathMaximumLength = 0U;
+        std::uint16_t commandLineLength = 0U;
+        std::uint16_t commandLineMaximumLength = 0U;
         std::uint32_t environmentBuffer = 0U;
         std::uint32_t emptyEnvironment = 1U;
         std::uint8_t firstImagePathCharacter = 0U;
@@ -165,12 +169,31 @@ int main() {
                 firstImagePathCharacter == 'C' &&
                 memory.read8(commandLineBuffer, firstCommandLineCharacter) &&
                 firstCommandLineCharacter == '"' &&
+                memory.read8(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset,
+                    reinterpret_cast<std::uint8_t&>(imagePathLength)) &&
+                memory.read8(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset + 1U,
+                    reinterpret_cast<std::uint8_t&>(imagePathLength)) &&
+                memory.read8(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset,
+                    reinterpret_cast<std::uint8_t&>(commandLineLength)) &&
                 readU16(memory,
                     processParameters +
                         wincompat::runtime::kGuestProcessParameters32ImagePathOffset) == 32U &&
                 readU16(memory,
                     processParameters +
-                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset) != 0U,
+                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset + 2U) == 34U &&
+                readU16(memory,
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset) != 0U &&
+                readU16(memory, imagePathBuffer + 32U) == 0U &&
+                readU16(memory, commandLineBuffer +
+                    readU16(memory, processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset)) == 0U,
             "stores normalized process parameters and absolute UTF-16 string pointers");
 
         ok &= expect(
@@ -222,6 +245,32 @@ int main() {
                          error == 87U &&
                          memory.regionCount() == initialRegionCount,
                      "rejects invalid UTF-8 before mapping process environment pages");
+    }
+
+    {
+        GuestProcessEnvironmentOptions32 parametersCollisionOptions{};
+        parametersCollisionOptions.processParametersAddress = 0x70000000U;
+        GuestProcessEnvironment32 environment(memory, parametersCollisionOptions);
+        std::uint32_t error = 0U;
+        ok &= expect(!environment.initialize(
+                         0x00400000U, 4U, 4U, stack,
+                         "C:\\Apps\\Demo.exe", {}, {}, error) &&
+                         error == 8U &&
+                         memory.regionCount() == initialRegionCount,
+                     "rolls back PEB and TEB mappings if the process-parameters page collides");
+    }
+
+    {
+        GuestProcessEnvironment32 environment(memory);
+        const std::string oversizedCommandLine(2048U, 'A');
+        std::uint32_t error = 0U;
+        ok &= expect(!environment.initialize(
+                         0x00400000U, 5U, 5U, stack,
+                         "C:\\Apps\\Demo.exe",
+                         oversizedCommandLine, "C:\\Apps", error) &&
+                         error == 87U &&
+                         memory.regionCount() == initialRegionCount,
+                     "rejects process parameters that do not fit the bounded guest page");
     }
 
     {
