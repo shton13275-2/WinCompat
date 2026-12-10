@@ -985,7 +985,9 @@ GuestSehHandlerInvokeResult32 resumeGuestSehHandler32(
     default:
         return fail(
             GuestSehHandlerInvokeStatus32::invalidDisposition,
-            "The resumed SEH handler returned an invalid EXCEPTION_DISPOSITION");
+            "The resumed SEH handler returned an invalid EXCEPTION_DISPOSITION (EAX=" +
+                std::to_string(invocation.rawDisposition) + ", EIP=" +
+                std::to_string(execution.state.eip) + ")");
     }
 
     invocation.status = GuestSehHandlerInvokeStatus32::success;
