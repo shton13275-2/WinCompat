@@ -252,6 +252,42 @@ Win32ApiInstallResult registerThreadWin32Apis(
                     return true;
                 }
             }
+        } else if (syncObjects != nullptr &&
+                   syncObjects->isMutexHandle(threadHandle)) {
+            const auto waitingThreadId = environment.threadId();
+            bool acquired = false;
+            bool abandoned = false;
+            if (!syncObjects->acquireMutex(
+                    threadHandle, waitingThreadId,
+                    acquired, abandoned, error)) {
+                environment.setLastError(error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+            if (!acquired && timeout == kGuestInfiniteWait) {
+                bool conditionSatisfied = false;
+                if (!scheduler.runUntilCondition(
+                        [syncObjects, threadHandle, waitingThreadId]() {
+                            return syncObjects->isMutexAvailable(
+                                threadHandle, waitingThreadId);
+                        },
+                        kWaitInstructionBudget, conditionSatisfied)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+                if (!syncObjects->acquireMutex(
+                        threadHandle, waitingThreadId,
+                        acquired, abandoned, error)) {
+                    environment.setLastError(error);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+            }
+            setEax(state, acquired
+                ? (abandoned ? kWaitAbandoned0 : kWaitObject0)
+                : kWaitTimeout);
+            return true;
         } else if (!scheduler.waitForThread(
                        threadHandle, timeout, kWaitInstructionBudget,
                        signaled, error)) {
@@ -290,6 +326,13 @@ Win32ApiInstallResult registerThreadWin32Apis(
         [&environment](std::uint32_t threadId) {
             environment.setThreadId(threadId);
         });
+
+    if (syncObjects != nullptr) {
+        scheduler.setThreadTerminatedCallback(
+            [syncObjects](std::uint32_t threadId) {
+                syncObjects->abandonMutexesOwnedBy(threadId);
+            });
+    }
 
     result.success = true;
     result.apiCount = definitions.size();
