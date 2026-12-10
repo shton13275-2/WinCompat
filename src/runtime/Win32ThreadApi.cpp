@@ -71,7 +71,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
 
     constexpr std::array<const char*, kThreadWin32ApiCount> names{
         "CreateThread", "ExitThread", "GetExitCodeThread",
-        "WaitForSingleObject"
+        "WaitForSingleObject", "WaitForMultipleObjects"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
