@@ -70,11 +70,16 @@ public:
     // the same guest memory and primary stack supplied to this runtime.
     [[nodiscard]] ImportBindResult loadMainExecutableDependencies(
         GuestProcessAddressSpace32& addressSpace,
-        std::string_view executablePath);
+        std::string_view executablePath,
+        std::string_view commandLine = {},
+        std::string_view currentDirectory = {});
 
-    // Maps a minimal x86 PEB and primary-thread TEB into this process.
+    // Maps the x86 PEB, primary TEB, and normalized process-parameters block.
     [[nodiscard]] bool initializeProcessEnvironment(
         GuestProcessAddressSpace32& addressSpace,
+        std::string_view executablePath,
+        std::string_view commandLine,
+        std::string_view currentDirectory,
         std::uint32_t& error);
 
     // Releases the main executable's imported DLL references before this
