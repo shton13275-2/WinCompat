@@ -326,6 +326,8 @@ int main() {
         memory, callerStack, dispatcher, createThread,
         {0U, 0U, kChildCode, 0U, 0U, 0U});
     const auto finiteWaitChild = reg(result.state, Register32::eax);
+    ok &= expect(finiteWaitChild != 0U,
+                 "creates a child for the finite event-wait test");
     result = invoke(
         memory, callerStack, dispatcher, waitForObject,
         {childEvent, 1000U});
