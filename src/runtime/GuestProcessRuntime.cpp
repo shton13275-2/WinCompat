@@ -501,7 +501,11 @@ GuestProcessRuntime32::GuestProcessRuntime32(
         [this](std::uint32_t threadId) {
             const auto previousThreadId = environment_.threadId();
             environment_.setThreadId(threadId);
-            moduleManager_.notifyThreadDetached(threadId);
+            // Process termination uses DLL_PROCESS_DETACH rather than
+            // per-thread DLL_THREAD_DETACH notifications.
+            if (!dispatcher_.processTerminationRequested()) {
+                moduleManager_.notifyThreadDetached(threadId);
+            }
             environment_.setThreadId(previousThreadId);
             staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
@@ -649,7 +653,11 @@ bool GuestProcessRuntime32::initialize() {
             syncObjects_.abandonMutexesOwnedBy(threadId);
             const auto previousThreadId = environment_.threadId();
             environment_.setThreadId(threadId);
-            moduleManager_.notifyThreadDetached(threadId);
+            // Process termination uses DLL_PROCESS_DETACH rather than
+            // per-thread DLL_THREAD_DETACH notifications.
+            if (!dispatcher_.processTerminationRequested()) {
+                moduleManager_.notifyThreadDetached(threadId);
+            }
             environment_.setThreadId(previousThreadId);
             staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
