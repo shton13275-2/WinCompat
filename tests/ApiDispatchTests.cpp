@@ -258,5 +258,85 @@ int main() {
                      "routes a relative JMP into another registered executable region");
     }
 
+    {
+        Memory32 memory(0x10000U);
+        Stack32 stack(memory, 0x8000U, 128U);
+        const std::vector<std::uint8_t> caller{
+            0xE8U, 0xFBU, 0x0FU, 0x00U, 0x00U, // call 0x5000
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // skipped mov eax,1
+            0xC3U
+        };
+        const std::vector<std::uint8_t> target{
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // mov eax,42
+            0xC3U
+        };
+        const std::vector<std::uint8_t> thunk{0xC3U};
+        ok &= expect(installCode(memory, 0x4000U, caller) &&
+                         installCode(memory, 0x5000U, thunk) &&
+                         installCode(memory, 0x6000U, target),
+                     "maps caller, API thunk, and transfer destination");
+        constexpr std::uint32_t exitAddress = 0x7000U;
+        ok &= expect(stack.push32(exitAddress),
+                     "prepares return continuation for control transfer");
+        GuestApiDispatcher dispatcher;
+        ok &= expect(
+            dispatcher.registerHandler(
+                0x5000U, 0U,
+                [](CpuState32& state, Memory32&, const Stack32& guestStack) {
+                    state.eip = 0x6000U;
+                    state.registers[
+                        static_cast<std::size_t>(Register32::esp)] =
+                        guestStack.stackPointer() + 4U;
+                    return true;
+                },
+                false, false, true),
+            "registers an API handler that transfers guest control flow");
+        const std::array<wincompat::runtime::GuestCodeRegion32, 2U> regions{{
+            {0x4000U, static_cast<std::uint32_t>(caller.size())},
+            {0x6000U, static_cast<std::uint32_t>(target.size())}
+        }};
+        CpuState32 initial{};
+        initial.eip = 0x4000U;
+        initial.registers[
+            static_cast<std::size_t>(Register32::esp)] = stack.stackPointer();
+        const auto result = wincompat::runtime::run32WithApiDispatch(
+            memory, stack, regions, initial, dispatcher, exitAddress, 100U);
+        ok &= expect(
+            result.completed() && result.state.eip == exitAddress &&
+                reg(result.state, Register32::eax) == 42U &&
+                stack.stackPointer() == stack.top(),
+            "transfers to a validated target without returning to the API caller");
+    }
+
+    {
+        Memory32 memory(0x10000U);
+        Stack32 stack(memory, 0x8000U, 64U);
+        const std::vector<std::uint8_t> code{0xC3U};
+        ok &= expect(installCode(memory, 0x4000U, code) &&
+                         installCode(memory, 0x5000U, code),
+                     "maps code for invalid control-transfer target test");
+        ok &= expect(stack.push32(0x4000U) && stack.push32(0x4000U),
+                     "prepares an API return address and an extra stack word");
+        GuestApiDispatcher dispatcher;
+        ok &= expect(
+            dispatcher.registerHandler(
+                0x5000U, 0U,
+                [](CpuState32& state, Memory32&, const Stack32& guestStack) {
+                    state.eip = 0x7000U; // deliberately unmapped
+                    state.registers[
+                        static_cast<std::size_t>(Register32::esp)] =
+                        guestStack.stackPointer();
+                    return true;
+                },
+                false, false, true),
+            "registers an invalid-target control-transfer handler");
+        CpuState32 state{};
+        const auto before = stack.stackPointer();
+        const auto result = dispatcher.dispatch(0x5000U, state, memory, stack);
+        ok &= expect(
+            !result.success && stack.stackPointer() == before,
+            "rejects non-executable control-transfer targets without moving the stack");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
