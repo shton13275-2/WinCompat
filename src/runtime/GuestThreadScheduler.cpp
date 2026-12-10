@@ -1156,6 +1156,15 @@ bool GuestThreadScheduler32::setThreadFsBase(
     return true;
 }
 
+std::uint32_t GuestThreadScheduler32::threadFsBase(
+    std::uint32_t threadId) const noexcept {
+    if (threadId == primaryThreadId_) {
+        return primaryFsBase_;
+    }
+    const auto* thread = findThread(threadId);
+    return thread == nullptr ? 0U : thread->cpuState.fsBase;
+}
+
 void GuestThreadScheduler32::setCurrentThreadChangedCallback(
     std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
