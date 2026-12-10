@@ -650,6 +650,19 @@ int main() {
                     runtime.processEnvironment().loaderDataSize()),
             "publishes the main EXE and empty physical-DLL lists in the PEB loader data");
 
+        std::uint32_t pebProcessHeap = 0U;
+        ok &= expect(
+            process.memory().read32(
+                bindingPeb + wincompat::runtime::kGuestPeb32ProcessHeapOffset,
+                pebProcessHeap) &&
+                pebProcessHeap == runtime.memoryManager().processHeapHandle() &&
+                runtime.memoryManager().processHeapReady() &&
+                process.memory().canRead(pebProcessHeap, 0x1000U) &&
+                process.memory().canWrite(pebProcessHeap, 0x1000U) &&
+                !process.memory().canExecute(pebProcessHeap, 0x1000U),
+            "connects PEB.ProcessHeap to the same mapped heap used by GetProcessHeap");
+
+
         const auto dynamicDll = makeExportingDll();
         std::uint32_t dynamicFileHandle = 0U;
         std::uint32_t dynamicFileError = 0U;

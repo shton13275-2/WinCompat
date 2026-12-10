@@ -47,6 +47,12 @@ int main(){
  runtime::ApiRegistry registry;runtime::GuestApiDispatcher dispatcher;
  runtime::Win32ApiEnvironment environment(10U,20U);runtime::GuestMemoryManager manager(memory);
  ok&=expect(stack.valid(),"creates guest stack");
+ ok&=expect(manager.processHeapReady() &&
+                manager.processHeapHandle() != 0U &&
+                memory.canRead(manager.processHeapHandle(),0x1000U) &&
+                memory.canWrite(manager.processHeapHandle(),0x1000U) &&
+                !memory.canExecute(manager.processHeapHandle(),0x1000U),
+            "maps a stable non-executable guest process-heap anchor");
  ok&=expect(prepare(memory),"maps guest code and IAT");
  const auto base=runtime::registerCoreWin32Apis(registry,dispatcher,memory,environment,coreThunk);
  ok&=expect(base.success&&base.apiCount==10U,"installs base Win32 APIs");

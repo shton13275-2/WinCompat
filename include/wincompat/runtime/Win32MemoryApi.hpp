@@ -23,8 +23,18 @@ inline constexpr std::size_t kMemoryWin32ApiCount=9U;
 
 class GuestMemoryManager {
 public:
-    explicit GuestMemoryManager(cpu::Memory32& memory,
-                                std::uint32_t allocationBase=0x10000000U) noexcept;
+    explicit GuestMemoryManager(
+        cpu::Memory32& memory,
+        std::uint32_t allocationBase=0x10000000U,
+        std::uint32_t processHeapAddress=0x7FFDB000U) noexcept;
+
+    ~GuestMemoryManager();
+
+    GuestMemoryManager(const GuestMemoryManager&) = delete;
+    GuestMemoryManager& operator=(const GuestMemoryManager&) = delete;
+    GuestMemoryManager(GuestMemoryManager&&) = delete;
+    GuestMemoryManager& operator=(GuestMemoryManager&&) = delete;
+
     [[nodiscard]] bool virtualAlloc(std::uint32_t requestedAddress,
         std::uint32_t size, std::uint32_t allocationType,
         std::uint32_t protection, std::uint32_t& allocatedAddress) noexcept;
@@ -33,6 +43,7 @@ public:
     [[nodiscard]] bool virtualProtect(std::uint32_t address, std::uint32_t size,
         std::uint32_t protection, std::uint32_t oldProtectionAddress) noexcept;
     [[nodiscard]] std::uint32_t processHeapHandle() const noexcept;
+    [[nodiscard]] bool processHeapReady() const noexcept;
     [[nodiscard]] bool heapAlloc(std::uint32_t heapHandle, std::uint32_t flags,
         std::uint32_t size, std::uint32_t& allocatedAddress) noexcept;
     [[nodiscard]] bool heapReAlloc(std::uint32_t heapHandle,
@@ -66,6 +77,8 @@ private:
         std::uint32_t& base) noexcept;
     cpu::Memory32* memory_{nullptr};
     std::uint32_t nextAddress_{0x10000000U};
+    std::uint32_t processHeapAddress_{0U};
+    bool processHeapMapped_{false};
     std::vector<Allocation> allocations_;
 };
 

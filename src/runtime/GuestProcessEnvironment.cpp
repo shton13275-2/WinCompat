@@ -448,6 +448,7 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
             pebMapped_ = false;
         }
     }
+    processHeapAddress_ = 0U;
     initialized_ = false;
 }
 
@@ -456,10 +457,11 @@ bool GuestProcessEnvironment32::initialize(
     std::uint32_t processId,
     std::uint32_t primaryThreadId,
     const cpu::Stack32& primaryStack,
-    std::uint32_t& error) {
+    std::uint32_t& error,
+    std::uint32_t processHeapAddress) {
     return initialize(
         imageBase, processId, primaryThreadId, primaryStack,
-        {}, {}, {}, error);
+        {}, {}, {}, error, processHeapAddress);
 }
 
 bool GuestProcessEnvironment32::initialize(
@@ -470,7 +472,8 @@ bool GuestProcessEnvironment32::initialize(
     std::string_view imagePath,
     std::string_view commandLine,
     std::string_view currentDirectory,
-    std::uint32_t& error) {
+    std::uint32_t& error,
+    std::uint32_t processHeapAddress) {
     error = 0U;
 
     std::string effectiveCurrentDirectory;
@@ -491,6 +494,7 @@ bool GuestProcessEnvironment32::initialize(
     if (initialized_) {
         if (imageBase == imageBase_ && processId == processId_ &&
             primaryThreadId == primaryThreadId_ &&
+            processHeapAddress == processHeapAddress_ &&
             imagePath == imagePath_ &&
             effectiveCommandLine == commandLine_ &&
             effectiveCurrentDirectory == currentDirectory_) {
@@ -505,6 +509,11 @@ bool GuestProcessEnvironment32::initialize(
         primaryThreadId == 0U || !primaryStack.valid() ||
         !primaryStack.usesMemory(*memory_) ||
         primaryStack.base() >= primaryStack.top() ||
+        (processHeapAddress != 0U &&
+            ((processHeapAddress % kGuestEnvironmentPageSize32) != 0U ||
+             !memory_->canRead(processHeapAddress, kGuestEnvironmentPageSize32) ||
+             !memory_->canWrite(processHeapAddress, kGuestEnvironmentPageSize32) ||
+             memory_->canExecute(processHeapAddress, kGuestEnvironmentPageSize32))) ||
         !validPageAddress(options_.pebAddress) ||
         !validPageAddress(options_.primaryTebAddress) ||
         !validPageAddress(options_.processParametersAddress) ||
@@ -571,7 +580,10 @@ bool GuestProcessEnvironment32::initialize(
             options_.pebAddress + kGuestPeb32ImageBaseOffset, imageBase) &&
         memory_->write32(
             options_.pebAddress + kGuestPeb32ProcessParametersOffset,
-            options_.processParametersAddress);
+            options_.processParametersAddress) &&
+        memory_->write32(
+            options_.pebAddress + kGuestPeb32ProcessHeapOffset,
+            processHeapAddress);
     const auto tebInitialized =
         memory_->write32(
             options_.primaryTebAddress + kGuestTeb32ExceptionListOffset,
@@ -610,6 +622,7 @@ bool GuestProcessEnvironment32::initialize(
     imageBase_ = imageBase;
     processId_ = processId;
     primaryThreadId_ = primaryThreadId;
+    processHeapAddress_ = processHeapAddress;
     initialized_ = true;
     error_.clear();
     return true;

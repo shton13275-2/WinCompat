@@ -18,7 +18,6 @@ constexpr std::uint32_t kGranularity=0x10000U;
 constexpr std::uint32_t kThunkStride=16U;
 constexpr std::uint32_t kThunkBytes=
     static_cast<std::uint32_t>(kMemoryWin32ApiCount)*kThunkStride;
-constexpr std::uint32_t kProcessHeap=0x48454150U;
 constexpr std::uint32_t kHeapFlags=kHeapNoSerialize|kHeapZeroMemory;
 void setEax(CpuState32& s,std::uint32_t v) noexcept {
     s.registers[static_cast<std::size_t>(Register32::eax)]=v;
@@ -33,9 +32,34 @@ bool argument(const Memory32& m,const Stack32& s,std::size_t i,
 struct Definition { const char* name; std::uint32_t cleanup; GuestApiHandler fn; };
 } // namespace
 
-GuestMemoryManager::GuestMemoryManager(cpu::Memory32& m,
-    std::uint32_t base) noexcept
-    : memory_(&m),nextAddress_(base==0U?0x10000000U:base) {}
+GuestMemoryManager::GuestMemoryManager(
+    cpu::Memory32& m,
+    std::uint32_t base,
+    std::uint32_t processHeapAddress) noexcept
+    : memory_(&m),
+      nextAddress_(base==0U?0x10000000U:base),
+      processHeapAddress_(processHeapAddress) {
+    if (memory_ != nullptr && processHeapAddress_ != 0U &&
+        (processHeapAddress_ % kPageSize) == 0U) {
+        processHeapMapped_ = memory_->map(
+            processHeapAddress_, kPageSize,
+            MemoryPermissions{true, true, false});
+        if (!processHeapMapped_) {
+            processHeapAddress_ = 0U;
+        }
+    } else {
+        processHeapAddress_ = 0U;
+    }
+}
+
+GuestMemoryManager::~GuestMemoryManager() {
+    if (memory_ != nullptr && processHeapMapped_) {
+        static_cast<void>(memory_->unmap(
+            processHeapAddress_, kPageSize));
+        processHeapMapped_ = false;
+        processHeapAddress_ = 0U;
+    }
+}
 
 bool GuestMemoryManager::roundToPage(std::uint32_t size,
     std::uint32_t& rounded) noexcept {
@@ -260,7 +284,15 @@ bool GuestMemoryManager::virtualProtect(
     return true;
 }
 std::uint32_t GuestMemoryManager::processHeapHandle() const noexcept {
-    return kProcessHeap;
+    return processHeapMapped_ ? processHeapAddress_ : 0U;
+}
+
+bool GuestMemoryManager::processHeapReady() const noexcept {
+    return memory_ != nullptr && processHeapMapped_ &&
+        processHeapAddress_ != 0U &&
+        memory_->canRead(processHeapAddress_, kPageSize) &&
+        memory_->canWrite(processHeapAddress_, kPageSize) &&
+        !memory_->canExecute(processHeapAddress_, kPageSize);
 }
 bool GuestMemoryManager::heapReAlloc(
     std::uint32_t heap,
@@ -269,7 +301,7 @@ bool GuestMemoryManager::heapReAlloc(
     std::uint32_t size,
     std::uint32_t& reallocatedAddress) noexcept {
     reallocatedAddress = 0U;
-    if (memory_ == nullptr || heap != kProcessHeap ||
+    if (memory_ == nullptr || heap == 0U || heap != processHeapHandle() ||
         (flags & ~kHeapFlags) != 0U || address == 0U) {
         return false;
     }
@@ -343,7 +375,7 @@ std::uint32_t GuestMemoryManager::heapSize(
     std::uint32_t heap,
     std::uint32_t flags,
     std::uint32_t address) const noexcept {
-    if (heap != kProcessHeap || (flags & ~kHeapNoSerialize) != 0U ||
+    if (heap == 0U || heap != processHeapHandle() || (flags & ~kHeapNoSerialize) != 0U ||
         address == 0U) {
         return std::numeric_limits<std::uint32_t>::max();
     }
@@ -357,7 +389,8 @@ bool GuestMemoryManager::heapValidate(
     std::uint32_t heap,
     std::uint32_t flags,
     std::uint32_t address) const noexcept {
-    if (memory_ == nullptr || heap != kProcessHeap ||
+    if (memory_ == nullptr || heap == 0U ||
+        heap != processHeapHandle() ||
         (flags & ~kHeapNoSerialize) != 0U) {
         return false;
     }
@@ -374,14 +407,14 @@ bool GuestMemoryManager::heapValidate(
 bool GuestMemoryManager::heapAlloc(std::uint32_t heap,std::uint32_t flags,
     std::uint32_t size,std::uint32_t& address) noexcept {
     address=0U;
-    if(heap!=kProcessHeap||(flags&~kHeapFlags)!=0U) return false;
+    if(heap==0U||heap!=processHeapHandle()||(flags&~kHeapFlags)!=0U) return false;
     std::uint32_t rounded=0U;
     if(!roundToPage(size,rounded)) return false;
     return allocateNew(rounded,{true,true,false},Kind::processHeap,true,address);
 }
 bool GuestMemoryManager::heapFree(std::uint32_t heap,std::uint32_t flags,
     std::uint32_t address) noexcept {
-    if(memory_==nullptr||heap!=kProcessHeap||
+    if(memory_==nullptr||heap==0U||heap!=processHeapHandle()||
        (flags&~kHeapNoSerialize)!=0U||address==0U) return false;
     const auto* a=findAllocation(address,Kind::processHeap);
     if(a==nullptr) return false;
