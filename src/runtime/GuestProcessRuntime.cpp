@@ -461,9 +461,25 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                     return false;
                 }
                 if (!threadScheduler_.setThreadFsBase(threadId, tebAddress)) {
+                    staticTlsManager_.releaseThread(threadId);
                     processEnvironment_.releaseThreadTeb(threadId);
                     environment_.releaseThreadContext(threadId);
                     error = kGuestErrorInvalidParameter;
+                    return false;
+                }
+
+                const auto previousThreadId = environment_.threadId();
+                environment_.setThreadId(threadId);
+                const bool dllAttachSucceeded =
+                    moduleManager_.notifyThreadAttached(threadId, error);
+                environment_.setThreadId(previousThreadId);
+                if (!dllAttachSucceeded) {
+                    staticTlsManager_.releaseThread(threadId);
+                    processEnvironment_.releaseThreadTeb(threadId);
+                    environment_.releaseThreadContext(threadId);
+                    if (error == 0U) {
+                        error = kErrorDllInitFailed;
+                    }
                     return false;
                 }
                 return true;
@@ -476,6 +492,10 @@ GuestProcessRuntime32::GuestProcessRuntime32(
         });
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
+            const auto previousThreadId = environment_.threadId();
+            environment_.setThreadId(threadId);
+            moduleManager_.notifyThreadDetached(threadId);
+            environment_.setThreadId(previousThreadId);
             staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
@@ -620,6 +640,10 @@ bool GuestProcessRuntime32::initialize() {
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
             syncObjects_.abandonMutexesOwnedBy(threadId);
+            const auto previousThreadId = environment_.threadId();
+            environment_.setThreadId(threadId);
+            moduleManager_.notifyThreadDetached(threadId);
+            environment_.setThreadId(previousThreadId);
             staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
@@ -648,7 +672,7 @@ bool GuestProcessRuntime32::initialize() {
             options_.dllEntryInstructionLimit,
             [this]() {
                 return processEnvironment_.threadTebAddress(
-                    threadScheduler_.currentThreadId());
+                    environment_.threadId());
             })) {
         return fail("Could not configure bounded DLL entry-point execution");
     }
