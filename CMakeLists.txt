@@ -115,7 +115,8 @@ if(BUILD_TESTING)
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
-                       wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_cpu_tests
+                       wincompat_win32_module_api_tests wincompat_win32_process_api_tests
+                       wincompat_process_address_space_tests wincompat_cpu_tests
                        wincompat_memory_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
