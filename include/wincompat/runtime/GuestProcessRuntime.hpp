@@ -40,8 +40,8 @@ inline constexpr std::size_t kGuestStaticTlsMaximumModules32 = 64U;
 inline constexpr std::uint32_t kGuestStaticTlsMaximumBlockBytes32 = 1024U * 1024U;
 
 // Initializes bounded PE32 static TLS data blocks and the per-thread TLS
-// pointer array. This first runtime step covers the main EXE; DLL static TLS
-// and TLS callback dispatch remain separate follow-up work.
+// pointer array for the main EXE and registered DLLs. TLS callback dispatch
+// remains a separate loader lifecycle feature.
 class GuestStaticTlsManager32 {
 public:
     GuestStaticTlsManager32(

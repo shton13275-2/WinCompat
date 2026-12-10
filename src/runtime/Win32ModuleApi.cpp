@@ -413,6 +413,36 @@ bool GuestModuleManager::loadLibrary(
             }
         }
 
+        // Allocate every staged DLL's static TLS before any DllMain
+        // PROCESS_ATTACH callback can access the module's TLS index or block.
+        for (const auto& moduleName : transactionModules) {
+            auto loaded = std::find_if(
+                modules_.begin(), modules_.end(),
+                [&moduleName](const LoadedModule& candidate) {
+                    return candidate.name == moduleName;
+                });
+            if (loaded == modules_.end()) {
+                error = kErrorModuleNotFound;
+                rollbackTransaction();
+                moduleHandle = 0U;
+                return false;
+            }
+            if (loaded->hasTlsDirectory && registerModuleStaticTlsCallback_) {
+                std::uint32_t tlsIndex = 0xFFFFFFFFU;
+                if (!registerModuleStaticTlsCallback_(
+                        loaded->image.imageBase, loaded->tlsDirectory,
+                        tlsIndex, error)) {
+                    if (error == 0U) {
+                        error = kErrorDllInitFailed;
+                    }
+                    rollbackTransaction();
+                    moduleHandle = 0U;
+                    return false;
+                }
+                loaded->staticTlsRegistered = true;
+            }
+        }
+
         attachedModules.reserve(transactionModules.size());
         // Dependencies are staged after their importer, so attach in
         // reverse transaction order. A failed attach detaches modules that
@@ -677,7 +707,8 @@ bool GuestModuleManager::loadLibraryInternal(
 
     const auto exports = pe::loadExports(file, metadata.image);
     const auto imports = pe::loadImports(file, metadata.image);
-    if (!exports.valid || !imports.valid) {
+    const auto tlsDirectory = pe::loadTlsDirectory(file, metadata.image);
+    if (!exports.valid || !imports.valid || !tlsDirectory.valid) {
         error = kErrorBadExeFormat;
         return false;
     }
@@ -752,6 +783,8 @@ bool GuestModuleManager::loadLibraryInternal(
         record.file = std::move(file);
         record.sizeOfHeaders = metadata.image.sizeOfHeaders;
         record.exports = exports.symbols;
+        record.tlsDirectory = tlsDirectory.tls;
+        record.hasTlsDirectory = tlsDirectory.present;
         modules_.push_back(std::move(record));
         try {
             transactionModules.push_back(moduleName);
@@ -891,6 +924,14 @@ void GuestModuleManager::rollbackLoadedModule(
         return;
     }
 
+    if (found->staticTlsRegistered && unregisterModuleStaticTlsCallback_) {
+        try {
+            unregisterModuleStaticTlsCallback_(found->image.imageBase);
+        } catch (...) {
+            // Static TLS cleanup must not unwind through loader rollback.
+        }
+    }
+
     if (memory_ != nullptr) {
         static_cast<void>(memory_->unmap(
             found->image.imageBase, found->sizeOfHeaders));
@@ -910,7 +951,8 @@ void GuestModuleManager::rollbackLoadedModule(
 bool GuestModuleManager::configureDllEntryExecution(
     cpu::Stack32& stack,
     const GuestApiDispatcher& dispatcher,
-    std::uint64_t instructionLimit) noexcept {
+    std::uint64_t instructionLimit,
+    std::function<std::uint32_t()> fsBaseProvider) noexcept {
     if (memory_ == nullptr || !stack.valid() ||
         !stack.usesMemory(*memory_) || instructionLimit == 0U ||
         instructionLimit > kMaximumDllEntryInstructions) {
@@ -919,6 +961,7 @@ bool GuestModuleManager::configureDllEntryExecution(
     dllEntryStack_ = &stack;
     dllEntryDispatcher_ = &dispatcher;
     dllEntryInstructionLimit_ = instructionLimit;
+    dllEntryFsBaseProvider_ = std::move(fsBaseProvider);
     return true;
 }
 
@@ -982,6 +1025,15 @@ bool GuestModuleManager::runDllEntryPoint(
 
         cpu::CpuState32 initialState{};
         initialState.eip = module.image.entryPoint;
+        if (dllEntryFsBaseProvider_) {
+            initialState.fsBase = dllEntryFsBaseProvider_();
+            if (initialState.fsBase == 0U) {
+                static_cast<void>(
+                    dllEntryStack_->setStackPointer(savedStackPointer));
+                error = kErrorDllInitFailed;
+                return false;
+            }
+        }
         initialState.registers[
             static_cast<std::size_t>(cpu::Register32::esp)] =
             dllEntryStack_->stackPointer();
@@ -1270,6 +1322,13 @@ GuestModuleManager::snapshotExecutableCodeRegions() const {
 void GuestModuleManager::setModuleListChangedCallback(
     std::function<void()> callback) noexcept {
     moduleListChangedCallback_ = std::move(callback);
+}
+
+void GuestModuleManager::setModuleStaticTlsCallbacks(
+    RegisterModuleStaticTlsCallback32 registerCallback,
+    UnregisterModuleStaticTlsCallback32 unregisterCallback) noexcept {
+    registerModuleStaticTlsCallback_ = std::move(registerCallback);
+    unregisterModuleStaticTlsCallback_ = std::move(unregisterCallback);
 }
 
 void GuestModuleManager::notifyModuleListChanged() noexcept {

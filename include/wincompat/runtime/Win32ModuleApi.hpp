@@ -35,6 +35,11 @@ struct GuestLoadedModuleInfo32 {
     std::uint32_t imageSize{0U};
 };
 
+using RegisterModuleStaticTlsCallback32 = std::function<bool(
+    std::uint32_t, const pe::TlsDirectory32&, std::uint32_t&, std::uint32_t&)>;
+using UnregisterModuleStaticTlsCallback32 =
+    std::function<void(std::uint32_t)>;
+
 class GuestModuleManager {
 public:
     GuestModuleManager(cpu::Memory32& memory,
@@ -69,12 +74,19 @@ public:
     // Called after a successful transaction changes the set of mapped DLLs.
     // Callback failures are isolated from the already-committed DLL operation.
     void setModuleListChangedCallback(std::function<void()> callback) noexcept;
+    // Installs process-owned static TLS registration hooks. Registration runs
+    // after image mapping/import binding and before DllMain PROCESS_ATTACH;
+    // unregistration runs after DllMain PROCESS_DETACH and before unmapping.
+    void setModuleStaticTlsCallbacks(
+        RegisterModuleStaticTlsCallback32 registerCallback,
+        UnregisterModuleStaticTlsCallback32 unregisterCallback) noexcept;
     // Enables DllMain execution on the guest stack through registered API
     // thunks. The instruction limit must be between 1 and 1,000,000.
     [[nodiscard]] bool configureDllEntryExecution(
         cpu::Stack32& stack,
         const GuestApiDispatcher& dispatcher,
-        std::uint64_t instructionLimit = 10000U) noexcept;
+        std::uint64_t instructionLimit = 10000U,
+        std::function<std::uint32_t()> fsBaseProvider = {}) noexcept;
 
 private:
     struct LoadedModule {
@@ -86,6 +98,9 @@ private:
         std::uint32_t sizeOfHeaders{0U};
         std::vector<pe::ExportedSymbol> exports;
         std::vector<std::string> dependencies;
+        pe::TlsDirectory32 tlsDirectory;
+        bool hasTlsDirectory{false};
+        bool staticTlsRegistered{false};
         std::uint32_t referenceCount{0U};
     };
 
@@ -127,10 +142,13 @@ private:
     cpu::Stack32* dllEntryStack_{nullptr};
     const GuestApiDispatcher* dllEntryDispatcher_{nullptr};
     std::uint64_t dllEntryInstructionLimit_{10000U};
+    std::function<std::uint32_t()> dllEntryFsBaseProvider_;
     bool dllEntryCallbackActive_{false};
     bool unloading_{false};
     std::vector<LoadedModule> modules_;
     std::function<void()> moduleListChangedCallback_;
+    RegisterModuleStaticTlsCallback32 registerModuleStaticTlsCallback_;
+    UnregisterModuleStaticTlsCallback32 unregisterModuleStaticTlsCallback_;
 };
 
 [[nodiscard]] Win32ApiInstallResult registerModuleWin32Apis(

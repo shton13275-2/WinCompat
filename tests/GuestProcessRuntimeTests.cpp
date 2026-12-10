@@ -114,6 +114,48 @@ std::vector<std::uint8_t> makeStaticTlsPE32() {
     return bytes;
 }
 
+std::vector<std::uint8_t> makeStaticTlsDllPE32() {
+    auto bytes = makeStaticTlsPE32();
+    constexpr std::uint32_t imageBase = 0x00600000U;
+    const auto write16 = [&bytes](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        bytes[offset + 1U] =
+            static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+    };
+    const auto write32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (unsigned int index = 0U; index < 4U; ++index) {
+            bytes[offset + index] = static_cast<std::uint8_t>(
+                (value >> (index * 8U)) & 0xFFU);
+        }
+    };
+
+    // Convert the EXE fixture to a DLL with no DllMain entry point and a
+    // distinct preferred image base so it can coexist with the test EXE.
+    write16(0x96U, 0x210FU); // IMAGE_FILE_DLL
+    write32(0xA8U, 0x1080U); // DllMain entry point
+    write32(0xB4U, imageBase); // ImageBase
+    write32(0x400U, imageBase + 0x3040U);
+    write32(0x404U, imageBase + 0x3044U);
+    write32(0x408U, imageBase + 0x3050U);
+    write32(0x40CU, imageBase + 0x2060U);
+    write32(0x460U, imageBase + 0x1010U);
+    write32(0x464U, imageBase + 0x1020U);
+
+    // DllMain reads TEB.ThreadLocalStoragePointer[1] and writes the first
+    // initialized DWORD from the DLL's TLS block to a marker in its .data.
+    const std::array<std::uint8_t, 24U> dllMainCode{
+        0x64U, 0xA1U, 0x2CU, 0x00U, 0x00U, 0x00U, // mov eax, fs:[0x2C]
+        0x8BU, 0x40U, 0x04U,                     // mov eax, [eax + 4]
+        0x8BU, 0x00U,                            // mov eax, [eax]
+        0xA3U, 0x70U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3070], eax
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // mov eax, 1
+        0xC2U, 0x0CU, 0x00U                      // ret 12
+    };
+    std::copy(
+        dllMainCode.begin(), dllMainCode.end(), bytes.begin() + 0x280U);
+    return bytes;
+}
+
 bool expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "FAILED: " << message << '\n';
@@ -396,6 +438,64 @@ int main() {
                          primaryFirstByte == 0xA1U,
                      "isolates static TLS writes between guest threads");
 
+        auto dllImage = makeStaticTlsDllPE32();
+        std::uint32_t dllFileHandle = 0U;
+        std::uint32_t dllError = 0U;
+        std::uint32_t dllBytesWritten = 0U;
+        ok &= expect(fileSystem.createFile(
+                         "C:\\Apps\\StaticTls.dll",
+                         wincompat::runtime::kGenericRead |
+                             wincompat::runtime::kGenericWrite,
+                         wincompat::runtime::kCreateAlways,
+                         dllFileHandle, dllError),
+                     "creates a virtual DLL with static TLS");
+        ok &= expect(fileSystem.writeFile(
+                         dllFileHandle, dllImage, dllBytesWritten, dllError) &&
+                         dllBytesWritten == dllImage.size() &&
+                         fileSystem.closeHandle(dllFileHandle, dllError),
+                     "stores the static TLS DLL in the virtual filesystem");
+
+        std::uint32_t dllModuleHandle = 0U;
+        ok &= expect(runtime.moduleManager().loadLibrary(
+                         "C:\\Apps\\StaticTls.dll",
+                         dllModuleHandle, dllError),
+                     "loads a DLL with static TLS into the process");
+        std::uint32_t dllTlsIndex = 0xFFFFFFFFU;
+        ok &= expect(
+            dllModuleHandle == 0x00600000U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x3050U, dllTlsIndex) &&
+                dllTlsIndex == 1U,
+            "publishes a distinct static TLS index for the loaded DLL");
+        std::uint32_t dllMainTlsValue = 0U;
+        ok &= expect(
+            addressSpace.memory().read32(
+                dllModuleHandle + 0x3070U, dllMainTlsValue) &&
+                dllMainTlsValue == 0xD4C3B2A1U,
+            "runs DllMain with the active TEB and initialized DLL static TLS");
+
+        std::uint32_t primaryDllBlock = 0U;
+        std::uint32_t childDllBlock = 0U;
+        ok &= expect(
+            addressSpace.memory().read32(
+                primaryArray + dllTlsIndex * 4U, primaryDllBlock) &&
+                addressSpace.memory().read32(
+                    childArray + dllTlsIndex * 4U, childDllBlock) &&
+                primaryDllBlock != 0U && childDllBlock != 0U &&
+                primaryDllBlock != childDllBlock,
+            "allocates DLL TLS blocks for every existing guest thread");
+        std::array<std::uint8_t, 8U> primaryDllBytes{};
+        std::array<std::uint8_t, 8U> childDllBytes{};
+        const std::array<std::uint8_t, 8U> expectedDllBytes{
+            0xA1U, 0xB2U, 0xC3U, 0xD4U, 0U, 0U, 0U, 0U
+        };
+        ok &= expect(
+            addressSpace.memory().readBytes(primaryDllBlock, primaryDllBytes) &&
+                addressSpace.memory().readBytes(childDllBlock, childDllBytes) &&
+                primaryDllBytes == expectedDllBytes &&
+                childDllBytes == expectedDllBytes,
+            "copies the DLL TLS template and zero-fill into both thread blocks");
+
         ok &= expect(
             runtime.processEnvironment().threadTebAddress(childHandle) != 0U,
             "keeps the child TEB alive while its thread is running");
@@ -407,8 +507,19 @@ int main() {
             "runs the child thread to termination");
         ok &= expect(
             runtime.processEnvironment().threadTebAddress(childHandle) == 0U &&
-                !addressSpace.memory().canRead(childBlock, 1U),
-            "releases the child TEB and static TLS block on thread exit");
+                !addressSpace.memory().canRead(childBlock, 1U) &&
+                !addressSpace.memory().canRead(childDllBlock, 1U),
+            "releases the child TEB and all main/DLL static TLS blocks on thread exit");
+
+        std::uint32_t dllSlotAfterUnload = 0xFFFFFFFFU;
+        ok &= expect(
+            runtime.moduleManager().freeLibrary(dllModuleHandle, dllError) &&
+                dllError == 0U &&
+                addressSpace.memory().read32(
+                    primaryArray + dllTlsIndex * 4U, dllSlotAfterUnload) &&
+                dllSlotAfterUnload == 0U &&
+                !addressSpace.memory().canRead(primaryDllBlock, 1U),
+            "frees DLL TLS blocks and clears the TEB slot when unloading the DLL");
 
         std::uint32_t releaseError = 0U;
         ok &= expect(
