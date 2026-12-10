@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 namespace wincompat::runtime {
 namespace {
@@ -19,10 +20,6 @@ constexpr std::uint32_t kNoExceptionList = 0xFFFFFFFFU;
 constexpr std::uint32_t kProcessParametersStringOffset = 0x100U;
 constexpr std::size_t kMaximumLoaderModules = 128U;
 constexpr std::uint32_t kMaximumLoaderDataBytes = 1024U * 1024U;
-constexpr std::uint32_t kLoaderEntryStringStart =
-    kGuestPebLdrData32Length +
-    static_cast<std::uint32_t>(kMaximumLoaderModules) *
-        kGuestLdrDataTableEntry32Size;
 constexpr std::size_t kMaximumInputUtf8Bytes = 2048U;
 
 bool validPageAddress(std::uint32_t address) noexcept {
