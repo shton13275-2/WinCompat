@@ -17,6 +17,7 @@ constexpr std::uint32_t kCode = 0x4000U;
 constexpr std::uint32_t kData = 0x5000U;
 constexpr std::uint32_t kPath = 0x5100U;
 constexpr std::uint32_t kUnicodePath = 0x5600U;
+constexpr std::uint32_t kDirectoryPath = 0x5700U;
 constexpr std::uint32_t kWriteBuffer = 0x5300U;
 constexpr std::uint32_t kReadBuffer = 0x5400U;
 constexpr std::uint32_t kBytesRead = 0x5500U;

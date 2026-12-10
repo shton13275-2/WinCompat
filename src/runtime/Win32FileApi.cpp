@@ -708,18 +708,17 @@ bool VirtualFileSystem::createDirectory(
         return false;
     }
 
-    const auto separator = normalized.find_last_of('/');
-    if (separator != std::string::npos) {
-        const auto parent = normalized.substr(0U, separator);
-        const bool rootParent = parent.empty() || parent == "/" ||
-            (parent.size() == 2U && parent[1] == ':');
-        if (!rootParent && !directoryExistsNormalized(parent)) {
-            error = kErrorPathNotFound;
-            return false;
-        }
-    }
-
     try {
+        const auto separator = normalized.find_last_of('/');
+        if (separator != std::string::npos) {
+            const auto parent = normalized.substr(0U, separator);
+            const bool rootParent = parent.empty() || parent == "/" ||
+                (parent.size() == 2U && parent[1] == ':');
+            if (!rootParent && !directoryExistsNormalized(parent)) {
+                error = kErrorPathNotFound;
+                return false;
+            }
+        }
         directories_.insert(std::move(normalized));
         return true;
     } catch (...) {
