@@ -951,7 +951,8 @@ void GuestModuleManager::rollbackLoadedModule(
 bool GuestModuleManager::configureDllEntryExecution(
     cpu::Stack32& stack,
     const GuestApiDispatcher& dispatcher,
-    std::uint64_t instructionLimit) noexcept {
+    std::uint64_t instructionLimit,
+    std::function<std::uint32_t()> fsBaseProvider) noexcept {
     if (memory_ == nullptr || !stack.valid() ||
         !stack.usesMemory(*memory_) || instructionLimit == 0U ||
         instructionLimit > kMaximumDllEntryInstructions) {
@@ -960,6 +961,7 @@ bool GuestModuleManager::configureDllEntryExecution(
     dllEntryStack_ = &stack;
     dllEntryDispatcher_ = &dispatcher;
     dllEntryInstructionLimit_ = instructionLimit;
+    dllEntryFsBaseProvider_ = std::move(fsBaseProvider);
     return true;
 }
 
@@ -1023,6 +1025,15 @@ bool GuestModuleManager::runDllEntryPoint(
 
         cpu::CpuState32 initialState{};
         initialState.eip = module.image.entryPoint;
+        if (dllEntryFsBaseProvider_) {
+            initialState.fsBase = dllEntryFsBaseProvider_();
+            if (initialState.fsBase == 0U) {
+                static_cast<void>(
+                    dllEntryStack_->setStackPointer(savedStackPointer));
+                error = kErrorDllInitFailed;
+                return false;
+            }
+        }
         initialState.registers[
             static_cast<std::size_t>(cpu::Register32::esp)] =
             dllEntryStack_->stackPointer();
