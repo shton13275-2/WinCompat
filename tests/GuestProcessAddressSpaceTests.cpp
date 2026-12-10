@@ -615,16 +615,15 @@ int main() {
         const auto loaderModules = runtime.moduleManager().snapshotLoadedModules();
         std::uint32_t pebLoaderData = 0U;
         std::uint32_t loadOrderFirst = 0U;
-        std::uint32_t loadOrderSecond = 0U;
+        std::uint32_t loadOrderBackward = 0U;
         std::uint32_t loadedMainBase = 0U;
-        std::uint32_t loadedDllBase = 0U;
         std::uint32_t initOrderFirst = 0U;
         const auto expectedMainEntry =
             runtime.processEnvironment().loaderDataAddress() +
             wincompat::runtime::kGuestPebLdrData32Length;
         ok &= expect(
             runtime.processEnvironment().loaderDataInitialized() &&
-                loaderModules.size() == 1U &&
+                loaderModules.empty() &&
                 process.memory().read32(
                     bindingPeb + wincompat::runtime::kGuestPeb32LoaderDataOffset,
                     pebLoaderData) &&
@@ -637,20 +636,19 @@ int main() {
                 loadOrderFirst == expectedMainEntry &&
                 process.memory().read32(loadOrderFirst + 0x18U, loadedMainBase) &&
                 loadedMainBase == process.mainImage().imageBase &&
-                process.memory().read32(loadOrderFirst, loadOrderSecond) &&
-                process.memory().read32(
-                    loadOrderSecond + 0x18U, loadedDllBase) &&
-                loadedDllBase == loaderModules[0U].imageBase &&
+                process.memory().read32(loadOrderFirst, loadOrderBackward) &&
+                loadOrderBackward == pebLoaderData +
+                    wincompat::runtime::kGuestLdrData32InLoadOrderOffset &&
                 process.memory().read32(
                     pebLoaderData +
                         wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
                     initOrderFirst) &&
-                initOrderFirst == loadOrderSecond +
-                    wincompat::runtime::kGuestLdrEntry32InInitializationOrderLinksOffset &&
+                initOrderFirst == pebLoaderData +
+                    wincompat::runtime::kGuestLdrData32InInitializationOrderOffset &&
                 !process.memory().canExecute(
                     pebLoaderData,
                     runtime.processEnvironment().loaderDataSize()),
-            "publishes the main EXE and loaded DLL in the PEB loader lists");
+            publishes the main EXE and empty physical-DLL lists in the PEB loader data);
 
         std::uint32_t releaseError = 0U;
         ok &= expect(runtime.releaseMainExecutableDependencies(
