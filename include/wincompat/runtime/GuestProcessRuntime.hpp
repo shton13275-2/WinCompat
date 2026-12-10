@@ -12,7 +12,10 @@
 #include "wincompat/runtime/Win32ThreadApi.hpp"
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 #include <span>
 #include <string>
 #include <string_view>
@@ -31,6 +34,71 @@ inline constexpr std::size_t kProcessRuntimeApiCount32 =
     kFileWin32ApiCount +
     kModuleWin32ApiCount +
     kThreadWin32ApiCount;
+
+
+inline constexpr std::size_t kGuestStaticTlsMaximumModules32 = 64U;
+inline constexpr std::uint32_t kGuestStaticTlsMaximumBlockBytes32 = 1024U * 1024U;
+
+// Initializes bounded PE32 static TLS data blocks and the per-thread TLS
+// pointer array. This first runtime step covers the main EXE; DLL static TLS
+// and TLS callback dispatch remain separate follow-up work.
+class GuestStaticTlsManager32 {
+public:
+    GuestStaticTlsManager32(
+        cpu::Memory32& memory,
+        GuestMemoryManager& memoryManager) noexcept;
+    ~GuestStaticTlsManager32();
+
+    GuestStaticTlsManager32(const GuestStaticTlsManager32&) = delete;
+    GuestStaticTlsManager32& operator=(const GuestStaticTlsManager32&) = delete;
+
+    [[nodiscard]] bool registerThread(
+        std::uint32_t threadId, std::uint32_t tebAddress, std::uint32_t& error);
+    void releaseThread(std::uint32_t threadId) noexcept;
+    [[nodiscard]] bool registerModule(
+        std::uint32_t imageBase, const pe::TlsDirectory32& directory,
+        std::uint32_t& index, std::uint32_t& error);
+    [[nodiscard]] bool unregisterModule(
+        std::uint32_t imageBase, std::uint32_t& error) noexcept;
+    void clear() noexcept;
+
+    [[nodiscard]] std::uint32_t threadTlsArrayAddress(
+        std::uint32_t threadId) const noexcept;
+    [[nodiscard]] std::uint32_t threadTlsBlockAddress(
+        std::uint32_t threadId, std::uint32_t moduleImageBase) const noexcept;
+    [[nodiscard]] std::uint32_t moduleTlsIndex(
+        std::uint32_t moduleImageBase) const noexcept;
+
+private:
+    struct Module {
+        std::uint32_t imageBase{0U};
+        std::uint32_t indexAddress{0U};
+        std::uint32_t index{0U};
+        std::vector<std::uint8_t> initialData;
+        bool active{false};
+    };
+    struct Thread {
+        std::uint32_t tebAddress{0U};
+        std::uint32_t tlsArrayAddress{0U};
+        std::array<std::uint32_t, kGuestStaticTlsMaximumModules32> blocks{};
+    };
+    struct PendingThreadAllocation {
+        std::uint32_t threadId{0U};
+        std::uint32_t tlsArrayAddress{0U};
+        std::uint32_t blockAddress{0U};
+        bool createdArray{false};
+    };
+
+    [[nodiscard]] bool allocateGuestBlock(
+        std::uint32_t size, std::uint32_t& address) noexcept;
+    void releaseGuestBlock(std::uint32_t address) noexcept;
+
+    cpu::Memory32* memory_{nullptr};
+    GuestMemoryManager* memoryManager_{nullptr};
+    std::uint32_t heapHandle_{0U};
+    std::array<Module, kGuestStaticTlsMaximumModules32> modules_{};
+    std::unordered_map<std::uint32_t, Thread> threads_;
+};
 
 struct GuestProcessRuntimeOptions32 {
     std::uint32_t processId{1U};
@@ -136,6 +204,7 @@ private:
     GuestApiDispatcher dispatcher_;
     Win32ApiEnvironment environment_;
     GuestMemoryManager memoryManager_;
+    GuestStaticTlsManager32 staticTlsManager_;
     GuestSyncObjectManager syncObjects_;
     GuestProcessManager32 processManager_;
     GuestThreadScheduler32 threadScheduler_;
