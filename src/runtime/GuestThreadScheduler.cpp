@@ -799,8 +799,17 @@ bool GuestThreadScheduler32::runUntilConditionAlertableFor(
         }
     };
     const auto dispatchPendingApc = [&]() {
+        const auto stateBeforeApc = waiter->state;
+        if (stateBeforeApc == GuestThreadState32::waiting) {
+            waiter->state = GuestThreadState32::running;
+        }
         bool delivered = false;
-        if (!deliverNextUserApc(state, stack, delivered)) {
+        const bool dispatched = deliverNextUserApc(state, stack, delivered);
+        if (waiter->state == GuestThreadState32::running &&
+            stateBeforeApc == GuestThreadState32::waiting) {
+            waiter->state = GuestThreadState32::waiting;
+        }
+        if (!dispatched) {
             return false;
         }
         ioCompletion = delivered;

@@ -232,6 +232,17 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
+    enum class WaitObjectKind {
+        event,
+        mutex,
+        semaphore,
+        thread
+    };
+    struct WaitObject {
+        std::uint32_t handle{0U};
+        WaitObjectKind kind{WaitObjectKind::thread};
+    };
+
     const auto waitForSingleObjectImpl = [&scheduler, &environment, syncObjects](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack,
         bool extended) {
