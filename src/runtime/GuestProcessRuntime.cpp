@@ -1544,7 +1544,7 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                                     recordDepth >=
                                             kGuestExceptionMaximumNestedRecords32
                                         ? "Nested SEH exception depth limit reached"
-                                        : "Unhandled nested access violation: no outer SEH frame remains");
+                                        : "Nested guest memory access violation is unhandled: no outer SEH frame remains");
                             }
 
                             constexpr std::uint32_t kNestedPacketBytes =

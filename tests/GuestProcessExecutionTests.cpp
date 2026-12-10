@@ -436,6 +436,24 @@ int main() {
             "registers inner, nested-fault, and outer recovery handlers");
 
         const auto execution = runtime.runMainExecutable(addressSpace, 500U);
+        if (!execution.completed()) {
+            std::cerr << "Nested SEH diagnostic: reason="
+                      << static_cast<int>(execution.reason)
+                      << " eip=0x" << std::hex << execution.state.eip
+                      << " esp=0x" << execution.state.registers[
+                          static_cast<std::size_t>(wincompat::cpu::Register32::esp)]
+                      << " stack=0x" << addressSpace.primaryStack()->stackPointer()
+                      << std::dec << " instructions=" << execution.instructionsExecuted
+                      << " error=" << execution.error;
+            if (execution.memoryFault.has_value()) {
+                std::cerr << " faultEip=0x" << std::hex
+                          << execution.memoryFault->instructionAddress
+                          << " faultAddress=0x" << execution.memoryFault->faultAddress
+                          << std::dec << " access="
+                          << static_cast<int>(execution.memoryFault->access);
+            }
+            std::cerr << '\\n';
+        }
         ok &= expect(
             execution.completed() &&
                 execution.state.eip ==
