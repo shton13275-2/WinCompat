@@ -211,11 +211,6 @@ int main() {
         std::uint32_t fullNameBuffer = 0U;
         std::uint32_t mappedImageBase = 0U;
         std::uint32_t mappedImageSize = 0U;
-        const auto mainEntry = ldrAddress +
-            wincompat::runtime::kGuestPebLdrData32Length;
-        const auto dllEntry = mainEntry +
-            wincompat::runtime::kGuestLdrDataTableEntry32Size;
-        const auto mainLoadCount = readU16(memory, mainEntry + 0x38U);
         ok &= expect(
             environment.initializeLoaderData(loaderModules, error) &&
                 error == 0U && environment.loaderDataInitialized() &&
@@ -231,6 +226,11 @@ int main() {
                 memory.read8(ldrAddress + 4U, firstCurrentDirectoryCharacter) &&
                 firstCurrentDirectoryCharacter == 1U,
             "attaches a non-executable PEB_LDR_DATA snapshot to the PEB");
+        const auto mainEntry = ldrAddress +
+            wincompat::runtime::kGuestPebLdrData32Length;
+        const auto dllEntry = mainEntry +
+            wincompat::runtime::kGuestLdrDataTableEntry32Size;
+        const auto mainLoadCount = readU16(memory, mainEntry + 0x38U);
         constexpr std::uint32_t ldrLoadHeadOffset = 0x0CU;
         constexpr std::uint32_t ldrInitHeadOffset = 0x1CU;
         constexpr std::uint32_t ldrEntrySize = 0x3CU;
