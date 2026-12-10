@@ -1701,11 +1701,19 @@ bool GuestProcessRuntime32::dispatchChildThreadAccessViolation(
             return outcome.reason == cpu::StopReason::instructionLimit;
         }
 
+        if (totalInstructions >= instructionBudget) {
+            execution.state = outcome.state;
+            execution.reason = cpu::StopReason::instructionLimit;
+            execution.instructionsExecuted = totalInstructions;
+            execution.memoryFault.reset();
+            execution.error.clear();
+            return true;
+        }
+
         execution = run32WithApiDispatch(
             *memory_, stack, codeRegions, outcome.state, dispatcher_,
             kGuestThreadReturnAddress,
-            totalInstructions < instructionBudget
-                ? instructionBudget - totalInstructions : 1U);
+            instructionBudget - totalInstructions);
         totalInstructions += execution.instructionsExecuted;
         execution.instructionsExecuted = totalInstructions;
     }
