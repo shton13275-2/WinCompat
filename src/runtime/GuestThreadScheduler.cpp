@@ -38,9 +38,9 @@ GuestThreadScheduler32::GuestThreadScheduler32(
     std::uint32_t firstStackBase)
     : memory_(&memory),
       dispatcher_(&dispatcher),
-      primaryThreadId_(primaryThreadId == 0U ? 1U : primaryThreadId),
-      currentThreadId_(primaryThreadId_),
-      nextStackBase_(firstStackBase) {
+      nextStackBase_(firstStackBase),
+      currentThreadId_(primaryThreadId == 0U ? 1U : primaryThreadId),
+      primaryThreadId_(primaryThreadId == 0U ? 1U : primaryThreadId) {
     if (codeRegions.empty() ||
         codeRegions.size() > kMaximumExecutableRegions) {
         initializationError_ =
