@@ -51,6 +51,79 @@ void writeLittleEndian32(
 
 } // namespace
 
+
+bool unwindGuestSehChainToStackPointer32(
+    cpu::Memory32& memory,
+    std::uint32_t tebAddress,
+    std::uint32_t restoredStackPointer,
+    std::size_t& removedFrames,
+    std::string& error) {
+    removedFrames = 0U;
+    error.clear();
+
+    std::uint32_t stackBase = 0U;
+    std::uint32_t stackLimit = 0U;
+    if (tebAddress == 0U ||
+        !memory.read32(
+            tebAddress + kGuestTeb32StackBaseOffset, stackBase) ||
+        !memory.read32(
+            tebAddress + kGuestTeb32StackLimitOffset, stackLimit) ||
+        stackLimit >= stackBase ||
+        restoredStackPointer < stackLimit ||
+        restoredStackPointer > stackBase ||
+        (restoredStackPointer & 3U) != 0U) {
+        error = "The restored stack pointer is outside the active TEB stack bounds";
+        return false;
+    }
+
+    const auto chain = inspectGuestSehChain32(memory, tebAddress);
+    if (!chain.valid()) {
+        error = "The active SEH chain is invalid: " + chain.error;
+        return false;
+    }
+
+    // The newest registration is at the head and stack frames grow toward
+    // lower addresses. A restored ESP above a record means that record's
+    // storage has been abandoned and it must no longer be reachable.
+    bool retainedFrameSeen = false;
+    std::uint32_t newHead = kGuestSehNoExceptionList32;
+    for (std::size_t index = 0U; index < chain.frameCount; ++index) {
+        const auto& frame = chain.frames[index];
+        const auto frameEnd =
+            static_cast<std::uint64_t>(frame.frameAddress) +
+            2U * sizeof(std::uint32_t);
+        if (frame.frameAddress < restoredStackPointer) {
+            if (frameEnd > restoredStackPointer) {
+                error = "The restored stack pointer overlaps an SEH registration record";
+                removedFrames = 0U;
+                return false;
+            }
+            if (retainedFrameSeen) {
+                error = "The SEH chain is not ordered by descending stack lifetime";
+                removedFrames = 0U;
+                return false;
+            }
+            ++removedFrames;
+            continue;
+        }
+        if (!retainedFrameSeen) {
+            newHead = frame.frameAddress;
+            retainedFrameSeen = true;
+        }
+    }
+
+    if (removedFrames == 0U) {
+        return true;
+    }
+    if (!memory.write32(
+            tebAddress + kGuestTeb32ExceptionListOffset, newHead)) {
+        removedFrames = 0U;
+        error = "Could not update the TEB exception-list head";
+        return false;
+    }
+    return true;
+}
+
 GuestSehChainResult32 inspectGuestSehChain32(
     const cpu::Memory32& memory,
     std::uint32_t tebAddress,
