@@ -376,12 +376,12 @@ int main() {
                   << " state=" << static_cast<int>(apcTargetInfo.state)
                   << " exitCode=" << apcTargetInfo.exitCode
                   << " lastError=" << environment.lastError()
-                  << " threadError=" << threadError << '\\n';
+                  << " threadError=" << threadError << '\n';
         if (!apcWaitResult.error.empty()) {
-            std::cerr << "APC wait error: " << apcWaitResult.error << '\\n';
+            std::cerr << "APC wait error: " << apcWaitResult.error << '\n';
         }
         if (!apcTargetInfo.error.empty()) {
-            std::cerr << "APC thread error: " << apcTargetInfo.error << '\\n';
+            std::cerr << "APC thread error: " << apcTargetInfo.error << '\n';
         }
     }
     ok &= expect(apcWaitResult.completed() &&
