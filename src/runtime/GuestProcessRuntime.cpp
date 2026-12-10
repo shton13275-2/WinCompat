@@ -679,6 +679,15 @@ bool GuestProcessRuntime32::initialize() {
             // Process termination uses DLL_PROCESS_DETACH rather than
             // per-thread DLL_THREAD_DETACH notifications.
             if (!dispatcher_.processTerminationRequested()) {
+                if (mainExecutableAddressSpace_ != nullptr &&
+                    mainTlsCallbacksInitialized_) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runMainTlsCallbacks(
+                        *mainExecutableAddressSpace_, kDllThreadDetach,
+                        threadId, ignoredError));
+                }
+                // Main EXE callbacks were attached after DLL callbacks, so
+                // detach the EXE first and DLLs second.
                 moduleManager_.notifyThreadDetached(threadId);
             }
             environment_.setThreadId(previousThreadId);
