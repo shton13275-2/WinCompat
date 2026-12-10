@@ -16,6 +16,7 @@ constexpr std::uint32_t kIat = 0x3000U;
 constexpr std::uint32_t kCode = 0x4000U;
 constexpr std::uint32_t kData = 0x5000U;
 constexpr std::uint32_t kPath = 0x5100U;
+constexpr std::uint32_t kUnicodePath = 0x5600U;
 constexpr std::uint32_t kWriteBuffer = 0x5300U;
 constexpr std::uint32_t kReadBuffer = 0x5400U;
 constexpr std::uint32_t kBytesRead = 0x5500U;
@@ -115,18 +116,19 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 6U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 7U,
                  "installs six file APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
+    const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
     const auto readFile = resolve(registry, "kernel32.dll", "ReadFile");
     const auto writeFile = resolve(registry, "kernel32.dll", "WriteFile");
     const auto closeHandle = resolve(registry, "kernelbase.dll", "CloseHandle");
     const auto getFileSize = resolve(registry, "kernel32.dll", "GetFileSize");
     const auto setFilePointer =
         resolve(registry, "kernel32.dll", "SetFilePointer");
-    ok &= expect(createFile && readFile && writeFile && closeHandle &&
-                     getFileSize && setFilePointer,
+    ok &= expect(createFile && createFileW && readFile && writeFile &&
+                     closeHandle && getFileSize && setFilePointer,
                  "registers file APIs in kernel32 and kernelbase");
 
     const char path[] = "C:\\Data\\Test.txt";
@@ -271,6 +273,88 @@ int main() {
     ok &= expect(fileSystem.fileCount() == 1U &&
                      fileSystem.openHandleCount() == 0U,
                  "finishes with one persistent virtual file and no open handles");
+
+    // CreateFileW receives UTF-16LE guest memory and stores normalized UTF-8
+    // paths in the virtual filesystem without dropping non-ASCII characters.
+    const std::u16string unicodePath = u"C:\\資料\\テスト.txt";
+    std::vector<std::uint8_t> unicodePathBytes;
+    unicodePathBytes.reserve((unicodePath.size() + 1U) * 2U);
+    for (const char16_t unit : unicodePath) {
+        unicodePathBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+        unicodePathBytes.push_back(static_cast<std::uint8_t>(
+            (static_cast<std::uint16_t>(unit) >> 8U) & 0xFFU));
+    }
+    unicodePathBytes.push_back(0U);
+    unicodePathBytes.push_back(0U);
+    ok &= expect(memory.writeBytes(kUnicodePath, unicodePathBytes),
+                 "writes a UTF-16LE guest file path");
+
+    result = invoke(
+        memory, stack, dispatcher, createFileW,
+        {kUnicodePath, runtime::kGenericRead | runtime::kGenericWrite,
+         0U, 0U, runtime::kCreateAlways, 0U, 0U});
+    const auto unicodeHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     unicodeHandle != runtime::kInvalidFileHandle,
+                 "CreateFileW creates a file with a non-ASCII path");
+    result = invoke(
+        memory, stack, dispatcher, writeFile,
+        {unicodeHandle, kWriteBuffer, static_cast<std::uint32_t>(payload.size()),
+         kBytesRead, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "WriteFile writes data to a file created through CreateFileW");
+
+    std::vector<std::uint8_t> unicodeFileBytes;
+    std::string normalizedUnicodePath;
+    const std::string expectedUnicodeUtf8Path = "C:\\資料\\テスト.txt";
+    ok &= expect(fileSystem.readWholeFile(
+                     expectedUnicodeUtf8Path, unicodeFileBytes,
+                     normalizedUnicodePath) &&
+                     unicodeFileBytes ==
+                         std::vector<std::uint8_t>(payload.begin(), payload.end()) &&
+                     normalizedUnicodePath == "c:/資料/テスト.txt",
+                 "stores the Unicode path as UTF-8 and preserves file contents");
+
+    result = invoke(memory, stack, dispatcher, closeHandle, {unicodeHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes the Unicode file handle");
+    result = invoke(
+        memory, stack, dispatcher, createFileW,
+        {kUnicodePath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    const auto reopenedUnicodeHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     reopenedUnicodeHandle != runtime::kInvalidFileHandle,
+                 "CreateFileW reopens an existing Unicode path");
+    result = invoke(
+        memory, stack, dispatcher, getFileSize,
+        {reopenedUnicodeHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == payload.size(),
+                 "GetFileSize works on a Unicode file path");
+    result = invoke(
+        memory, stack, dispatcher, closeHandle, {reopenedUnicodeHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes the reopened Unicode file handle");
+
+    const std::array<std::uint8_t, 4U> invalidSurrogate{
+        0x00U, 0xD8U, 0x00U, 0x00U
+    };
+    ok &= expect(memory.writeBytes(kUnicodePath, invalidSurrogate),
+                 "writes a malformed UTF-16 path");
+    result = invoke(
+        memory, stack, dispatcher, createFileW,
+        {kUnicodePath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kInvalidFileHandle &&
+                     environment.lastError() ==
+                         runtime::kWin32ErrorInvalidParameter,
+                 "CreateFileW rejects an unpaired UTF-16 surrogate");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

@@ -36,7 +36,7 @@ inline constexpr std::uint32_t kErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kErrorFileExists = 80U;
 inline constexpr std::uint32_t kErrorAlreadyExists = 183U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
-inline constexpr std::size_t kFileWin32ApiCount = 6U;
+inline constexpr std::size_t kFileWin32ApiCount = 7U;
 
 // A bounded, in-memory file namespace for guest processes. Paths are
 // case-insensitive and never resolve to host filesystem paths.
