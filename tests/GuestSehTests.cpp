@@ -272,7 +272,7 @@ int main() {
     const std::array<wincompat::runtime::GuestCodeRegion32, 1U>
         handlerRegions{{{codeBase, 0x1000U}}};
 
-    const auto installHandlerCode = [&memory, codeBase](
+    const auto installHandlerCode = [&memory](
         const std::uint8_t* code, std::size_t size) {
         if (!memory.protect(
                 codeBase, 0x1000U,
