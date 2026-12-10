@@ -22,7 +22,7 @@ bool expect(bool condition, const char* message) {
 
 int main() {
     bool ok = true;
-    Memory32 memory(64U * 1024U);
+    Memory32 memory(128U * 1024U);
     Stack32 stack(memory, 0x70000000U, 0x10000U);
     ok &= expect(stack.valid(), "maps a primary guest stack");
 
