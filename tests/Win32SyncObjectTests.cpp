@@ -347,6 +347,54 @@ int main() {
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "the new owner can release an abandoned mutex");
 
+    const auto multipleWait = resolveAddress(registry, "WaitForMultipleObjects");
+    ok &= expect(multipleWait != 0U,
+                 "resolves WaitForMultipleObjects");
+    result = invoke(
+        memory, callerStack, dispatcher, createEvent, {0U, 1U, 1U, 0U});
+    const auto multipleWaitEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed(), "creates a signaled event for multi-wait");
+    result = invoke(
+        memory, callerStack, dispatcher, createMutex, {0U, 0U, 0U});
+    const auto multipleWaitMutex = reg(result.state, Register32::eax);
+    ok &= expect(result.completed(), "creates an available mutex for multi-wait");
+    ok &= expect(memory.write32(kOutputAddress, multipleWaitEvent) &&
+                     memory.write32(kOutputAddress + 4U, multipleWaitMutex),
+                 "writes event and mutex handles to the guest wait array");
+
+    result = invoke(
+        memory, callerStack, dispatcher, multipleWait,
+        {2U, kOutputAddress, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "wait-any returns the lowest-index signaled object");
+
+    result = invoke(
+        memory, callerStack, dispatcher, multipleWait,
+        {2U, kOutputAddress, 1U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "wait-all acquires both a signaled event and available mutex");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseMutex, {multipleWaitMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "releases the mutex acquired by wait-all");
+
+    ok &= expect(memory.write32(kOutputAddress, multipleWaitEvent) &&
+                     memory.write32(kOutputAddress + 4U, multipleWaitEvent),
+                 "prepares a duplicate-handle wait array");
+    result = invoke(
+        memory, callerStack, dispatcher, multipleWait,
+        {2U, kOutputAddress, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitFailed &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorInvalidParameter,
+                 "rejects duplicate handles in WaitForMultipleObjects");
+
     result = invoke(memory, callerStack, dispatcher, closeHandle, {ownedMutex});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "CloseHandle closes mutex objects through shared routing");
