@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, parse normal import tables for both formats, map PE32 x86 images into bounded guest memory, apply PE32 HIGHLOW base relocations, bind PE32 imports to registered guest API thunk addresses, resolve forwarded PE exports by name or ordinal (including chains), and dispatch explicitly registered guest API handlers. Its bounded x86 interpreter can now fetch instructions from executable guest memory and supports CALL/RET. It has an initial set of fifty-four Win32 APIs and can map supported PE32 DLLs from the guest virtual filesystem, recursively load dependencies, and run bounded DLL initialization entry points when an execution context is configured, but it does not yet load or run arbitrary Windows applications.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, parse normal import tables for both formats, map PE32 x86 images into bounded guest memory, apply PE32 HIGHLOW base relocations, bind PE32 imports to registered guest API thunk addresses, resolve forwarded PE exports by name or ordinal (including chains), and dispatch explicitly registered guest API handlers. Its bounded x86 interpreter can now fetch instructions from executable guest memory and supports CALL/RET. It has an initial set of sixty-three Win32 APIs and can map supported PE32 DLLs from the guest virtual filesystem, recursively load dependencies, and run bounded DLL initialization entry points when an execution context is configured, but it does not yet load or run arbitrary Windows applications.
 
 ## Goals
 
