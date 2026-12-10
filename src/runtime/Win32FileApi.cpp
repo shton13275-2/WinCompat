@@ -726,7 +726,7 @@ Win32ApiInstallResult registerFileWin32Apis(
             closed = threadScheduler->closeThread(handle, error);
         }
         if (!closed && syncObjects != nullptr) {
-            closed = syncObjects->closeEvent(handle, error);
+            closed = syncObjects->closeHandle(handle, error);
         }
         if (!closed) {
             environment.setLastError(error);
