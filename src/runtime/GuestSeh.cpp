@@ -732,6 +732,10 @@ GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
     invocation.state = execution.state;
     invocation.instructionsExecuted = execution.instructionsExecuted;
     invocation.memoryFault = execution.memoryFault;
+    if (execution.reason == cpu::StopReason::memoryAccessViolation &&
+        execution.memoryFault.has_value()) {
+        invocation.interruptedState = execution.state;
+    }
 
     if (execution.reason != cpu::StopReason::completed ||
         execution.state.eip != kGuestSehHandlerReturnAddress32) {
@@ -808,6 +812,182 @@ GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
         return fail(
             GuestSehHandlerInvokeStatus32::invalidDisposition,
             "The x86 SEH handler returned an invalid EXCEPTION_DISPOSITION");
+    }
+
+    invocation.status = GuestSehHandlerInvokeStatus32::success;
+    invocation.error.clear();
+    return invocation;
+}
+
+
+
+GuestSehHandlerInvokeResult32 resumeGuestSehHandler32(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    std::uint32_t tebAddress,
+    const GuestSehHandlerInvokeResult32& interruptedInvocation,
+    cpu::CpuState32 resumedState,
+    std::span<const GuestCodeRegion32> codeRegions,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit) {
+    auto invocation = interruptedInvocation;
+    invocation.instructionsExecuted = 0U;
+    invocation.memoryFault.reset();
+    invocation.interruptedState.reset();
+    invocation.error.clear();
+
+    const auto fail = [&invocation](
+        GuestSehHandlerInvokeStatus32 status,
+        std::string message) {
+        invocation.status = status;
+        invocation.error = std::move(message);
+        return invocation;
+    };
+
+    if (interruptedInvocation.status !=
+            GuestSehHandlerInvokeStatus32::guestMemoryFault ||
+        !interruptedInvocation.memoryFault.has_value() ||
+        !interruptedInvocation.interruptedState.has_value() ||
+        tebAddress == 0U || codeRegions.empty() ||
+        codeRegions.size() > 4096U || instructionLimit == 0U ||
+        instructionLimit > kGuestSehHandlerMaximumInstructionLimit32 ||
+        !stack.valid() || !stack.usesMemory(memory) ||
+        interruptedInvocation.dispatcherStateAddress < stack.base() ||
+        interruptedInvocation.dispatcherStateAddress >
+            std::numeric_limits<std::uint32_t>::max() - 4U ||
+        !memory.canRead(interruptedInvocation.dispatcherStateAddress, 4U)) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidInput,
+            "The interrupted SEH handler state or resume parameters are invalid");
+    }
+
+    const auto originalStackPointer =
+        interruptedInvocation.dispatcherStateAddress + 4U;
+    if (originalStackPointer < stack.base() ||
+        originalStackPointer > stack.top() ||
+        (originalStackPointer & 3U) != 0U) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The interrupted SEH handler's original stack pointer is invalid");
+    }
+
+    const auto resumedEsp = resumedState.registers[
+        static_cast<std::size_t>(cpu::Register32::esp)];
+    const bool executableResume = std::any_of(
+        codeRegions.begin(), codeRegions.end(),
+        [resumedState](const GuestCodeRegion32& region) {
+            const auto end =
+                static_cast<std::uint64_t>(region.base) + region.size;
+            return region.size != 0U && resumedState.eip >= region.base &&
+                static_cast<std::uint64_t>(resumedState.eip) < end;
+        });
+    if (!executableResume || !memory.canExecute(resumedState.eip, 1U) ||
+        resumedEsp < stack.base() || resumedEsp > originalStackPointer ||
+        (resumedEsp & 3U) != 0U ||
+        !stack.setStackPointer(resumedEsp)) {
+        static_cast<void>(stack.setStackPointer(originalStackPointer));
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The nested CONTEXT does not resume inside the interrupted handler stack and code");
+    }
+
+    resumedState.fsBase = tebAddress;
+    const auto execution = run32WithApiDispatch(
+        memory, stack, codeRegions, resumedState, dispatcher,
+        kGuestSehHandlerReturnAddress32, instructionLimit);
+    invocation.state = execution.state;
+    invocation.instructionsExecuted = execution.instructionsExecuted;
+    invocation.memoryFault = execution.memoryFault;
+
+    const auto restoreStack = [&]() {
+        if (!stack.setStackPointer(originalStackPointer)) {
+            invocation.status = GuestSehHandlerInvokeStatus32::stackFault;
+            invocation.error =
+                "Could not restore the interrupted handler stack after nested dispatch";
+            return false;
+        }
+        invocation.state.registers[
+            static_cast<std::size_t>(cpu::Register32::esp)] =
+            originalStackPointer;
+        return true;
+    };
+
+    if (execution.reason != cpu::StopReason::completed ||
+        execution.state.eip != kGuestSehHandlerReturnAddress32) {
+        auto status =
+            execution.reason == cpu::StopReason::instructionLimit
+                ? GuestSehHandlerInvokeStatus32::instructionLimit
+                : GuestSehHandlerInvokeStatus32::executionFailed;
+        if (execution.reason == cpu::StopReason::memoryAccessViolation &&
+            execution.memoryFault.has_value()) {
+            status = GuestSehHandlerInvokeStatus32::guestMemoryFault;
+            invocation.interruptedState = execution.state;
+        }
+        const auto message = execution.error.empty()
+            ? (status == GuestSehHandlerInvokeStatus32::guestMemoryFault
+                   ? "The resumed SEH handler raised another memory access violation"
+                   : "The resumed SEH handler did not return normally")
+            : execution.error;
+        static_cast<void>(restoreStack());
+        invocation.status = status;
+        invocation.error = message;
+        return invocation;
+    }
+
+    const auto cdeclStackPointer =
+        static_cast<std::uint64_t>(originalStackPointer) - 20U;
+    const auto stdcallStackPointer =
+        static_cast<std::uint64_t>(originalStackPointer) - 4U;
+    const auto finalStackPointer = stack.stackPointer();
+    if (finalStackPointer != cdeclStackPointer &&
+        finalStackPointer != stdcallStackPointer) {
+        static_cast<void>(restoreStack());
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The resumed SEH handler returned with an unexpected guest stack pointer");
+    }
+
+    if (!memory.read32(
+            interruptedInvocation.dispatcherStateAddress,
+            invocation.dispatcherValue)) {
+        static_cast<void>(restoreStack());
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The resumed handler dispatcher-state slot could not be read");
+    }
+    if (!restoreStack()) {
+        return invocation;
+    }
+
+    invocation.rawDisposition = execution.state.registers[
+        static_cast<std::size_t>(cpu::Register32::eax)];
+    switch (invocation.rawDisposition) {
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::continueExecution):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::continueExecution;
+        break;
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::continueSearch):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::continueSearch;
+        break;
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::nestedException):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::nestedException;
+        break;
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::collidedUnwind):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::collidedUnwind;
+        break;
+    default:
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidDisposition,
+            "The resumed SEH handler returned an invalid EXCEPTION_DISPOSITION (EAX=" +
+                std::to_string(invocation.rawDisposition) + ", EIP=" +
+                std::to_string(execution.state.eip) + ")");
     }
 
     invocation.status = GuestSehHandlerInvokeStatus32::success;

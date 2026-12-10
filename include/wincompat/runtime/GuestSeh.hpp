@@ -207,6 +207,7 @@ struct GuestSehHandlerInvokeResult32 {
     cpu::CpuState32 state{};
     std::uint64_t instructionsExecuted{0U};
     std::optional<cpu::MemoryAccessFault32> memoryFault;
+    std::optional<cpu::CpuState32> interruptedState;
     std::string error;
 
     [[nodiscard]] bool succeeded() const noexcept {
@@ -252,6 +253,19 @@ struct GuestSehUnwindExecutionResult32 {
     const GuestExceptionPacket32& packet,
     std::span<const GuestCodeRegion32> codeRegions,
     cpu::CpuState32 initialState,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit = 10000U);
+
+// Continues a handler after a nested exception handler has repaired the
+// interrupted CONTEXT. The original synthetic return and dispatcher slot are
+// preserved; the temporary nested call stack is unwound before returning.
+[[nodiscard]] GuestSehHandlerInvokeResult32 resumeGuestSehHandler32(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    std::uint32_t tebAddress,
+    const GuestSehHandlerInvokeResult32& interruptedInvocation,
+    cpu::CpuState32 resumedState,
+    std::span<const GuestCodeRegion32> codeRegions,
     const GuestApiDispatcher& dispatcher,
     std::uint64_t instructionLimit = 10000U);
 

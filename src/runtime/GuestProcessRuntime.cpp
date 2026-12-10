@@ -1376,146 +1376,357 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                     "Could not inspect the active guest SEH chain: " + chain.error);
             }
 
-            bool resumedExecution = false;
-            bool handlerFailed = false;
-            for (std::size_t frameIndex = 0U;
-                 frameIndex < chain.frameCount; ++frameIndex) {
-                if (totalInstructions >= instructionLimit) {
-                    execution.reason = cpu::StopReason::instructionLimit;
-                    execution.error =
-                        "Main executable instruction budget exhausted during SEH dispatch";
-                    handlerFailed = true;
-                    break;
-                }
-                const auto remainingInstructions =
-                    instructionLimit - totalInstructions;
-                const auto handlerLimit = std::min(
-                    remainingInstructions,
-                    kGuestSehHandlerMaximumInstructionLimit32);
-                const auto invocation = invokeGuestSehHandler32(
-                    *memory_, *primaryStack_, tebAddress,
-                    chain.frames[frameIndex], packet, executableRegions,
-                    execution.state, dispatcher_, handlerLimit);
-                totalInstructions += invocation.instructionsExecuted;
 
-                if (!invocation.succeeded()) {
-                    execution.state = invocation.state;
-                    if (invocation.status ==
-                            GuestSehHandlerInvokeStatus32::guestMemoryFault &&
-                        invocation.memoryFault.has_value()) {
-                        execution.reason = cpu::StopReason::memoryAccessViolation;
-                        execution.memoryFault = invocation.memoryFault;
-                        execution.error =
-                            "Nested guest memory access violation inside an SEH handler: " +
-                            invocation.error;
-                    } else {
-                        execution.reason = cpu::StopReason::apiDispatchFailed;
-                        execution.error =
-                            "Guest SEH handler invocation failed: " + invocation.error;
+            struct SehDispatchOutcome {
+                bool resumed{false};
+                cpu::CpuState32 state{};
+                cpu::StopReason reason{cpu::StopReason::memoryAccessViolation};
+                bool hasMemoryFault{false};
+                cpu::MemoryAccessFault32 memoryFault{};
+                std::string error;
+            };
+
+            const auto readResumeContext =
+                [this, &executableRegions, tebAddress](
+                    const GuestExceptionPacket32& activePacket,
+                    const cpu::CpuState32& faultState,
+                    cpu::CpuState32& resumedState,
+                    std::string& contextError) {
+                    constexpr std::array<
+                        std::pair<std::size_t, std::uint32_t>, 8U>
+                        kContextRegisterOffsets{{
+                            {static_cast<std::size_t>(cpu::Register32::edi), 156U},
+                            {static_cast<std::size_t>(cpu::Register32::esi), 160U},
+                            {static_cast<std::size_t>(cpu::Register32::ebx), 164U},
+                            {static_cast<std::size_t>(cpu::Register32::edx), 168U},
+                            {static_cast<std::size_t>(cpu::Register32::ecx), 172U},
+                            {static_cast<std::size_t>(cpu::Register32::eax), 176U},
+                            {static_cast<std::size_t>(cpu::Register32::ebp), 180U},
+                            {static_cast<std::size_t>(cpu::Register32::esp), 196U}
+                        }};
+                    resumedState = faultState;
+                    for (const auto& [registerIndex, offset] :
+                         kContextRegisterOffsets) {
+                        std::uint32_t value = 0U;
+                        if (!memory_->read32(
+                                activePacket.contextAddress + offset, value)) {
+                            contextError =
+                                "The guest SEH handler left an unreadable x86 CONTEXT register";
+                            return false;
+                        }
+                        resumedState.registers[registerIndex] = value;
                     }
-                    handlerFailed = true;
-                    break;
-                }
-                if (invocation.disposition ==
-                    GuestSehHandlerDisposition32::continueSearch) {
-                    continue;
-                }
-                if (invocation.disposition !=
-                    GuestSehHandlerDisposition32::continueExecution) {
-                    execution.state = invocation.state;
-                    execution.reason = cpu::StopReason::apiDispatchFailed;
-                    execution.error =
-                        "Nested exceptions and collided unwinds are not implemented";
-                    handlerFailed = true;
-                    break;
-                }
 
-                // A handler may edit CONTEXT to recover. Accept only an EIP
-                // in executable guest memory and an ESP inside this process stack.
-                constexpr std::array<std::pair<std::size_t, std::uint32_t>, 8U>
-                    kContextRegisterOffsets{{
-                        {static_cast<std::size_t>(cpu::Register32::edi), 156U},
-                        {static_cast<std::size_t>(cpu::Register32::esi), 160U},
-                        {static_cast<std::size_t>(cpu::Register32::ebx), 164U},
-                        {static_cast<std::size_t>(cpu::Register32::edx), 168U},
-                        {static_cast<std::size_t>(cpu::Register32::ecx), 172U},
-                        {static_cast<std::size_t>(cpu::Register32::eax), 176U},
-                        {static_cast<std::size_t>(cpu::Register32::ebp), 180U},
-                        {static_cast<std::size_t>(cpu::Register32::esp), 196U}
-                    }};
-                auto resumedState = execution.state;
-                bool contextReadable = true;
-                for (const auto& [registerIndex, offset] :
-                     kContextRegisterOffsets) {
-                    std::uint32_t value = 0U;
-                    if (!memory_->read32(contextAddress + offset, value)) {
-                        contextReadable = false;
-                        break;
+                    std::uint32_t resumedEip = 0U;
+                    std::uint32_t resumedEflags = 0U;
+                    if (!memory_->read32(
+                            activePacket.contextAddress + 184U, resumedEip) ||
+                        !memory_->read32(
+                            activePacket.contextAddress + 192U, resumedEflags)) {
+                        contextError =
+                            "The guest SEH handler left an unreadable x86 CONTEXT control state";
+                        return false;
                     }
-                    resumedState.registers[registerIndex] = value;
-                }
-                std::uint32_t resumedEip = 0U;
-                std::uint32_t resumedEflags = 0U;
-                if (!contextReadable ||
-                    !memory_->read32(contextAddress + 184U, resumedEip) ||
-                    !memory_->read32(contextAddress + 192U, resumedEflags)) {
-                    execution.reason = cpu::StopReason::apiDispatchFailed;
-                    execution.error =
-                        "The guest SEH handler left an unreadable x86 CONTEXT";
-                    handlerFailed = true;
-                    break;
-                }
 
-                const auto resumedEsp = resumedState.registers[
-                    static_cast<std::size_t>(cpu::Register32::esp)];
-                const bool executableResume = std::any_of(
-                    executableRegions.begin(), executableRegions.end(),
-                    [resumedEip](const GuestCodeRegion32& region) {
-                        const auto end =
-                            static_cast<std::uint64_t>(region.base) + region.size;
-                        return resumedEip >= region.base &&
-                               static_cast<std::uint64_t>(resumedEip) < end;
-                    });
-                if (!executableResume || !memory_->canExecute(resumedEip, 1U) ||
-                    resumedEsp < primaryStack_->base() ||
-                    resumedEsp > primaryStack_->top() ||
-                    (resumedEsp & 3U) != 0U ||
-                    !primaryStack_->setStackPointer(resumedEsp)) {
-                    execution.reason = cpu::StopReason::apiDispatchFailed;
-                    execution.error =
-                        "The guest SEH handler supplied an invalid CONTEXT resume address or stack";
-                    handlerFailed = true;
-                    break;
-                }
+                    const auto resumedEsp = resumedState.registers[
+                        static_cast<std::size_t>(cpu::Register32::esp)];
+                    const bool executableResume = std::any_of(
+                        executableRegions.begin(), executableRegions.end(),
+                        [resumedEip](const GuestCodeRegion32& region) {
+                            const auto end =
+                                static_cast<std::uint64_t>(region.base) +
+                                region.size;
+                            return region.size != 0U &&
+                                resumedEip >= region.base &&
+                                static_cast<std::uint64_t>(resumedEip) < end;
+                        });
+                    if (!executableResume ||
+                        !memory_->canExecute(resumedEip, 1U) ||
+                        resumedEsp < primaryStack_->base() ||
+                        resumedEsp > primaryStack_->top() ||
+                        (resumedEsp & 3U) != 0U ||
+                        !primaryStack_->setStackPointer(resumedEsp)) {
+                        contextError =
+                            "The guest SEH handler supplied an invalid CONTEXT resume address or stack";
+                        return false;
+                    }
 
-                constexpr std::uint32_t kRestorableEflags =
-                    cpu::flags::carry | cpu::flags::parity |
-                    cpu::flags::auxiliaryCarry | cpu::flags::zero |
-                    cpu::flags::sign | cpu::flags::overflow;
-                resumedState.eip = resumedEip;
-                resumedState.eflags =
-                    (resumedEflags & kRestorableEflags) | cpu::flags::reserved;
-                resumedState.fsBase = tebAddress;
-                execution.state = resumedState;
-                execution.memoryFault.reset();
-                execution.error.clear();
-                resumedExecution = true;
-                break;
-            }
+                    constexpr std::uint32_t kRestorableEflags =
+                        cpu::flags::carry | cpu::flags::parity |
+                        cpu::flags::auxiliaryCarry | cpu::flags::zero |
+                        cpu::flags::sign | cpu::flags::overflow;
+                    resumedState.eip = resumedEip;
+                    resumedState.eflags =
+                        (resumedEflags & kRestorableEflags) |
+                        cpu::flags::reserved;
+                    resumedState.fsBase = tebAddress;
+                    contextError.clear();
+                    return true;
+                };
 
+            const auto dispatchException =
+                [&](auto&& self,
+                    const GuestExceptionPacket32& activePacket,
+                    std::size_t firstFrameIndex,
+                    const cpu::CpuState32& faultState,
+                    const cpu::MemoryAccessFault32& activeFault,
+                    std::size_t recordDepth) -> SehDispatchOutcome {
+                    const auto failure = [](
+                        cpu::StopReason reason,
+                        const cpu::CpuState32& state,
+                        const cpu::MemoryAccessFault32* memoryFault,
+                        std::string message) {
+                        SehDispatchOutcome result{};
+                        result.reason = reason;
+                        result.state = state;
+                        result.error = std::move(message);
+                        if (memoryFault != nullptr) {
+                            result.hasMemoryFault = true;
+                            result.memoryFault = *memoryFault;
+                        }
+                        return result;
+                    };
+
+                    if (firstFrameIndex > chain.frameCount) {
+                        return failure(
+                            cpu::StopReason::apiDispatchFailed, faultState,
+                            &activeFault,
+                            "The nested SEH dispatcher received an invalid frame index");
+                    }
+
+                    for (std::size_t frameIndex = firstFrameIndex;
+                         frameIndex < chain.frameCount; ++frameIndex) {
+                        if (totalInstructions >= instructionLimit) {
+                            return failure(
+                                cpu::StopReason::instructionLimit, faultState,
+                                nullptr,
+                                "The global instruction budget was exhausted during nested SEH dispatch");
+                        }
+
+                        const auto remaining =
+                            instructionLimit - totalInstructions;
+                        const auto handlerLimit = std::min(
+                            remaining,
+                            kGuestSehHandlerMaximumInstructionLimit32);
+                        auto invocation = invokeGuestSehHandler32(
+                            *memory_, *primaryStack_, tebAddress,
+                            chain.frames[frameIndex], activePacket,
+                            executableRegions, faultState, dispatcher_,
+                            handlerLimit);
+                        totalInstructions += invocation.instructionsExecuted;
+
+                        // A handler fault becomes a child exception packet.
+                        // Search starts after the frame whose handler faulted.
+                        while (invocation.status ==
+                                   GuestSehHandlerInvokeStatus32::guestMemoryFault &&
+                               invocation.memoryFault.has_value() &&
+                               invocation.interruptedState.has_value()) {
+                            const auto interruptedState =
+                                *invocation.interruptedState;
+                            const auto interruptedEsp = interruptedState.registers[
+                                static_cast<std::size_t>(cpu::Register32::esp)];
+                            const auto interruptedOriginalStack =
+                                static_cast<std::uint64_t>(
+                                    invocation.dispatcherStateAddress) + 4U;
+
+                            if (recordDepth >=
+                                    kGuestExceptionMaximumNestedRecords32 ||
+                                frameIndex + 1U >= chain.frameCount) {
+                                if (interruptedOriginalStack <=
+                                        std::numeric_limits<std::uint32_t>::max()) {
+                                    static_cast<void>(primaryStack_->setStackPointer(
+                                        static_cast<std::uint32_t>(
+                                            interruptedOriginalStack)));
+                                }
+                                return failure(
+                                    cpu::StopReason::memoryAccessViolation,
+                                    interruptedState, &*invocation.memoryFault,
+                                    recordDepth >=
+                                            kGuestExceptionMaximumNestedRecords32
+                                        ? "Nested SEH exception depth limit reached"
+                                        : "Nested guest memory access violation is unhandled: no outer SEH frame remains");
+                            }
+
+                            constexpr std::uint32_t kNestedPacketBytes =
+                                static_cast<std::uint32_t>(
+                                    kGuestExceptionRecord32Size +
+                                    kGuestContext32Size);
+                            const auto heapHandle =
+                                memoryManager_.processHeapHandle();
+                            std::uint32_t nestedPacketAddress = 0U;
+                            if (!memoryManager_.heapAlloc(
+                                    heapHandle, kHeapZeroMemory,
+                                    kNestedPacketBytes,
+                                    nestedPacketAddress)) {
+                                if (interruptedOriginalStack <=
+                                        std::numeric_limits<std::uint32_t>::max()) {
+                                    static_cast<void>(primaryStack_->setStackPointer(
+                                        static_cast<std::uint32_t>(
+                                            interruptedOriginalStack)));
+                                }
+                                return failure(
+                                    cpu::StopReason::apiDispatchFailed,
+                                    interruptedState, nullptr,
+                                    "Could not allocate guest memory for a nested SEH packet");
+                            }
+
+                            const auto releaseNestedPacket = [this, heapHandle,
+                                nestedPacketAddress]() {
+                                return memoryManager_.heapFree(
+                                    heapHandle, 0U, nestedPacketAddress);
+                            };
+
+                            cpu::ExecutionResult nestedFaultExecution{};
+                            nestedFaultExecution.state = interruptedState;
+                            nestedFaultExecution.reason =
+                                cpu::StopReason::memoryAccessViolation;
+                            nestedFaultExecution.memoryFault =
+                                invocation.memoryFault;
+
+                            GuestExceptionPacket32 nestedPacket{};
+                            std::string nestedPacketError;
+                            const auto nestedContextAddress =
+                                nestedPacketAddress +
+                                static_cast<std::uint32_t>(
+                                    kGuestExceptionRecord32Size);
+                            if (!buildGuestNestedAccessViolationPacket32(
+                                    nestedFaultExecution, *memory_,
+                                    nestedPacketAddress,
+                                    nestedContextAddress, activePacket,
+                                    nestedPacket, nestedPacketError)) {
+                                static_cast<void>(releaseNestedPacket());
+                                if (interruptedOriginalStack <=
+                                        std::numeric_limits<std::uint32_t>::max()) {
+                                    static_cast<void>(primaryStack_->setStackPointer(
+                                        static_cast<std::uint32_t>(
+                                            interruptedOriginalStack)));
+                                }
+                                return failure(
+                                    cpu::StopReason::apiDispatchFailed,
+                                    interruptedState, nullptr,
+                                    "Could not build nested guest exception packet: " +
+                                        nestedPacketError);
+                            }
+
+                            if (!primaryStack_->setStackPointer(interruptedEsp)) {
+                                static_cast<void>(releaseNestedPacket());
+                                if (interruptedOriginalStack <=
+                                        std::numeric_limits<std::uint32_t>::max()) {
+                                    static_cast<void>(primaryStack_->setStackPointer(
+                                        static_cast<std::uint32_t>(
+                                            interruptedOriginalStack)));
+                                }
+                                return failure(
+                                    cpu::StopReason::stackFault,
+                                    interruptedState, nullptr,
+                                    "Could not restore the interrupted SEH handler stack for nested dispatch");
+                            }
+
+                            const auto nestedOutcome = self(
+                                self, nestedPacket, frameIndex + 1U,
+                                interruptedState, *invocation.memoryFault,
+                                recordDepth + 1U);
+                            static_cast<void>(releaseNestedPacket());
+                            if (!nestedOutcome.resumed) {
+                                if (interruptedOriginalStack <=
+                                        std::numeric_limits<std::uint32_t>::max()) {
+                                    static_cast<void>(primaryStack_->setStackPointer(
+                                        static_cast<std::uint32_t>(
+                                            interruptedOriginalStack)));
+                                }
+                                return nestedOutcome;
+                            }
+
+                            if (totalInstructions >= instructionLimit) {
+                                if (interruptedOriginalStack <=
+                                        std::numeric_limits<std::uint32_t>::max()) {
+                                    static_cast<void>(primaryStack_->setStackPointer(
+                                        static_cast<std::uint32_t>(
+                                            interruptedOriginalStack)));
+                                }
+                                return failure(
+                                    cpu::StopReason::instructionLimit,
+                                    interruptedState, nullptr,
+                                    "The global instruction budget was exhausted before resuming a nested SEH handler");
+                            }
+
+                            const auto resumeLimit = std::min(
+                                instructionLimit - totalInstructions,
+                                kGuestSehHandlerMaximumInstructionLimit32);
+                            invocation = resumeGuestSehHandler32(
+                                *memory_, *primaryStack_, tebAddress,
+                                invocation, nestedOutcome.state,
+                                executableRegions, dispatcher_, resumeLimit);
+                            totalInstructions += invocation.instructionsExecuted;
+                        }
+
+                        if (!invocation.succeeded()) {
+                            return failure(
+                                invocation.status ==
+                                        GuestSehHandlerInvokeStatus32::instructionLimit
+                                    ? cpu::StopReason::instructionLimit
+                                    : cpu::StopReason::apiDispatchFailed,
+                                invocation.state, nullptr,
+                                "Guest SEH handler invocation failed: " +
+                                    invocation.error);
+                        }
+                        if (invocation.disposition ==
+                            GuestSehHandlerDisposition32::continueSearch) {
+                            continue;
+                        }
+                        if (invocation.disposition !=
+                            GuestSehHandlerDisposition32::continueExecution) {
+                            return failure(
+                                cpu::StopReason::apiDispatchFailed,
+                                invocation.state, nullptr,
+                                "SEH handler returned an unsupported nested/collided disposition");
+                        }
+
+                        cpu::CpuState32 resumedState{};
+                        std::string contextError;
+                        if (!readResumeContext(
+                                activePacket, faultState,
+                                resumedState, contextError)) {
+                            return failure(
+                                cpu::StopReason::apiDispatchFailed,
+                                faultState, nullptr, contextError);
+                        }
+
+                        SehDispatchOutcome result{};
+                        result.resumed = true;
+                        result.state = resumedState;
+                        result.error.clear();
+                        return result;
+                    }
+
+                    return failure(
+                        cpu::StopReason::memoryAccessViolation,
+                        faultState, &activeFault,
+                        "Unhandled guest access violation: no SEH frame resumed execution");
+                };
+
+            const auto dispatchOutcome = dispatchException(
+                dispatchException, packet, 0U, execution.state,
+                *execution.memoryFault, 1U);
             static_cast<void>(releasePacket());
-            if (handlerFailed) {
+            if (!dispatchOutcome.resumed) {
+                execution.state = dispatchOutcome.state;
+                execution.reason = dispatchOutcome.reason;
+                execution.error = dispatchOutcome.error;
+                if (dispatchOutcome.hasMemoryFault) {
+                    execution.memoryFault = dispatchOutcome.memoryFault;
+                } else {
+                    execution.memoryFault.reset();
+                }
                 execution.instructionsExecuted = totalInstructions;
-                return execution;
-            }
-            if (!resumedExecution) {
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "Unhandled guest access violation: no SEH frame resumed execution";
                 return execution;
             }
 
-            const auto remainingInstructions = instructionLimit - totalInstructions;
+            execution.state = dispatchOutcome.state;
+            execution.memoryFault.reset();
+            execution.error.clear();
+            const auto remainingInstructions =
+                instructionLimit - totalInstructions;
             execution = run32WithApiDispatch(
                 *memory_, *primaryStack_, executableRegions, execution.state,
                 dispatcher_, kGuestMainExecutableReturnAddress32,
