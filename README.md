@@ -31,6 +31,12 @@ The loader can optionally place an image at a requested 64 KiB-aligned base. Whe
 
 These are still emulator building blocks, not a complete Windows executable runtime. Only explicitly registered guest thunk addresses can be dispatched; broad Win32 API compatibility remains future work. PE32+ x64 execution/import binding, DLL loading, a full process environment, and broader compatibility remain future work.
 
+## Process address-space foundation
+
+The runtime now has an initial `GuestProcessAddressSpace32` owner for one PE32 process image. Each instance owns a separate bounded `Memory32`, maps its main executable with the PE32 loader, and reserves an independent primary guest stack. The initial CPU state points at that process's own executable entry point and stack. Two processes may use the same guest virtual image and stack addresses without sharing the underlying memory. Address spaces are one-shot: each instance accepts only one executable load attempt, and malformed images, insufficient memory, or stack/image overlap prevent the process from becoming ready.
+
+This is an address-space foundation only. It does not yet create a Windows process, resolve the main executable's imports, construct the PEB/TEB or process parameters, create a child scheduler, or execute a child entry point. `CreateProcessA/W` remains future work until those pieces can be assembled into a real child-process runtime.
+
 ## Build
 
 Requires CMake 3.20+ and a C++20 compiler.
