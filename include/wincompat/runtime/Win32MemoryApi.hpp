@@ -29,6 +29,12 @@ public:
         std::uint32_t processHeapAddress=0x7FFDB000U) noexcept;
 
     ~GuestMemoryManager();
+
+    GuestMemoryManager(const GuestMemoryManager&) = delete;
+    GuestMemoryManager& operator=(const GuestMemoryManager&) = delete;
+    GuestMemoryManager(GuestMemoryManager&&) = delete;
+    GuestMemoryManager& operator=(GuestMemoryManager&&) = delete;
+
     [[nodiscard]] bool virtualAlloc(std::uint32_t requestedAddress,
         std::uint32_t size, std::uint32_t allocationType,
         std::uint32_t protection, std::uint32_t& allocatedAddress) noexcept;
