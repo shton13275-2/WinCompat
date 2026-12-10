@@ -1,0 +1,194 @@
+#include "wincompat/runtime/GuestProcessRuntime.hpp"
+
+#include <cstdint>
+#include <limits>
+#include <utility>
+
+namespace wincompat::runtime {
+
+GuestProcessRuntime32::GuestProcessRuntime32(
+    cpu::Memory32& memory,
+    cpu::Stack32& primaryStack,
+    VirtualFileSystem& fileSystem,
+    std::span<const GuestCodeRegion32> executableRegions,
+    const GuestProcessRuntimeOptions32& options)
+    : options_(options),
+      memory_(&memory),
+      primaryStack_(&primaryStack),
+      fileSystem_(&fileSystem),
+      environment_(options.processId, options.primaryThreadId),
+      memoryManager_(memory, options.memoryAllocationBase),
+      processManager_(options.processId),
+      threadScheduler_(
+          memory, dispatcher_, executableRegions, options.primaryThreadId,
+          options.defaultThreadStackSize, options.firstThreadStackBase),
+      moduleManager_(memory, fileSystem, registry_) {}
+
+bool GuestProcessRuntime32::fail(std::string message) {
+    initializationError_ = std::move(message);
+    initialized_ = false;
+    return false;
+}
+
+bool GuestProcessRuntime32::initialize() {
+    if (initializationAttempted_) {
+        return initialized_;
+    }
+    initializationAttempted_ = true;
+
+    if (memory_ == nullptr || primaryStack_ == nullptr ||
+        fileSystem_ == nullptr || !primaryStack_->valid() ||
+        !primaryStack_->usesMemory(*memory_)) {
+        return fail("Process runtime requires a valid primary guest stack");
+    }
+    if (!threadScheduler_.valid()) {
+        return fail(
+            "Process runtime could not initialize the guest thread scheduler: " +
+            threadScheduler_.initializationError());
+    }
+
+    const auto thunkBase = static_cast<std::uint64_t>(
+        options_.firstApiThunkBase);
+    const auto thunkEnd = thunkBase +
+        static_cast<std::uint64_t>(kProcessRuntimeApiSetCount32) *
+            kProcessRuntimeApiThunkSpacing32;
+    const auto addressSpaceEnd =
+        static_cast<std::uint64_t>(
+            std::numeric_limits<std::uint32_t>::max()) + 1ULL;
+    if ((options_.firstApiThunkBase %
+            kProcessRuntimeApiThunkSpacing32) != 0U ||
+        thunkEnd > addressSpaceEnd) {
+        return fail("Process runtime API thunk address range is invalid");
+    }
+
+    const auto baseForSet = [this](std::size_t index) {
+        return options_.firstApiThunkBase +
+            static_cast<std::uint32_t>(index) *
+                kProcessRuntimeApiThunkSpacing32;
+    };
+    const auto acceptInstall = [this](
+        const char* family, const Win32ApiInstallResult& result) {
+        if (!result.success) {
+            return fail(
+                std::string(family) + " API installation failed: " +
+                result.error);
+        }
+        registeredApiCount_ += result.apiCount;
+        return true;
+    };
+
+    auto result = registerCoreWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, baseForSet(0U));
+    if (!acceptInstall("Core Win32", result)) {
+        return false;
+    }
+
+    result = registerMemoryWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, memoryManager_,
+        baseForSet(1U));
+    if (!acceptInstall("Memory", result)) {
+        return false;
+    }
+
+    result = registerSyncObjectWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, syncObjects_,
+        baseForSet(2U), &threadScheduler_);
+    if (!acceptInstall("Synchronization", result)) {
+        return false;
+    }
+
+    result = registerProcessWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, processManager_,
+        baseForSet(3U));
+    if (!acceptInstall("Process", result)) {
+        return false;
+    }
+
+    result = registerFileWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, *fileSystem_,
+        baseForSet(4U), &threadScheduler_, &syncObjects_, &processManager_);
+    if (!acceptInstall("File", result)) {
+        return false;
+    }
+
+    result = registerModuleWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, moduleManager_,
+        baseForSet(5U));
+    if (!acceptInstall("Module", result)) {
+        return false;
+    }
+
+    result = registerThreadWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, threadScheduler_,
+        baseForSet(6U), &syncObjects_);
+    if (!acceptInstall("Thread", result)) {
+        return false;
+    }
+
+    if (!moduleManager_.configureDllEntryExecution(
+            *primaryStack_, dispatcher_,
+            options_.dllEntryInstructionLimit)) {
+        return fail("Could not configure bounded DLL entry-point execution");
+    }
+
+    initialized_ = true;
+    return true;
+}
+
+bool GuestProcessRuntime32::initialized() const noexcept {
+    return initialized_;
+}
+
+const std::string& GuestProcessRuntime32::initializationError() const noexcept {
+    return initializationError_;
+}
+
+std::size_t GuestProcessRuntime32::registeredApiCount() const noexcept {
+    return registeredApiCount_;
+}
+
+ApiRegistry& GuestProcessRuntime32::apiRegistry() noexcept {
+    return registry_;
+}
+
+const ApiRegistry& GuestProcessRuntime32::apiRegistry() const noexcept {
+    return registry_;
+}
+
+GuestApiDispatcher& GuestProcessRuntime32::dispatcher() noexcept {
+    return dispatcher_;
+}
+
+const GuestApiDispatcher& GuestProcessRuntime32::dispatcher() const noexcept {
+    return dispatcher_;
+}
+
+Win32ApiEnvironment& GuestProcessRuntime32::environment() noexcept {
+    return environment_;
+}
+
+const Win32ApiEnvironment& GuestProcessRuntime32::environment() const noexcept {
+    return environment_;
+}
+
+GuestMemoryManager& GuestProcessRuntime32::memoryManager() noexcept {
+    return memoryManager_;
+}
+
+GuestSyncObjectManager& GuestProcessRuntime32::syncObjects() noexcept {
+    return syncObjects_;
+}
+
+GuestProcessManager32& GuestProcessRuntime32::processManager() noexcept {
+    return processManager_;
+}
+
+GuestThreadScheduler32& GuestProcessRuntime32::threadScheduler() noexcept {
+    return threadScheduler_;
+}
+
+GuestModuleManager& GuestProcessRuntime32::moduleManager() noexcept {
+    return moduleManager_;
+}
+
+} // namespace wincompat::runtime
