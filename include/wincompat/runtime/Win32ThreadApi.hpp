@@ -13,7 +13,7 @@ inline constexpr std::uint32_t kWaitObject0 = 0x00000000U;
 inline constexpr std::uint32_t kWaitTimeout = 0x00000102U;
 inline constexpr std::uint32_t kWaitFailed = 0xFFFFFFFFU;
 inline constexpr std::uint32_t kErrorNotSupported = 50U;
-inline constexpr std::uint32_t kErrorNoAccess = 998U;
+inline constexpr std::uint32_t kThreadErrorNoAccess = 998U;
 
 // Adds the thread-control APIs. CloseHandle remains the shared handle API
 // registered by registerFileWin32Apis; pass the same scheduler there so it
