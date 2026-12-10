@@ -225,6 +225,7 @@ private:
     bool initialized_{false};
     bool mainExecutionAttempted_{false};
     std::size_t mainTlsAttachedCallbackCount_{0U};
+    std::size_t mainTlsDetachedCallbackCount_{0U};
     bool mainTlsCallbacksInitialized_{false};
 };
 
