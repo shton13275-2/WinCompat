@@ -18,6 +18,7 @@ using wincompat::cpu::MemoryPermissions;
 using wincompat::cpu::Stack32;
 using wincompat::runtime::ApiLookupStatus;
 using wincompat::runtime::GuestCodeRegion32;
+using wincompat::runtime::GuestProcessAddressSpace32;
 using wincompat::runtime::GuestProcessRuntime32;
 using wincompat::runtime::GuestProcessRuntimeOptions32;
 using wincompat::runtime::VirtualFileSystem;
