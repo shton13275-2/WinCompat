@@ -224,6 +224,27 @@ bool GuestThreadScheduler32::createThread(
         return false;
     }
 
+    if (threadCreatedCallback_) {
+        bool created = false;
+        try {
+            created = threadCreatedCallback_(
+                candidateId, stackBase,
+                stackBase + requestedStackSize, error);
+        } catch (...) {
+            error = kGuestErrorNotEnoughMemory;
+        }
+        if (!created) {
+            if (!threads_.empty() && threads_.back().id == candidateId) {
+                releaseStack(threads_.back());
+                threads_.pop_back();
+            }
+            if (error == 0U) {
+                error = kGuestErrorNotEnoughMemory;
+            }
+            return false;
+        }
+    }
+
     threadHandle = candidateId;
     return true;
 }
@@ -1036,6 +1057,12 @@ void GuestThreadScheduler32::setCurrentThreadChangedCallback(
     std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
     notifyCurrentThreadChanged();
+}
+
+void GuestThreadScheduler32::setThreadCreatedCallback(
+    std::function<bool(
+        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t&)> callback) {
+    threadCreatedCallback_ = std::move(callback);
 }
 
 void GuestThreadScheduler32::setThreadTerminatedCallback(

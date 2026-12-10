@@ -99,6 +99,75 @@ int main() {
                     stackLimit) &&
                 stackLimit == stack.base(),
             "stores image, process, thread, self, PEB and stack pointers");
+
+        constexpr std::uint32_t childThreadId = 56U;
+        constexpr std::uint32_t childStackBase = 0x71000000U;
+        constexpr std::uint32_t childStackTop = 0x71010000U;
+        std::uint32_t childTebAddress = 0U;
+        ok &= expect(
+            environment.createThreadTeb(
+                childThreadId, childStackBase, childStackTop,
+                childTebAddress, error) &&
+                error == 0U && childTebAddress != 0U &&
+                childTebAddress != environment.primaryTebAddress() &&
+                !memory.canExecute(
+                    childTebAddress,
+                    wincompat::runtime::kGuestEnvironmentPageSize32),
+            "maps a separate non-executable TEB page for a child thread");
+        std::uint32_t childTebSelf = 0U;
+        std::uint32_t childTebStackBase = 0U;
+        std::uint32_t childTebStackLimit = 0U;
+        std::uint32_t childTebProcessId = 0U;
+        std::uint32_t childTebId = 0U;
+        std::uint32_t childTebPeb = 0U;
+        std::uint32_t childTebLastError = 1U;
+        ok &= expect(
+            memory.read32(
+                childTebAddress + wincompat::runtime::kGuestTeb32SelfOffset,
+                childTebSelf) &&
+                childTebSelf == childTebAddress &&
+                memory.read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32StackBaseOffset,
+                    childTebStackBase) &&
+                childTebStackBase == childStackTop &&
+                memory.read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32StackLimitOffset,
+                    childTebStackLimit) &&
+                childTebStackLimit == childStackBase &&
+                memory.read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32ClientIdProcessOffset,
+                    childTebProcessId) &&
+                childTebProcessId == 1234U &&
+                memory.read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32ClientIdThreadOffset,
+                    childTebId) &&
+                childTebId == childThreadId &&
+                memory.read32(
+                    childTebAddress +
+                        wincompat::runtime::kGuestTeb32ProcessEnvironmentBlockOffset,
+                    childTebPeb) &&
+                childTebPeb == environment.pebAddress() &&
+                memory.read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32LastErrorValueOffset,
+                    childTebLastError) &&
+                childTebLastError == 0U,
+            "initializes child TEB stack, identity, self, PEB and LastErrorValue");
+        ok &= expect(
+            environment.setThreadLastError(childThreadId, 123U) &&
+                memory.read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32LastErrorValueOffset,
+                    childTebLastError) &&
+                childTebLastError == 123U &&
+                environment.threadTebAddress(childThreadId) == childTebAddress,
+            "updates the child TEB LastErrorValue and exposes its guest address");
+        environment.releaseThreadTeb(childThreadId);
+        ok &= expect(
+            environment.threadTebAddress(childThreadId) == 0U &&
+                !memory.canRead(
+                    childTebAddress,
+                    wincompat::runtime::kGuestEnvironmentPageSize32),
+            "releases the child TEB mapping when its thread terminates");
+
         const auto processParameters =
             environment.processParametersAddress();
         std::uint32_t pebParameters = 0U;

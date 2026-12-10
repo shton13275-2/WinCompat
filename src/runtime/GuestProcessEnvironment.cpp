@@ -423,6 +423,13 @@ GuestProcessEnvironment32::~GuestProcessEnvironment32() {
 
 void GuestProcessEnvironment32::releaseMappings() noexcept {
     if (memory_ != nullptr) {
+        for (const auto& [threadId, address] : threadTebs_) {
+            static_cast<void>(threadId);
+            static_cast<void>(memory_->unmap(
+                address, kGuestEnvironmentPageSize32));
+        }
+        threadTebs_.clear();
+        nextThreadTebAddress_ = 0x7FFDA000U;
         if (loaderDataMapped_) {
             static_cast<void>(memory_->unmap(
                 loaderDataAddress_, loaderDataSize_));
@@ -865,6 +872,120 @@ bool GuestProcessEnvironment32::refreshLoaderData(
     loaderDataMapped_ = true;
     error_.clear();
     return true;
+}
+
+bool GuestProcessEnvironment32::createThreadTeb(
+    std::uint32_t threadId,
+    std::uint32_t stackBase,
+    std::uint32_t stackTop,
+    std::uint32_t& tebAddress,
+    std::uint32_t& error) {
+    tebAddress = 0U;
+    error = 0U;
+    if (memory_ == nullptr || !initialized_ || threadId == 0U ||
+        threadId == primaryThreadId_ || stackBase == 0U ||
+        stackTop <= stackBase || threadTebs_.contains(threadId)) {
+        error = kErrorInvalidParameter;
+        error_ = "The guest thread TEB request is invalid";
+        return false;
+    }
+
+    constexpr std::size_t kMaximumThreadTebs = 64U;
+    if (threadTebs_.size() >= kMaximumThreadTebs) {
+        error = kErrorNotEnoughMemory;
+        error_ = "The guest process has reached its TEB allocation limit";
+        return false;
+    }
+
+    std::uint32_t candidate = 0U;
+    constexpr std::size_t kMaximumAddressAttempts = 128U;
+    for (std::size_t attempt = 0U;
+         attempt < kMaximumAddressAttempts; ++attempt) {
+        if (nextThreadTebAddress_ < kGuestEnvironmentPageSize32) {
+            break;
+        }
+        candidate = nextThreadTebAddress_;
+        nextThreadTebAddress_ -= kGuestEnvironmentPageSize32;
+        if (memory_->map(
+                candidate, kGuestEnvironmentPageSize32,
+                cpu::MemoryPermissions{true, true, false})) {
+            break;
+        }
+        candidate = 0U;
+    }
+    if (candidate == 0U) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not map a guest TEB page for the new thread";
+        return false;
+    }
+
+    const bool initialized =
+        memory_->write32(candidate + kGuestTeb32ExceptionListOffset,
+                         kNoExceptionList) &&
+        memory_->write32(candidate + kGuestTeb32StackBaseOffset, stackTop) &&
+        memory_->write32(candidate + kGuestTeb32StackLimitOffset, stackBase) &&
+        memory_->write32(candidate + kGuestTeb32SelfOffset, candidate) &&
+        memory_->write32(candidate + kGuestTeb32ClientIdProcessOffset,
+                         processId_) &&
+        memory_->write32(candidate + kGuestTeb32ClientIdThreadOffset,
+                         threadId) &&
+        memory_->write32(
+            candidate + kGuestTeb32ProcessEnvironmentBlockOffset,
+            options_.pebAddress) &&
+        memory_->write32(candidate + kGuestTeb32LastErrorValueOffset, 0U);
+    if (!initialized) {
+        static_cast<void>(memory_->unmap(
+            candidate, kGuestEnvironmentPageSize32));
+        error = kErrorNoAccess;
+        error_ = "Could not initialize the guest thread TEB fields";
+        return false;
+    }
+
+    try {
+        threadTebs_.emplace(threadId, candidate);
+    } catch (...) {
+        static_cast<void>(memory_->unmap(
+            candidate, kGuestEnvironmentPageSize32));
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not record the guest thread TEB mapping";
+        return false;
+    }
+
+    tebAddress = candidate;
+    error_.clear();
+    return true;
+}
+
+void GuestProcessEnvironment32::releaseThreadTeb(
+    std::uint32_t threadId) noexcept {
+    const auto found = threadTebs_.find(threadId);
+    if (found == threadTebs_.end()) {
+        return;
+    }
+    if (memory_ != nullptr) {
+        static_cast<void>(memory_->unmap(
+            found->second, kGuestEnvironmentPageSize32));
+    }
+    threadTebs_.erase(found);
+    nextThreadTebAddress_ = 0x7FFDA000U;
+}
+
+std::uint32_t GuestProcessEnvironment32::threadTebAddress(
+    std::uint32_t threadId) const noexcept {
+    if (threadId == primaryThreadId_ && tebMapped_) {
+        return options_.primaryTebAddress;
+    }
+    const auto found = threadTebs_.find(threadId);
+    return found == threadTebs_.end() ? 0U : found->second;
+}
+
+bool GuestProcessEnvironment32::setThreadLastError(
+    std::uint32_t threadId,
+    std::uint32_t value) noexcept {
+    const auto address = threadTebAddress(threadId);
+    return memory_ != nullptr && address != 0U &&
+        memory_->write32(
+            address + kGuestTeb32LastErrorValueOffset, value);
 }
 
 bool GuestProcessEnvironment32::initialized() const noexcept {

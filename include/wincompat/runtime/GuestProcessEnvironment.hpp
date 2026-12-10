@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace wincompat::runtime {
 
@@ -78,8 +79,8 @@ struct GuestProcessEnvironmentOptions32 {
 // RTL_USER_PROCESS_PARAMETERS prefix, and guest-visible module loader lists.
 // The lists are refreshed after successful dynamic DLL load/unload. PEB.ProcessHeap
 // points to the runtime's opaque guest heap anchor, not a full RTL_HEAP layout.
-// Custom environment variables, TLS, child-thread TEBs, and per-thread last-error
-// synchronization remain out of scope.
+// Custom environment variables, TLS slots, and FS-segment-based TEB access
+// remain out of scope.
 class GuestProcessEnvironment32 {
 public:
     explicit GuestProcessEnvironment32(
@@ -125,6 +126,19 @@ public:
         std::span<const GuestLoaderModule32> modules,
         std::uint32_t& error);
 
+    [[nodiscard]] bool createThreadTeb(
+        std::uint32_t threadId,
+        std::uint32_t stackBase,
+        std::uint32_t stackTop,
+        std::uint32_t& tebAddress,
+        std::uint32_t& error);
+    void releaseThreadTeb(std::uint32_t threadId) noexcept;
+    [[nodiscard]] std::uint32_t threadTebAddress(
+        std::uint32_t threadId) const noexcept;
+    [[nodiscard]] bool setThreadLastError(
+        std::uint32_t threadId,
+        std::uint32_t value) noexcept;
+
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] bool loaderDataInitialized() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
@@ -144,6 +158,8 @@ private:
     std::uint32_t processId_{0U};
     std::uint32_t primaryThreadId_{0U};
     std::uint32_t processHeapAddress_{0U};
+    std::uint32_t nextThreadTebAddress_{0x7FFDA000U};
+    std::unordered_map<std::uint32_t, std::uint32_t> threadTebs_;
     std::string imagePath_;
     std::string commandLine_;
     std::string currentDirectory_;
