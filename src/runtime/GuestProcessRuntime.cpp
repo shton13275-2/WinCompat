@@ -739,7 +739,9 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
     if (memory_ == nullptr || primaryStack_ == nullptr ||
         fileSystem_ == nullptr ||
         &addressSpace.memory() != memory_ ||
-        addressSpace.primaryStack() != primaryStack_) {
+        addressSpace.primaryStack() != primaryStack_ ||
+        (mainExecutableAddressSpace_ != nullptr &&
+         mainExecutableAddressSpace_ != &addressSpace)) {
         result.error =
             "Main executable address space does not belong to this process runtime";
         return result;
@@ -774,6 +776,7 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         return result;
     }
     if (processEnvironment_.loaderDataInitialized()) {
+        mainExecutableAddressSpace_ = &addressSpace;
         return result;
     }
 
@@ -826,6 +829,7 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         }
         mainExecutableLoaderModule_ = std::move(mainModule);
         mainExecutableLoaderModuleSet_ = true;
+        mainExecutableAddressSpace_ = &addressSpace;
         loaderDataRefreshError_ = 0U;
     } catch (...) {
         result.valid = false;
