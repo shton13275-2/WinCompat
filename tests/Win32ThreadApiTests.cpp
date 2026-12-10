@@ -31,12 +31,16 @@ constexpr std::uint32_t kCurrentThreadIatAddress = 0x3008U;
 constexpr std::uint32_t kChildSwitchIatAddress = 0x300CU;
 constexpr std::uint32_t kSleepExIatAddress = 0x3010U;
 constexpr std::uint32_t kSetLastErrorIatAddress = 0x3014U;
+constexpr std::uint32_t kWaitSingleExIatAddress = 0x3018U;
+constexpr std::uint32_t kWaitMultipleExIatAddress = 0x301CU;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kNormalThreadCode = 0x6000U;
 constexpr std::uint32_t kExitThreadCode = 0x6010U;
 constexpr std::uint32_t kSwitchThreadCode = 0x6020U;
 constexpr std::uint32_t kSleepExThreadCode = 0x6040U;
 constexpr std::uint32_t kApcCallbackCode = 0x6060U;
+constexpr std::uint32_t kWaitSingleExThreadCode = 0x6070U;
+constexpr std::uint32_t kWaitMultipleExThreadCode = 0x6090U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
@@ -144,7 +148,24 @@ int main() {
         0xFFU, 0x15U, 0x14U, 0x30U, 0x00U, 0x00U, // call [0x3014]
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
-    ok &= expect(memory.map(kIatAddress, 24U,
+    const std::vector<std::uint8_t> waitSingleExThreadCode{
+        0x8BU, 0x44U, 0x24U, 0x04U,               // mov eax,[esp+4]
+        0x68U, 0x01U, 0x00U, 0x00U, 0x00U,        // push TRUE (alertable)
+        0x68U, 0xE8U, 0x03U, 0x00U, 0x00U,        // push 1000 ms
+        0x50U,                                    // push eax (wait handle)
+        0xFFU, 0x15U, 0x18U, 0x30U, 0x00U, 0x00U, // call [0x3018]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+    const std::vector<std::uint8_t> waitMultipleExThreadCode{
+        0x68U, 0x01U, 0x00U, 0x00U, 0x00U,        // push TRUE (alertable)
+        0x68U, 0xE8U, 0x03U, 0x00U, 0x00U,        // push 1000 ms
+        0x68U, 0x01U, 0x00U, 0x00U, 0x00U,        // push TRUE (wait all)
+        0x68U, 0x00U, 0x50U, 0x00U, 0x00U,        // push handles array
+        0x68U, 0x01U, 0x00U, 0x00U, 0x00U,        // push count=1
+        0xFFU, 0x15U, 0x1CU, 0x30U, 0x00U, 0x00U, // call [0x301c]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+    ok &= expect(memory.map(kIatAddress, 32U,
                             MemoryPermissions{true, true, false}),
                  "maps caller and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -162,13 +183,19 @@ int main() {
                  "maps a SleepEx start routine");
     ok &= expect(mapCode(memory, kApcCallbackCode, apcCallbackCode),
                  "maps an APC callback routine");
+    ok &= expect(mapCode(memory, kWaitSingleExThreadCode, waitSingleExThreadCode),
+                 "maps a WaitForSingleObjectEx start routine");
+    ok &= expect(mapCode(memory, kWaitMultipleExThreadCode, waitMultipleExThreadCode),
+                 "maps a WaitForMultipleObjectsEx start routine");
 
-    const std::array<GuestCodeRegion32, 5U> threadCodeRegions{{
+    const std::array<GuestCodeRegion32, 7U> threadCodeRegions{{
         {kNormalThreadCode, static_cast<std::uint32_t>(normalThreadCode.size())},
         {kExitThreadCode, static_cast<std::uint32_t>(exitThreadCode.size())},
         {kSwitchThreadCode, static_cast<std::uint32_t>(switchThreadCode.size())},
         {kSleepExThreadCode, static_cast<std::uint32_t>(sleepExThreadCode.size())},
-        {kApcCallbackCode, static_cast<std::uint32_t>(apcCallbackCode.size())}
+        {kApcCallbackCode, static_cast<std::uint32_t>(apcCallbackCode.size())},
+        {kWaitSingleExThreadCode, static_cast<std::uint32_t>(waitSingleExThreadCode.size())},
+        {kWaitMultipleExThreadCode, static_cast<std::uint32_t>(waitMultipleExThreadCode.size())}
     }};
     GuestThreadScheduler32 scheduler(
         memory, dispatcher, threadCodeRegions, 77U, 64U * 1024U, 0x70000000U);
@@ -184,8 +211,8 @@ int main() {
     ok &= expect(files.success, "installs shared CloseHandle with thread support");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler, kThreadThunkBase);
-    ok &= expect(threads.success && threads.apiCount == 9U,
-                 "installs thread, scheduling, and APC APIs");
+    ok &= expect(threads.success && threads.apiCount == 11U,
+                 "installs thread, scheduling, APC, and alertable wait APIs");
 
     const auto createThread = resolveAddress(registry, "CreateThread");
     const auto exitThread = resolveAddress(registry, "ExitThread");
@@ -196,6 +223,8 @@ int main() {
     const auto sleep = resolveAddress(registry, "Sleep");
     const auto queueUserApc = resolveAddress(registry, "QueueUserAPC");
     const auto sleepEx = resolveAddress(registry, "SleepEx");
+    const auto waitSingleEx = resolveAddress(registry, "WaitForSingleObjectEx");
+    const auto waitMultipleEx = resolveAddress(registry, "WaitForMultipleObjectsEx");
     const auto setLastError = resolveAddress(registry, "SetLastError");
     const auto getCurrentThreadId = resolveAddress(registry, "GetCurrentThreadId");
     ok &= expect(createThread != 0U && exitThread != 0U &&
@@ -203,11 +232,14 @@ int main() {
                      closeHandle != 0U && getCurrentThreadId != 0U &&
                      switchToThread != 0U && sleep != 0U &&
                      queueUserApc != 0U && sleepEx != 0U &&
+                     waitSingleEx != 0U && waitMultipleEx != 0U &&
                      setLastError != 0U,
                  "resolves thread, scheduling, APC, and core APIs");
     ok &= expect(memory.write32(kSleepExIatAddress, sleepEx) &&
-                     memory.write32(kSetLastErrorIatAddress, setLastError),
-                 "binds SleepEx and APC callback API slots");
+                     memory.write32(kSetLastErrorIatAddress, setLastError) &&
+                     memory.write32(kWaitSingleExIatAddress, waitSingleEx) &&
+                     memory.write32(kWaitMultipleExIatAddress, waitMultipleEx),
+                 "binds SleepEx, alertable waits, and APC callback API slots");
 
     ok &= expect(memory.write32(
                      kCurrentThreadIatAddress, getCurrentThreadId),
@@ -394,6 +426,57 @@ int main() {
                      environment.lastError() == 42U,
                  "SleepEx dispatches the APC on the target thread and returns WAIT_IO_COMPLETION");
 
+    // The APC takes precedence over an already-signaled wait target.
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kWaitSingleExThreadCode, firstHandle, 0U, 0U});
+    const auto waitSingleExThreadHandle = reg(result.state, Register32::eax);
+    const auto queueSingleExApc = invoke(
+        memory, callerStack, dispatcher, queueUserApc,
+        {kApcCallbackCode, waitSingleExThreadHandle, 0x1111U});
+    const auto singleExWait = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {waitSingleExThreadHandle, wincompat::runtime::kGuestInfiniteWait});
+    GuestThreadInfo32 singleExInfo{};
+    ok &= expect(result.completed() && waitSingleExThreadHandle != 0U &&
+                     queueSingleExApc.completed() &&
+                     reg(queueSingleExApc.state, Register32::eax) == 1U &&
+                     singleExWait.completed() &&
+                     reg(singleExWait.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0 &&
+                     scheduler.getThreadInfo(
+                         waitSingleExThreadHandle, singleExInfo, threadError) &&
+                     singleExInfo.exitCode ==
+                         wincompat::runtime::kWaitIoCompletion &&
+                     environment.lastError() == 42U,
+                 "WaitForSingleObjectEx returns WAIT_IO_COMPLETION after APC dispatch");
+
+    ok &= expect(memory.write32(kOutputAddress, firstHandle),
+                 "prepares the WaitForMultipleObjectsEx handle array");
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kWaitMultipleExThreadCode, 0U, 0U, 0U});
+    const auto waitMultipleExThreadHandle = reg(result.state, Register32::eax);
+    const auto queueMultipleExApc = invoke(
+        memory, callerStack, dispatcher, queueUserApc,
+        {kApcCallbackCode, waitMultipleExThreadHandle, 0x2222U});
+    const auto multipleExWait = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {waitMultipleExThreadHandle, wincompat::runtime::kGuestInfiniteWait});
+    GuestThreadInfo32 multipleExInfo{};
+    ok &= expect(result.completed() && waitMultipleExThreadHandle != 0U &&
+                     queueMultipleExApc.completed() &&
+                     reg(queueMultipleExApc.state, Register32::eax) == 1U &&
+                     multipleExWait.completed() &&
+                     reg(multipleExWait.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0 &&
+                     scheduler.getThreadInfo(
+                         waitMultipleExThreadHandle, multipleExInfo, threadError) &&
+                     multipleExInfo.exitCode ==
+                         wincompat::runtime::kWaitIoCompletion &&
+                     environment.lastError() == 42U,
+                 "WaitForMultipleObjectsEx returns WAIT_IO_COMPLETION after APC dispatch");
+
     result = invoke(memory, callerStack, dispatcher, closeHandle,
                     {finiteWaitThreadHandle});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
@@ -406,6 +489,14 @@ int main() {
                     {yieldedWorkerHandle});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "closes the yielded worker handle");
+    result = invoke(memory, callerStack, dispatcher, closeHandle,
+                    {waitSingleExThreadHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes WaitForSingleObjectEx worker handle");
+    result = invoke(memory, callerStack, dispatcher, closeHandle,
+                    {waitMultipleExThreadHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes WaitForMultipleObjectsEx worker handle");
     result = invoke(memory, callerStack, dispatcher, closeHandle,
                     {sleepWorkerHandle});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
