@@ -15,6 +15,8 @@ inline constexpr std::uint32_t kGuestSehNoExceptionList32 = 0xFFFFFFFFU;
 inline constexpr std::size_t kGuestSehMaximumFrames32 = 64U;
 
 inline constexpr std::uint32_t kGuestExceptionAccessViolation32 = 0xC0000005U;
+inline constexpr std::uint32_t kGuestExceptionUnwindingFlag32 = 0x00000002U;
+inline constexpr std::uint32_t kGuestExceptionExitUnwindFlag32 = 0x00000004U;
 inline constexpr std::uint32_t kGuestContextI386Integer32 = 0x00010002U;
 inline constexpr std::size_t kGuestExceptionRecord32Size = 80U;
 inline constexpr std::size_t kGuestContext32Size = 716U;
@@ -167,6 +169,30 @@ struct GuestSehHandlerInvokeResult32 {
     }
 };
 
+
+enum class GuestSehUnwindExecutionStatus32 {
+    success,
+    invalidPlan,
+    invalidPacket,
+    handlerFailure,
+    unsupportedDisposition,
+    instructionLimit,
+    commitFailed
+};
+
+struct GuestSehUnwindExecutionResult32 {
+    GuestSehUnwindExecutionStatus32 status{
+        GuestSehUnwindExecutionStatus32::invalidPlan};
+    cpu::CpuState32 state{};
+    std::size_t handlersInvoked{0U};
+    std::uint64_t instructionsExecuted{0U};
+    std::string error;
+
+    [[nodiscard]] bool succeeded() const noexcept {
+        return status == GuestSehUnwindExecutionStatus32::success;
+    }
+};
+
 // Invokes one validated x86 frame handler using the four native arguments:
 // EXCEPTION_RECORD*, EstablisherFrame, CONTEXT*, and an x86 dispatcher
 // pointer slot. Both cdecl and stdcall-style RET cleanup are accepted.
@@ -183,5 +209,19 @@ struct GuestSehHandlerInvokeResult32 {
     cpu::CpuState32 initialState,
     const GuestApiDispatcher& dispatcher,
     std::uint64_t instructionLimit = 10000U);
+
+// Runs the unwind callbacks for frames removed by a prepared plan. The
+// EXCEPTION_RECORD receives EXCEPTION_UNWINDING (and EXIT_UNWIND for the
+// sentinel target). Only ExceptionContinueSearch is accepted during this
+// phase; collided/nested unwind state machines are intentionally deferred.
+[[nodiscard]] GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    const GuestSehUnwindPlan32& plan,
+    const GuestExceptionPacket32& packet,
+    std::span<const GuestCodeRegion32> codeRegions,
+    cpu::CpuState32 initialState,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit = 100000U);
 
 } // namespace wincompat::runtime

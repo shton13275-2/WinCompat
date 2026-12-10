@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestSeh.hpp"
 
+#include <algorithm>
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 
 #include <array>
@@ -479,7 +480,6 @@ GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
         !memory.read32(packet.exceptionRecordAddress, exceptionCode) ||
         !memory.read32(packet.contextAddress, contextFlags) ||
         exceptionCode != packet.exceptionCode ||
-        exceptionCode != kGuestExceptionAccessViolation32 ||
         contextFlags != kGuestContextI386Integer32) {
         return fail(
             GuestSehHandlerInvokeStatus32::invalidExceptionPacket,
@@ -648,6 +648,152 @@ GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
     invocation.status = GuestSehHandlerInvokeStatus32::success;
     invocation.error.clear();
     return invocation;
+}
+
+
+GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    const GuestSehUnwindPlan32& plan,
+    const GuestExceptionPacket32& packet,
+    std::span<const GuestCodeRegion32> codeRegions,
+    cpu::CpuState32 initialState,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit) {
+    GuestSehUnwindExecutionResult32 result{};
+    result.state = initialState;
+
+    const auto fail = [&result](
+        GuestSehUnwindExecutionStatus32 status,
+        const char* message) {
+        result.status = status;
+        result.error = message;
+        return result;
+    };
+
+    if (!plan.valid() || plan.tebAddress == 0U ||
+        plan.chainFrameCount > kGuestSehMaximumFrames32 ||
+        plan.removedFrameCount > plan.chainFrameCount ||
+        codeRegions.empty() || instructionLimit == 0U ||
+        !stack.valid() || !stack.usesMemory(memory)) {
+        return fail(
+            GuestSehUnwindExecutionStatus32::invalidPlan,
+            "The SEH unwind plan, code regions, stack, or instruction budget is invalid");
+    }
+
+    const auto chain = inspectGuestSehChain32(
+        memory, plan.tebAddress, kGuestSehMaximumFrames32);
+    if (!chain.valid() || chain.frameCount != plan.chainFrameCount) {
+        return fail(
+            GuestSehUnwindExecutionStatus32::invalidPlan,
+            "The active SEH chain no longer matches the prepared unwind plan");
+    }
+    for (std::size_t index = 0U; index < chain.frameCount; ++index) {
+        const auto& actual = chain.frames[index];
+        const auto& expected = plan.chainFrames[index];
+        if (actual.frameAddress != expected.frameAddress ||
+            actual.next != expected.next ||
+            actual.handler != expected.handler) {
+            return fail(
+                GuestSehUnwindExecutionStatus32::invalidPlan,
+                "An active SEH registration changed after unwind planning");
+        }
+    }
+    if (plan.targetFrame == kGuestSehNoExceptionList32) {
+        if (plan.removedFrameCount != chain.frameCount) {
+            return fail(
+                GuestSehUnwindExecutionStatus32::invalidPlan,
+                "The full-chain unwind boundary is inconsistent");
+        }
+    } else if (plan.removedFrameCount >= chain.frameCount ||
+               chain.frames[plan.removedFrameCount].frameAddress !=
+                   plan.targetFrame) {
+        return fail(
+            GuestSehUnwindExecutionStatus32::invalidPlan,
+            "The target frame is not at the prepared unwind boundary");
+    }
+
+    std::uint32_t exceptionCode = 0U;
+    std::uint32_t exceptionFlags = 0U;
+    std::uint32_t contextFlags = 0U;
+    if (packet.exceptionRecordAddress == 0U ||
+        packet.contextAddress == 0U ||
+        packet.exceptionRecordAddress >
+            std::numeric_limits<std::uint32_t>::max() - 4U ||
+        !memory.canRead(
+            packet.exceptionRecordAddress, kGuestExceptionRecord32Size) ||
+        !memory.canWrite(
+            packet.exceptionRecordAddress, kGuestExceptionRecord32Size) ||
+        !memory.canRead(packet.contextAddress, kGuestContext32Size) ||
+        !memory.canWrite(packet.contextAddress, kGuestContext32Size) ||
+        !memory.read32(packet.exceptionRecordAddress, exceptionCode) ||
+        !memory.read32(packet.exceptionRecordAddress + 4U, exceptionFlags) ||
+        !memory.read32(packet.contextAddress, contextFlags) ||
+        exceptionCode != packet.exceptionCode ||
+        contextFlags != kGuestContextI386Integer32) {
+        return fail(
+            GuestSehUnwindExecutionStatus32::invalidPacket,
+            "The guest EXCEPTION_RECORD or writable CONTEXT is invalid");
+    }
+
+    exceptionFlags |= kGuestExceptionUnwindingFlag32;
+    if (plan.targetFrame == kGuestSehNoExceptionList32) {
+        exceptionFlags |= kGuestExceptionExitUnwindFlag32;
+    }
+    if (!memory.write32(
+            packet.exceptionRecordAddress + 4U, exceptionFlags)) {
+        return fail(
+            GuestSehUnwindExecutionStatus32::invalidPacket,
+            "Could not set EXCEPTION_UNWINDING flags in the guest record");
+    }
+
+    auto state = initialState;
+    for (std::size_t index = 0U;
+         index < plan.removedFrameCount; ++index) {
+        if (result.instructionsExecuted >= instructionLimit) {
+            result.state = state;
+            return fail(
+                GuestSehUnwindExecutionStatus32::instructionLimit,
+                "The shared SEH unwind instruction budget was exhausted");
+        }
+        const auto remaining = instructionLimit - result.instructionsExecuted;
+        const auto handlerLimit = std::min(
+            remaining, kGuestSehHandlerMaximumInstructionLimit32);
+        const auto invocation = invokeGuestSehHandler32(
+            memory, stack, plan.tebAddress, plan.chainFrames[index],
+            packet, codeRegions, state, dispatcher, handlerLimit);
+        result.instructionsExecuted += invocation.instructionsExecuted;
+        result.state = invocation.state;
+        if (!invocation.succeeded()) {
+            result.status =
+                invocation.status ==
+                        GuestSehHandlerInvokeStatus32::instructionLimit
+                    ? GuestSehUnwindExecutionStatus32::instructionLimit
+                    : GuestSehUnwindExecutionStatus32::handlerFailure;
+            result.error = invocation.error;
+            return result;
+        }
+        ++result.handlersInvoked;
+        if (invocation.disposition !=
+            GuestSehHandlerDisposition32::continueSearch) {
+            result.status =
+                GuestSehUnwindExecutionStatus32::unsupportedDisposition;
+            result.error =
+                "Only ExceptionContinueSearch is supported during bounded unwind callbacks";
+            return result;
+        }
+        state = invocation.state;
+    }
+
+    if (!applyGuestSehUnwind32(memory, plan, result.error)) {
+        result.status = GuestSehUnwindExecutionStatus32::commitFailed;
+        return result;
+    }
+
+    result.state = state;
+    result.status = GuestSehUnwindExecutionStatus32::success;
+    result.error.clear();
+    return result;
 }
 
 } // namespace wincompat::runtime

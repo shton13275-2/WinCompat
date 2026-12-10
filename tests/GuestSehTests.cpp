@@ -483,6 +483,68 @@ int main() {
                         instructionLimit &&
                 handlerStack.stackPointer() == handlerStack.top(),
             "bounds handler execution and restores the guest stack on exhaustion");
+
+        // Unwind from the inner frame to the outer frame. The inner handler
+        // must see EXCEPTION_UNWINDING and return ContinueSearch.
+        ok &= expect(
+            memory.write32(firstFrame, secondFrame) &&
+                memory.write32(secondFrame, kGuestSehNoExceptionList32) &&
+                memory.write32(secondFrame + 4U, codeBase + 0x20U) &&
+                installHandlerCode(
+                    boundedHandler.data(), boundedHandler.size()),
+            "prepares two active frames and a ContinueSearch unwind handler");
+        const auto unwindPlan =
+            wincompat::runtime::prepareGuestSehUnwind32(
+                memory, teb, secondFrame);
+        const auto unwindExecution =
+            wincompat::runtime::executeGuestSehUnwindHandlers32(
+                memory, handlerStack, unwindPlan, packet, handlerRegions,
+                wincompat::cpu::CpuState32{}, apiDispatcher, 100U);
+        std::uint32_t unwindFlags = 0U;
+        std::uint32_t unwindHead = 0U;
+        ok &= expect(
+            unwindExecution.succeeded() &&
+                unwindExecution.handlersInvoked == 1U &&
+                unwindExecution.instructionsExecuted != 0U &&
+                memory.read32(recordAddress + 4U, unwindFlags) &&
+                (unwindFlags &
+                    wincompat::runtime::kGuestExceptionUnwindingFlag32) != 0U &&
+                (unwindFlags &
+                    wincompat::runtime::kGuestExceptionExitUnwindFlag32) == 0U &&
+                memory.read32(
+                    teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    unwindHead) &&
+                unwindHead == secondFrame &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "runs the removed frame's unwind handler before committing TEB.ExceptionList");
+
+        // ExceptionContinueExecution is not a legal unwind callback result.
+        ok &= expect(
+            memory.write32(
+                teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                firstFrame) &&
+                installHandlerCode(
+                    continueExecutionCdecl.data(),
+                    continueExecutionCdecl.size()),
+            "restores the chain and installs an unsupported unwind disposition");
+        const auto rejectedUnwindPlan =
+            wincompat::runtime::prepareGuestSehUnwind32(
+                memory, teb, secondFrame);
+        const auto rejectedUnwind =
+            wincompat::runtime::executeGuestSehUnwindHandlers32(
+                memory, handlerStack, rejectedUnwindPlan, packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 100U);
+        ok &= expect(
+            rejectedUnwind.status ==
+                wincompat::runtime::GuestSehUnwindExecutionStatus32::
+                    unsupportedDisposition &&
+                memory.read32(
+                    teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    unwindHead) &&
+                unwindHead == firstFrame &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "rejects ExceptionContinueExecution during unwind without unlinking frames");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
