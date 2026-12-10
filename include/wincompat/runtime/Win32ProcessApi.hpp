@@ -9,7 +9,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kProcessWin32ApiCount = 5U;
+inline constexpr std::size_t kProcessWin32ApiCount = 6U;
 inline constexpr std::uint32_t kCurrentProcessPseudoHandle = 0xFFFFFFFFU;
 inline constexpr std::uint32_t kProcessStillActive = 259U;
 inline constexpr std::uint32_t kProcessAccessTerminate = 0x00000001U;
@@ -21,8 +21,9 @@ inline constexpr std::uint32_t kProcessErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kProcessErrorInvalidParameter = 87U;
 
 // Process-handle and lifetime state for the currently executing guest process.
-// This is the first stage of process support; it deliberately does not create
-// child processes. OpenProcess currently resolves only this process ID.
+// ExitProcess and TerminateProcess request immediate termination of the active
+// bounded guest execution loop. Child-process creation is not implemented yet.
+// OpenProcess currently resolves only this process ID.
 class GuestProcessManager32 {
 public:
     explicit GuestProcessManager32(std::uint32_t processId) noexcept;

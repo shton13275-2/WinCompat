@@ -11,6 +11,7 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kGuestApiThreadExitAddress = 0xFFFFFFFCU;
+inline constexpr std::uint32_t kGuestApiProcessExitAddress = 0xFFFFFFF4U;
 
 using GuestApiHandler = std::function<bool(
     cpu::CpuState32&, cpu::Memory32&, const cpu::Stack32&)>;
@@ -34,7 +35,8 @@ public:
         std::uint32_t guestAddress,
         std::uint32_t stackCleanupBytes,
         GuestApiHandler handler,
-        bool terminatesThread = false);
+        bool terminatesThread = false,
+        bool terminatesProcess = false);
 
     [[nodiscard]] bool hasHandler(std::uint32_t guestAddress) const noexcept;
 
@@ -52,6 +54,7 @@ private:
         std::uint32_t stackCleanupBytes{0};
         GuestApiHandler handler;
         bool terminatesThread{false};
+        bool terminatesProcess{false};
     };
 
     std::unordered_map<std::uint32_t, Registration> handlers_;

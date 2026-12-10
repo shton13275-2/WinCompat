@@ -127,9 +127,10 @@ int main() {
     const auto getProcessId = resolve(registry, "kernel32.dll", "GetProcessId");
     const auto getExitCodeProcess = resolve(registry, "kernel32.dll", "GetExitCodeProcess");
     const auto terminateProcess = resolve(registry, "kernel32.dll", "TerminateProcess");
+    const auto exitProcess = resolve(registry, "kernel32.dll", "ExitProcess");
     const auto closeHandle = resolve(registry, "kernel32.dll", "CloseHandle");
     ok &= expect(getCurrentProcess && openProcess && getProcessId &&
-                     getExitCodeProcess && terminateProcess && closeHandle,
+                     getExitCodeProcess && terminateProcess && exitProcess && closeHandle,
                  "resolves process APIs and CloseHandle");
 
     auto state = invoke(memory, stack, dispatcher, getCurrentProcess);
@@ -190,8 +191,9 @@ int main() {
                    {processHandle, kExitCode});
     ok &= expect(reg(state, Register32::eax) == 1U &&
                      processes.terminationRequested() &&
-                     processes.exitCode() == kExitCode,
-                 "TerminateProcess records the termination request and exit code");
+                     processes.exitCode() == kExitCode &&
+                     state.eip == runtime::kGuestApiProcessExitAddress,
+                 "TerminateProcess ends the active guest process execution");
 
     state = invoke(memory, stack, dispatcher, getExitCodeProcess,
                    {processHandle, kOutputAddress});
@@ -217,8 +219,15 @@ int main() {
                          runtime::kProcessErrorInvalidHandle,
                  "CloseHandle rejects pseudo handles");
 
+    state = invoke(memory, stack, dispatcher, exitProcess, {0xDEADBEEFU});
+    ok &= expect(state.eip == runtime::kGuestApiProcessExitAddress &&
+                     processes.terminationRequested() &&
+                     processes.exitCode() == 0xDEADBEEFU,
+                 "ExitProcess ends execution with the requested exit code");
+
     ok &= expect(resolve(registry, "kernelbase.dll", "GetCurrentProcess") != 0U &&
-                     resolve(registry, "kernelbase.dll", "TerminateProcess") != 0U,
+                     resolve(registry, "kernelbase.dll", "TerminateProcess") != 0U &&
+                     resolve(registry, "kernelbase.dll", "ExitProcess") != 0U,
                  "registers process APIs for kernelbase.dll");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

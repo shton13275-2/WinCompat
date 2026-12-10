@@ -10,7 +10,8 @@ bool GuestApiDispatcher::registerHandler(
     std::uint32_t guestAddress,
     std::uint32_t stackCleanupBytes,
     GuestApiHandler handler,
-    bool terminatesThread) {
+    bool terminatesThread,
+    bool terminatesProcess) {
     constexpr std::uint32_t kMaximumStackCleanup = 4096U;
     if (guestAddress == 0U || !handler ||
         stackCleanupBytes > kMaximumStackCleanup ||
@@ -21,7 +22,7 @@ bool GuestApiDispatcher::registerHandler(
     return handlers_.emplace(
         guestAddress,
         Registration{stackCleanupBytes, std::move(handler),
-                     terminatesThread}).second;
+                     terminatesThread, terminatesProcess}).second;
 }
 
 bool GuestApiDispatcher::hasHandler(
@@ -68,6 +69,15 @@ ApiDispatchResult GuestApiDispatcher::dispatch(
         return ApiDispatchResult{
             false, "Guest API handler changed the stack pointer unexpectedly"
         };
+    }
+
+    // ExitProcess/TerminateProcess handlers opt in and move EIP to the
+    // process terminal address. The guest CALL must not return to its caller.
+    if (found->second.terminatesProcess &&
+        state.eip == kGuestApiProcessExitAddress) {
+        state.registers[static_cast<std::size_t>(cpu::Register32::esp)] =
+            stack.stackPointer();
+        return ApiDispatchResult{true, {}};
     }
 
     // ExitThread handlers opt in and move EIP to the scheduler's terminal
@@ -222,6 +232,13 @@ cpu::ExecutionResult run32WithApiDispatch(
             if (!dispatched.success) {
                 result.reason = cpu::StopReason::apiDispatchFailed;
                 result.error = dispatched.error;
+                return result;
+            }
+            if (state.eip == kGuestApiProcessExitAddress) {
+                result.state = state;
+                result.reason = cpu::StopReason::completed;
+                result.instructionsExecuted = totalInstructions;
+                result.error.clear();
                 return result;
             }
             continue;

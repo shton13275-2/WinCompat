@@ -37,6 +37,7 @@ struct Definition {
     const char* name;
     std::uint32_t cleanup;
     GuestApiHandler handler;
+    bool terminatesProcess{false};
 };
 
 } // namespace
@@ -212,7 +213,7 @@ Win32ApiInstallResult registerProcessWin32Apis(
 
     constexpr std::array<const char*, kProcessWin32ApiCount> names{
         "GetCurrentProcess", "OpenProcess", "GetProcessId",
-        "GetExitCodeProcess", "TerminateProcess"
+        "GetExitCodeProcess", "TerminateProcess", "ExitProcess"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -351,6 +352,26 @@ Win32ApiInstallResult registerProcessWin32Apis(
             return true;
         }
         setEax(state, 1U);
+        state.eip = kGuestApiProcessExitAddress;
+        return true;
+    };
+
+    const auto exitProcess = [&processManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t exitCode = 0U;
+        if (!readArgument(guestMemory, stack, 0U, exitCode)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!processManager.terminateProcess(
+                kCurrentProcessPseudoHandle, exitCode, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        state.eip = kGuestApiProcessExitAddress;
         return true;
     };
 
@@ -359,7 +380,8 @@ Win32ApiInstallResult registerProcessWin32Apis(
         {"OpenProcess", 12U, openProcess},
         {"GetProcessId", 4U, getProcessId},
         {"GetExitCodeProcess", 8U, getExitCodeProcess},
-        {"TerminateProcess", 8U, terminateProcess}
+        {"TerminateProcess", 8U, terminateProcess, true},
+        {"ExitProcess", 4U, exitProcess, true}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
@@ -367,7 +389,8 @@ Win32ApiInstallResult registerProcessWin32Apis(
             thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
         const auto& definition = definitions[index];
         if (!dispatcher.registerHandler(
-                address, definition.cleanup, definition.handler) ||
+                address, definition.cleanup, definition.handler,
+                false, definition.terminatesProcess) ||
             !registry.registerFunction(
                 "kernel32.dll", definition.name, address) ||
             !registry.registerFunction(
