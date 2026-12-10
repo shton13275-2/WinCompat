@@ -500,25 +500,29 @@ bool GuestThreadScheduler32::runUntilCondition(
     return true;
 }
 
-bool GuestThreadScheduler32::waitForThread(
-    std::uint32_t threadHandle,
+bool GuestThreadScheduler32::runUntilConditionFor(
+    const std::function<bool()>& condition,
     std::uint32_t timeoutMilliseconds,
     std::uint64_t totalInstructionBudget,
-    bool& signaled,
-    std::uint32_t& error) {
-    signaled = false;
-    error = 0U;
-    auto* target = findThread(threadHandle);
-    if (target == nullptr || !target->handleOpen) {
-        error = kGuestErrorInvalidHandle;
+    bool& conditionSatisfied) {
+    conditionSatisfied = false;
+    if (!valid_ || !condition ||
+        timeoutMilliseconds == kGuestInfiniteWait) {
         return false;
     }
-    if (isFinished(target->state)) {
-        signaled = true;
+
+    const auto evaluateCondition = [&condition]() noexcept {
+        try {
+            return condition();
+        } catch (...) {
+            return false;
+        }
+    };
+    if (evaluateCondition()) {
+        conditionSatisfied = true;
         return true;
     }
-    if (timeoutMilliseconds == 0U ||
-        timeoutMilliseconds != kGuestInfiniteWait) {
+    if (timeoutMilliseconds == 0U) {
         return true;
     }
 
@@ -533,31 +537,35 @@ bool GuestThreadScheduler32::waitForThread(
         waiter->state = GuestThreadState32::waiting;
     }
 
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() +
+        std::chrono::milliseconds(timeoutMilliseconds);
     std::uint64_t executed = 0U;
-    while (executed < totalInstructionBudget) {
-        target = findThread(threadHandle);
-        if (target == nullptr || !target->handleOpen) {
-            error = kGuestErrorInvalidHandle;
-            break;
-        }
-        if (isFinished(target->state)) {
-            signaled = true;
+    while (Clock::now() < deadline) {
+        if (evaluateCondition()) {
+            conditionSatisfied = true;
             break;
         }
 
-        const auto remaining = totalInstructionBudget - executed;
-        const auto step = runNextQuantum(
-            std::min<std::uint64_t>(remaining, 1000U));
-        if (!step.ranThread) {
-            break;
+        if (executed < totalInstructionBudget) {
+            const auto remaining = totalInstructionBudget - executed;
+            const auto step = runNextQuantum(
+                std::min<std::uint64_t>(remaining, 1000U));
+            if (step.ranThread) {
+                executed += std::max<std::uint64_t>(
+                    step.instructionsExecuted, 1U);
+                continue;
+            }
         }
-        executed += step.instructionsExecuted;
+
+        // No guest thread can make progress, or the instruction budget has
+        // been used. Wait out the remainder of the real timeout without
+        // consuming host CPU in a polling loop.
+        std::this_thread::sleep_until(deadline);
     }
 
-    target = findThread(threadHandle);
-    if (target != nullptr && target->handleOpen &&
-        isFinished(target->state)) {
-        signaled = true;
+    if (evaluateCondition()) {
+        conditionSatisfied = true;
     }
     if (waiter != nullptr &&
         waiter->state == GuestThreadState32::waiting) {
@@ -565,7 +573,59 @@ bool GuestThreadScheduler32::waitForThread(
     }
     currentThreadId_ = waiterId;
     notifyCurrentThreadChanged();
-    return error == 0U;
+    return true;
+}
+
+bool GuestThreadScheduler32::waitForThread(
+    std::uint32_t threadHandle,
+    std::uint32_t timeoutMilliseconds,
+    std::uint64_t totalInstructionBudget,
+    bool& signaled,
+    std::uint32_t& error) {
+    signaled = false;
+    error = 0U;
+    const auto* initialTarget = findThread(threadHandle);
+    if (initialTarget == nullptr || !initialTarget->handleOpen) {
+        error = kGuestErrorInvalidHandle;
+        return false;
+    }
+    if (isFinished(initialTarget->state)) {
+        signaled = true;
+        return true;
+    }
+    if (timeoutMilliseconds == 0U) {
+        return true;
+    }
+
+    const auto targetFinishedOrClosed = [this, threadHandle]() {
+        const auto* target = findThread(threadHandle);
+        return target == nullptr || !target->handleOpen ||
+            isFinished(target->state);
+    };
+    bool conditionSatisfied = false;
+    const bool waitSucceeded =
+        timeoutMilliseconds == kGuestInfiniteWait
+            ? runUntilCondition(
+                  targetFinishedOrClosed,
+                  totalInstructionBudget,
+                  conditionSatisfied)
+            : runUntilConditionFor(
+                  targetFinishedOrClosed,
+                  timeoutMilliseconds,
+                  totalInstructionBudget,
+                  conditionSatisfied);
+    if (!waitSucceeded) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    const auto* target = findThread(threadHandle);
+    if (target == nullptr || !target->handleOpen) {
+        error = kGuestErrorInvalidHandle;
+        return false;
+    }
+    signaled = isFinished(target->state);
+    return true;
 }
 
 bool GuestThreadScheduler32::getThreadInfo(
