@@ -31,7 +31,7 @@ The PE32 x86 loader maps headers and section contents into bounded guest memory,
 
 The loader can optionally place an image at a requested 64 KiB-aligned base. When the requested base differs from the preferred ImageBase, it parses the base-relocation directory and applies PE32 HIGHLOW relocations. ABSOLUTE entries are treated as padding. Unsupported relocation types, malformed relocation blocks, out-of-image targets, and targets outside mapped memory are rejected. Rebase attempts without a relocation directory fail without leaving partial mappings.
 
-These are still emulator building blocks, not a complete Windows executable runtime. WinCompat supports a bounded PE32 x86 process runtime with per-process API state, but does not yet construct Windows PEB/TEB structures or process parameters, launch child processes, or execute arbitrary Windows applications. PE32+ x64 execution and broader API compatibility remain future work.
+These are still emulator building blocks, not a complete Windows executable runtime. WinCompat supports a bounded PE32 x86 process runtime with per-process API state and a limited PEB/TEB/process-parameters/initial-loader-list layout, but it does not yet launch child processes or execute arbitrary Windows applications. PE32+ x64 execution and broader API compatibility remain future work.
 
 ## Process address-space foundation
 
@@ -39,7 +39,7 @@ The runtime now has a `GuestProcessAddressSpace32` owner for one PE32 process im
 
 The address-space object retains the original executable bytes and can bind its main executable's PE32 import address table against a process-local `ApiRegistry`. Import binding is all-or-nothing: unresolved exports leave the IAT unchanged, and a caller may register the missing exports and retry. Successful binding is idempotent. The runtime distinguishes a mapped address space from an execution-ready image: `executionReady()` becomes true only after a valid executable entry point, primary stack, and successful import binding are all present. The imported guest thunk addresses must already be mapped executable memory in that same process address space.
 
-This is still a process-image foundation, not a complete Windows process. The process runtime composes process-local Win32 APIs, memory, synchronization, thread, process-handle, file, and DLL managers. It now maps a minimal x86 PEB, the primary thread's TEB, and a normalized RTL_USER_PROCESS_PARAMETERS prefix containing the image path, command line, current directory, and an empty UTF-16 environment block. Loader data, a process heap, caller-supplied environment variables, per-child-thread TEBs, child-process creation, and main entry-point execution remain future work. `CreateProcessA/W` is not yet implemented.
+This is still a process-image foundation, not a complete Windows process. The process runtime composes process-local Win32 APIs, memory, synchronization, thread, process-handle, file, and DLL managers. It now maps a minimal x86 PEB, the primary thread's TEB, and a normalized RTL_USER_PROCESS_PARAMETERS prefix containing the image path, command line, current directory, and an empty UTF-16 environment block. Initial PE32 loader lists are populated after dependency loading; a process heap, caller-supplied environment variables, per-child-thread TEBs, child-process creation, and main entry-point execution remain future work. `CreateProcessA/W` is not yet implemented.
 
 ## Main executable DLL dependency loading
 
@@ -57,7 +57,7 @@ Initialization is intentionally one-shot: if an API family fails after earlier f
 
 ## x86 PEB, TEB and process parameters
 
-The process environment owner maps three non-executable guest pages: a minimal x86 PEB, the primary thread's TEB, and a normalized RTL_USER_PROCESS_PARAMETERS block. The PEB receives the main image base and process-parameters pointer. The TEB receives its self pointer, process/thread IDs, primary stack bounds, and PEB pointer.
+The process environment owner maps three base non-executable guest pages: a minimal x86 PEB, the primary thread's TEB, and a normalized RTL_USER_PROCESS_PARAMETERS block. After dependency loading it also maps non-executable loader-data pages. The PEB receives the main image base, loader-data pointer, and process-parameters pointer. The TEB receives its self pointer, process/thread IDs, primary stack bounds, and PEB pointer.
 
 The process-parameters block stores CurrentDirectory.DosPath, ImagePathName, and CommandLine as absolute-pointer UNICODE_STRING values backed by UTF-16LE strings in the same bounded page. If the host omits a command line, the image path is used; if it omits the current directory, the directory is derived from the image path. The Environment pointer references an empty double-NUL UTF-16 block. Input strings are validated as UTF-8 and the aggregate data must fit the single 4 KiB page. The initial PEB_LDR_DATA contains circular load-order, memory-order, and initialization-order lists with x86 LDR_DATA_TABLE_ENTRY prefixes and UTF-16 module names. The list is a startup snapshot; the process heap, DLL search path, standard handles, custom environment variables, dynamic list updates, per-thread TEBs, and thread-local last-error storage are not populated.
 
