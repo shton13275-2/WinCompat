@@ -967,6 +967,7 @@ void GuestProcessEnvironment32::releaseThreadTeb(
             found->second, kGuestEnvironmentPageSize32));
     }
     threadTebs_.erase(found);
+    nextThreadTebAddress_ = 0x7FFDA000U;
 }
 
 std::uint32_t GuestProcessEnvironment32::threadTebAddress(
