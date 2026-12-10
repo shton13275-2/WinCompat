@@ -21,12 +21,11 @@ inline constexpr std::size_t kGuestContext32Size = 716U;
 struct GuestExceptionPacket32 {
     std::uint32_t exceptionRecordAddress{0U};
     std::uint32_t contextAddress{0U};
-    std::uint32_t exceptionCode{kGuestExceptionAccessViolation32};
+    std::uint32_t exceptionCode{0U};
     std::uint32_t exceptionAddress{0U};
     std::uint32_t accessType{0U};
     std::uint32_t faultAddress{0U};
 };
-
 
 struct GuestSehRegistrationRecord32 {
     std::uint32_t frameAddress{0U};
