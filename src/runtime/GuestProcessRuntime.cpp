@@ -6,6 +6,11 @@
 #include <vector>
 
 namespace wincompat::runtime {
+namespace {
+
+constexpr std::uint32_t kWin32ErrorNotEnoughMemory = 8U;
+
+} // namespace
 
 GuestProcessRuntime32::GuestProcessRuntime32(
     cpu::Memory32& memory,
