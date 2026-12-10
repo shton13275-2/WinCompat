@@ -573,15 +573,22 @@ GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
         kGuestSehHandlerReturnAddress32, instructionLimit);
     invocation.state = execution.state;
     invocation.instructionsExecuted = execution.instructionsExecuted;
+    invocation.memoryFault = execution.memoryFault;
 
     if (execution.reason != cpu::StopReason::completed ||
         execution.state.eip != kGuestSehHandlerReturnAddress32) {
-        const auto status =
+        auto status =
             execution.reason == cpu::StopReason::instructionLimit
                 ? GuestSehHandlerInvokeStatus32::instructionLimit
                 : GuestSehHandlerInvokeStatus32::executionFailed;
+        if (execution.reason == cpu::StopReason::memoryAccessViolation &&
+            execution.memoryFault.has_value()) {
+            status = GuestSehHandlerInvokeStatus32::guestMemoryFault;
+        }
         const auto message = execution.error.empty()
-            ? "The guest SEH handler did not return normally"
+            ? (status == GuestSehHandlerInvokeStatus32::guestMemoryFault
+                   ? "The guest SEH handler raised a memory access violation"
+                   : "The guest SEH handler did not return normally")
             : execution.error;
         static_cast<void>(restoreStack());
         invocation.status = status;

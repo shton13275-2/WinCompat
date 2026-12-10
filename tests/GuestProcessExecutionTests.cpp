@@ -275,6 +275,77 @@ int main() {
     }
 
     {
+        // The EXE first faults on a write. Its SEH handler then faults on a
+        // read; the runner must surface the second fault rather than erasing it.
+        std::vector<std::uint8_t> code(0x120U, 0x90U);
+        const std::array<std::uint8_t, 18U> mainCode{
+            0xB8U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, 0xDEADBEEF
+            0xBBU, 0x01U, 0x00U, 0x00U, 0x00U, // mov ebx, 1
+            0x89U, 0x18U,                     // mov [eax], ebx (write AV)
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // mov eax, 42
+            0xC3U
+        };
+        std::copy(mainCode.begin(), mainCode.end(), code.begin());
+        constexpr std::uint32_t handlerAddress = 0x00401100U;
+        const std::array<std::uint8_t, 6U> nestedFaultingHandler{
+            0x8BU, 0x05U, 0xEFU, 0xBEU, 0xADU, 0xDEU // mov eax, [0xDEADBEEF]
+        };
+        std::copy(
+            nestedFaultingHandler.begin(), nestedFaultingHandler.end(),
+            code.begin() + 0x100);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x7FF00000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 addressSpace(
+            addressOptions);
+        const auto executable = makePE32(code);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "maps an executable whose SEH handler raises a second fault");
+
+        std::vector<wincompat::runtime::GuestCodeRegion32> regions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back({section.base, section.mappedSize});
+            }
+        }
+        wincompat::runtime::VirtualFileSystem fileSystem;
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5151U;
+        runtimeOptions.primaryThreadId = 89U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            regions, runtimeOptions);
+        ok &= expect(initializeProcess(addressSpace, runtime),
+                     "initializes the process before testing a handler-side fault");
+
+        const auto tebAddress = runtime.processEnvironment().threadTebAddress(89U);
+        const auto frameAddress = addressSpace.primaryStack()->base() + 0x100U;
+        auto& memory = addressSpace.memory();
+        ok &= expect(
+            memory.write32(
+                tebAddress + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                frameAddress) &&
+                memory.write32(
+                    frameAddress, wincompat::runtime::kGuestSehNoExceptionList32) &&
+                memory.write32(frameAddress + 4U, handlerAddress),
+            "registers the faulting handler in the primary TEB chain");
+
+        const auto execution = runtime.runMainExecutable(addressSpace, 100U);
+        ok &= expect(
+            execution.reason == wincompat::cpu::StopReason::memoryAccessViolation &&
+                execution.memoryFault.has_value() &&
+                execution.memoryFault->instructionAddress == handlerAddress &&
+                execution.memoryFault->faultAddress == 0xDEADBEEFU &&
+                execution.memoryFault->access == wincompat::cpu::MemoryAccessKind32::read &&
+                execution.error.find("Nested guest memory access violation") !=
+                    std::string::npos,
+            "surfaces the handler-side read fault as structured process execution state");
+    }
+
+    {
         const std::array<std::uint8_t, 2> loop{0xEBU, 0xFEU};
         wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
         addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
