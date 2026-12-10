@@ -1067,7 +1067,7 @@ bool GuestModuleManager::runDllEntryPoint(
             stack->stackPointer();
 
         const auto execution = run32WithApiDispatch(
-            *memory_, *dllEntryStack_, executableRegions, initialState,
+            *memory_, *stack, executableRegions, initialState,
             *dllEntryDispatcher_, kDllEntryReturnAddress,
             dllEntryInstructionLimit_);
         const auto finalStackPointer = stack->stackPointer();
@@ -1135,7 +1135,7 @@ bool GuestModuleManager::runDllTlsCallbacks(
         }
 
         const auto invoke = [this, &module, &executableRegions,
-                             savedStackPointer](
+                             stack, savedStackPointer](
             std::size_t callbackIndex,
             std::uint32_t callbackReason) {
             const auto address64 =
@@ -1178,7 +1178,7 @@ bool GuestModuleManager::runDllTlsCallbacks(
                 stack->stackPointer();
 
             const auto execution = run32WithApiDispatch(
-                *memory_, *dllEntryStack_, executableRegions, state,
+                *memory_, *stack, executableRegions, state,
                 *dllEntryDispatcher_, kTlsCallbackReturnAddress,
                 dllEntryInstructionLimit_);
             const auto finalStackPointer = stack->stackPointer();
