@@ -349,6 +349,95 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
     return result;
 }
 
+GuestProcessExecutionResult32
+GuestProcessRuntime32::runMainExecutable(
+    GuestProcessAddressSpace32& addressSpace,
+    std::uint64_t instructionLimit) {
+    const auto failure = [](cpu::StopReason reason, const char* message) {
+        GuestProcessExecutionResult32 result{};
+        result.execution.reason = reason;
+        result.execution.error = message;
+        return result;
+    };
+
+    if (!initialized_ || memory_ == nullptr || primaryStack_ == nullptr ||
+        &addressSpace.memory() != memory_ ||
+        addressSpace.primaryStack() != primaryStack_ ||
+        !addressSpace.executionReady() ||
+        !processEnvironment_.initialized()) {
+        return failure(
+            cpu::StopReason::invalidState,
+            "Main executable, imports, and process environment must be ready before execution");
+    }
+    if (mainExecutableExecutionAttempted_) {
+        return failure(
+            cpu::StopReason::invalidState,
+            "The main executable entry point can be run only once per process runtime");
+    }
+    if (instructionLimit == 0U) {
+        return failure(
+            cpu::StopReason::invalidState,
+            "Main executable instruction budget must be nonzero");
+    }
+
+    std::vector<GuestCodeRegion32> codeRegions;
+    try {
+        constexpr std::uint32_t kSectionMemoryExecute = 0x20000000U;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & kSectionMemoryExecute) != 0U &&
+                section.mappedSize != 0U) {
+                codeRegions.push_back(
+                    GuestCodeRegion32{section.base, section.mappedSize});
+            }
+        }
+
+        auto dependencyRegions = moduleManager_.snapshotExecutableCodeRegions();
+        codeRegions.insert(
+            codeRegions.end(), dependencyRegions.begin(), dependencyRegions.end());
+    } catch (...) {
+        return failure(
+            cpu::StopReason::programTooLarge,
+            "Could not allocate the bounded executable-region list");
+    }
+    if (codeRegions.empty() || codeRegions.size() > 4096U) {
+        return failure(
+            cpu::StopReason::invalidState,
+            "The process has no supported executable guest-code regions");
+    }
+
+    auto& stack = *primaryStack_;
+    if (!stack.setStackPointer(stack.top()) ||
+        !stack.push32(kGuestProcessEntryReturnAddress32)) {
+        return failure(
+            cpu::StopReason::stackFault,
+            "Could not prepare the main executable entry stack");
+    }
+
+    auto state = addressSpace.initialCpuState();
+    state.registers[static_cast<std::size_t>(cpu::Register32::esp)] =
+        stack.stackPointer();
+    if (!prepareCpuStateForCurrentThread(state)) {
+        return failure(
+            cpu::StopReason::invalidState,
+            "Could not bind the primary guest thread TEB to the x86 FS segment");
+    }
+
+    mainExecutableExecutionAttempted_ = true;
+    GuestProcessExecutionResult32 result{};
+    result.execution = run32WithApiDispatch(
+        *memory_, stack, codeRegions, state, dispatcher_,
+        kGuestProcessEntryReturnAddress32, instructionLimit);
+    result.processTerminated = dispatcher_.processTerminationRequested();
+    result.returnedFromEntryPoint =
+        result.execution.completed() && !result.processTerminated &&
+        result.execution.state.eip == kGuestProcessEntryReturnAddress32;
+    result.exitCode = result.processTerminated
+        ? dispatcher_.processExitCode()
+        : result.execution.state.registers[
+            static_cast<std::size_t>(cpu::Register32::eax)];
+    return result;
+}
+
 void GuestProcessRuntime32::refreshProcessLoaderData() noexcept {
     if (!mainExecutableLoaderModuleSet_ ||
         !processEnvironment_.loaderDataInitialized()) {

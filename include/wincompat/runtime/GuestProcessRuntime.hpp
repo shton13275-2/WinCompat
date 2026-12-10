@@ -29,6 +29,18 @@ inline constexpr std::size_t kProcessRuntimeApiCount32 =
     kFileWin32ApiCount +
     kModuleWin32ApiCount +
     kThreadWin32ApiCount;
+inline constexpr std::uint32_t kGuestProcessEntryReturnAddress32 = 0xFFFFFFF0U;
+
+struct GuestProcessExecutionResult32 {
+    cpu::ExecutionResult execution{};
+    bool processTerminated{false};
+    bool returnedFromEntryPoint{false};
+    std::uint32_t exitCode{0U};
+
+    [[nodiscard]] bool completed() const noexcept {
+        return execution.completed();
+    }
+};
 
 struct GuestProcessRuntimeOptions32 {
     std::uint32_t processId{1U};
@@ -75,6 +87,13 @@ public:
         std::string_view executablePath,
         std::string_view commandLine = {},
         std::string_view currentDirectory = {});
+
+    // Executes the mapped PE32 main entry point after imports and the process
+    // environment are ready. The entry point runs with a bounded instruction
+    // budget and may return through a synthetic process-start return address.
+    [[nodiscard]] GuestProcessExecutionResult32 runMainExecutable(
+        GuestProcessAddressSpace32& addressSpace,
+        std::uint64_t instructionLimit = 100000U);
 
     // Maps the x86 PEB, primary TEB, and normalized process-parameters block.
     [[nodiscard]] bool initializeProcessEnvironment(
@@ -142,6 +161,7 @@ private:
     std::size_t registeredApiCount_{0U};
     bool initializationAttempted_{false};
     bool initialized_{false};
+    bool mainExecutableExecutionAttempted_{false};
 };
 
 } // namespace wincompat::runtime

@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestProcessRuntime.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -17,9 +18,64 @@ using wincompat::cpu::MemoryPermissions;
 using wincompat::cpu::Stack32;
 using wincompat::runtime::ApiLookupStatus;
 using wincompat::runtime::GuestCodeRegion32;
+using wincompat::runtime::GuestProcessAddressSpace32;
 using wincompat::runtime::GuestProcessRuntime32;
 using wincompat::runtime::GuestProcessRuntimeOptions32;
 using wincompat::runtime::VirtualFileSystem;
+
+std::vector<std::uint8_t> makeEntryPointPE32() {
+    constexpr std::size_t peOffset = 0x80U;
+    constexpr std::size_t optionalOffset = peOffset + 24U;
+    constexpr std::size_t sectionOffset = optionalOffset + 0xE0U;
+    std::vector<std::uint8_t> bytes(0x400U, 0U);
+    bytes[0] = 'M';
+    bytes[1] = 'Z';
+    const auto write16 = [&bytes](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        bytes[offset + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+    };
+    const auto write32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (unsigned int index = 0U; index < 4U; ++index) {
+            bytes[offset + index] = static_cast<std::uint8_t>(
+                (value >> (index * 8U)) & 0xFFU);
+        }
+    };
+
+    write32(0x3CU, static_cast<std::uint32_t>(peOffset));
+    bytes[peOffset] = 'P';
+    bytes[peOffset + 1U] = 'E';
+    write16(peOffset + 4U, 0x014CU);
+    write16(peOffset + 6U, 1U);
+    write16(peOffset + 20U, 0x00E0U);
+    write16(peOffset + 22U, 0x010FU);
+    write16(optionalOffset, 0x010BU);
+    write32(optionalOffset + 16U, 0x1000U);
+    write32(optionalOffset + 28U, 0x00400000U);
+    write32(optionalOffset + 32U, 0x1000U);
+    write32(optionalOffset + 36U, 0x0200U);
+    write32(optionalOffset + 56U, 0x2000U);
+    write32(optionalOffset + 60U, 0x0200U);
+
+    const std::string sectionName = ".text";
+    for (std::size_t index = 0U; index < sectionName.size(); ++index) {
+        bytes[sectionOffset + index] =
+            static_cast<std::uint8_t>(sectionName[index]);
+    }
+    write32(sectionOffset + 8U, 0x0200U);
+    write32(sectionOffset + 12U, 0x1000U);
+    write32(sectionOffset + 16U, 0x0200U);
+    write32(sectionOffset + 20U, 0x0200U);
+    write32(sectionOffset + 36U, 0x60000020U);
+
+    // mov eax, 42; mov ecx, fs:[0x34]; ret
+    const std::array<std::uint8_t, 13> code{
+        0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U,
+        0x64U, 0x8BU, 0x0DU, 0x34U, 0x00U, 0x00U, 0x00U,
+        0xC3U
+    };
+    std::copy(code.begin(), code.end(), bytes.begin() + 0x200U);
+    return bytes;
+}
 
 bool expect(bool condition, const char* message) {
     if (!condition) {
@@ -191,6 +247,56 @@ int main() {
                      !invalidRuntime.initializationError().empty() &&
                      invalidRuntime.registeredApiCount() == 0U,
                  "rejects invalid executable regions before installing APIs");
+
+
+    {
+        auto executable = makeEntryPointPE32();
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 2U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x70000000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        GuestProcessAddressSpace32 addressSpace(addressOptions);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "loads a PE32 image for main-entry execution");
+
+        const auto& image = addressSpace.mainImage();
+        std::vector<GuestCodeRegion32> executableRegions;
+        for (const auto& section : image.sections) {
+            if ((section.characteristics & 0x20000000U) != 0U) {
+                executableRegions.push_back(
+                    GuestCodeRegion32{section.base, section.mappedSize});
+            }
+        }
+        VirtualFileSystem fileSystem;
+        GuestProcessRuntimeOptions32 options{};
+        options.processId = 5150U;
+        options.primaryThreadId = 52U;
+        options.firstThreadStackBase = 0x71000000U;
+        GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            executableRegions, options);
+        ok &= expect(runtime.initialize(),
+                     "initializes the process runtime for main-entry execution");
+        const auto dependencies = runtime.loadMainExecutableDependencies(
+            addressSpace, "sample.exe");
+        ok &= expect(dependencies.valid,
+                     "binds imports and initializes the guest process environment");
+        const auto execution = runtime.runMainExecutable(addressSpace, 32U);
+        ok &= expect(execution.completed() &&
+                         execution.returnedFromEntryPoint &&
+                         !execution.processTerminated,
+                     "runs the main EXE entry point until its return sentinel");
+        ok &= expect(execution.exitCode == 42U,
+                     "reports the main entry point's EAX return value");
+        ok &= expect(
+            execution.execution.state.registers[
+                static_cast<std::size_t>(wincompat::cpu::Register32::ecx)] == 0U,
+            "initializes the primary thread FS base to its guest TEB");
+        const auto secondRun = runtime.runMainExecutable(addressSpace, 32U);
+        ok &= expect(secondRun.execution.reason ==
+                         wincompat::cpu::StopReason::invalidState,
+                     "prevents rerunning the process entry point");
+    }
 
     if (!ok) {
         return EXIT_FAILURE;
