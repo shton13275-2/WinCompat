@@ -784,12 +784,13 @@ bool GuestThreadScheduler32::runUntilConditionAlertableFor(
     }
 
     const auto waiterId = currentThreadId_;
-    auto* waiter = findThread(waiterId);
-    if (waiter == nullptr || !waiter->handleOpen ||
-        waiter->stack.get() != &stack ||
-        isFinished(waiter->state)) {
+    const auto* initialWaiter = findThread(waiterId);
+    if (initialWaiter == nullptr || !initialWaiter->handleOpen ||
+        initialWaiter->stack.get() != &stack ||
+        isFinished(initialWaiter->state)) {
         return false;
     }
+    const auto previousWaiterState = initialWaiter->state;
 
     const auto evaluateCondition = [&condition]() noexcept {
         try {
@@ -799,14 +800,29 @@ bool GuestThreadScheduler32::runUntilConditionAlertableFor(
         }
     };
     const auto dispatchPendingApc = [&]() {
-        const auto stateBeforeApc = waiter->state;
-        if (stateBeforeApc == GuestThreadState32::waiting) {
+        auto* waiter = findThread(waiterId);
+        if (waiter == nullptr || !waiter->handleOpen ||
+            isFinished(waiter->state)) {
+            return false;
+        }
+        const bool restoreWaitingState =
+            waiter->state == GuestThreadState32::waiting;
+        if (restoreWaitingState) {
             waiter->state = GuestThreadState32::running;
         }
+
         bool delivered = false;
         const bool dispatched = deliverNextUserApc(state, stack, delivered);
-        if (waiter->state == GuestThreadState32::running &&
-            stateBeforeApc == GuestThreadState32::waiting) {
+
+        // The APC may call CreateThread, which can reallocate threads_. Always
+        // reacquire the waiter by ID instead of retaining a vector element
+        // pointer across guest callback execution.
+        waiter = findThread(waiterId);
+        if (waiter == nullptr || !waiter->handleOpen) {
+            return false;
+        }
+        if (restoreWaitingState &&
+            waiter->state == GuestThreadState32::running) {
             waiter->state = GuestThreadState32::waiting;
         }
         if (!dispatched) {
@@ -816,13 +832,18 @@ bool GuestThreadScheduler32::runUntilConditionAlertableFor(
         return true;
     };
     const auto restoreWaiter = [&]() {
-        if (waiter->state == GuestThreadState32::waiting) {
-            waiter->state = GuestThreadState32::running;
+        auto* waiter = findThread(waiterId);
+        if (waiter != nullptr && waiter->state == GuestThreadState32::waiting) {
+            waiter->state = previousWaiterState;
         }
         currentThreadId_ = waiterId;
         notifyCurrentThreadChanged();
     };
 
+    auto* waiter = findThread(waiterId);
+    if (waiter == nullptr) {
+        return false;
+    }
     if (waiter->state == GuestThreadState32::running) {
         waiter->state = GuestThreadState32::waiting;
     }
