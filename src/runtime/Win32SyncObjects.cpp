@@ -34,6 +34,121 @@ bool readArgument(const Memory32& memory,
         memory.read32(static_cast<std::uint32_t>(address), value);
 }
 
+constexpr std::size_t kMaximumObjectNameCharacters = 260U;
+
+bool readObjectName(const Memory32& memory,
+                    std::uint32_t address,
+                    bool wide,
+                    std::string& name,
+                    std::uint32_t& error) noexcept {
+    name.clear();
+    error = 0U;
+    if (address == 0U) {
+        return true;
+    }
+
+    const auto appendCodePoint = [&name](std::uint32_t codePoint) {
+        if (codePoint <= 0x7FU) {
+            name.push_back(static_cast<char>(codePoint));
+        } else if (codePoint <= 0x7FFU) {
+            name.push_back(static_cast<char>(0xC0U | (codePoint >> 6U)));
+            name.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+        } else if (codePoint <= 0xFFFFU) {
+            name.push_back(static_cast<char>(0xE0U | (codePoint >> 12U)));
+            name.push_back(static_cast<char>(
+                0x80U | ((codePoint >> 6U) & 0x3FU)));
+            name.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+        } else {
+            name.push_back(static_cast<char>(0xF0U | (codePoint >> 18U)));
+            name.push_back(static_cast<char>(
+                0x80U | ((codePoint >> 12U) & 0x3FU)));
+            name.push_back(static_cast<char>(
+                0x80U | ((codePoint >> 6U) & 0x3FU)));
+            name.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+        }
+    };
+
+    try {
+        name.reserve(kMaximumObjectNameCharacters);
+        for (std::size_t index = 0U;
+             index < kMaximumObjectNameCharacters; ++index) {
+            const auto unitAddress = static_cast<std::uint64_t>(address) +
+                static_cast<std::uint64_t>(index) * (wide ? 2ULL : 1ULL);
+            if (unitAddress + (wide ? 1ULL : 0ULL) >
+                std::numeric_limits<std::uint32_t>::max()) {
+                error = kEventErrorNoAccess;
+                return false;
+            }
+            std::uint8_t low = 0U;
+            if (!memory.read8(static_cast<std::uint32_t>(unitAddress), low)) {
+                error = kEventErrorNoAccess;
+                return false;
+            }
+            std::uint32_t codePoint = low;
+            if (wide) {
+                std::uint8_t high = 0U;
+                if (!memory.read8(
+                        static_cast<std::uint32_t>(unitAddress + 1ULL), high)) {
+                    error = kEventErrorNoAccess;
+                    return false;
+                }
+                const auto unit = static_cast<std::uint16_t>(
+                    static_cast<std::uint16_t>(low) |
+                    (static_cast<std::uint16_t>(high) << 8U));
+                if (unit == 0U) {
+                    return true;
+                }
+                if (unit >= 0xD800U && unit <= 0xDBFFU) {
+                    if (index + 1U >= kMaximumObjectNameCharacters) {
+                        error = kEventErrorInvalidName;
+                        return false;
+                    }
+                    const auto nextAddress = unitAddress + 2ULL;
+                    std::uint8_t nextLow = 0U;
+                    std::uint8_t nextHigh = 0U;
+                    if (nextAddress + 1ULL >
+                            std::numeric_limits<std::uint32_t>::max() ||
+                        !memory.read8(
+                            static_cast<std::uint32_t>(nextAddress), nextLow) ||
+                        !memory.read8(
+                            static_cast<std::uint32_t>(nextAddress + 1ULL),
+                            nextHigh)) {
+                        error = kEventErrorNoAccess;
+                        return false;
+                    }
+                    const auto nextUnit = static_cast<std::uint16_t>(
+                        static_cast<std::uint16_t>(nextLow) |
+                        (static_cast<std::uint16_t>(nextHigh) << 8U));
+                    if (nextUnit < 0xDC00U || nextUnit > 0xDFFFU) {
+                        error = kEventErrorInvalidName;
+                        return false;
+                    }
+                    codePoint = 0x10000U +
+                        ((static_cast<std::uint32_t>(unit) - 0xD800U) << 10U) +
+                        (static_cast<std::uint32_t>(nextUnit) - 0xDC00U);
+                    ++index;
+                } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+                    error = kEventErrorInvalidName;
+                    return false;
+                } else {
+                    codePoint = unit;
+                }
+            } else if (low == 0U) {
+                return true;
+            }
+            appendCodePoint(codePoint);
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        name.clear();
+        return false;
+    }
+
+    error = kEventErrorInvalidName;
+    name.clear();
+    return false;
+}
+
 struct Definition {
     const char* name;
     std::uint32_t cleanup;
@@ -962,8 +1077,11 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
 
     constexpr std::array<const char*, kSyncObjectWin32ApiCount> names{
         "CreateEventA", "CreateEventW", "SetEvent", "ResetEvent",
+        "OpenEventA", "OpenEventW",
         "CreateMutexA", "CreateMutexW", "ReleaseMutex",
+        "OpenMutexA", "OpenMutexW",
         "CreateSemaphoreA", "CreateSemaphoreW", "ReleaseSemaphore",
+        "OpenSemaphoreA", "OpenSemaphoreW",
         "InitializeCriticalSection", "InitializeCriticalSectionAndSpinCount",
         "EnterCriticalSection", "TryEnterCriticalSection",
         "LeaveCriticalSection", "DeleteCriticalSection"
@@ -1007,41 +1125,55 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         return result;
     }
 
-    const auto createEvent = [&syncObjects, &environment](
-        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
-        std::uint32_t securityAttributes = 0U;
-        std::uint32_t manualReset = 0U;
-        std::uint32_t initialState = 0U;
-        std::uint32_t nameAddress = 0U;
-        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
-            !readArgument(guestMemory, stack, 1U, manualReset) ||
-            !readArgument(guestMemory, stack, 2U, initialState) ||
-            !readArgument(guestMemory, stack, 3U, nameAddress)) {
-            environment.setLastError(kEventErrorInvalidParameter);
-            setEax(state, 0U);
-            return true;
-        }
-        if (securityAttributes != 0U || nameAddress != 0U) {
-            environment.setLastError(
-                nameAddress != 0U
-                    ? kEventErrorNotSupported
-                    : kEventErrorInvalidParameter);
-            setEax(state, 0U);
-            return true;
-        }
+    const auto makeCreateEvent = [&syncObjects, &environment](bool wide) {
+        return [&syncObjects, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t securityAttributes = 0U;
+            std::uint32_t manualReset = 0U;
+            std::uint32_t initialState = 0U;
+            std::uint32_t nameAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+                !readArgument(guestMemory, stack, 1U, manualReset) ||
+                !readArgument(guestMemory, stack, 2U, initialState) ||
+                !readArgument(guestMemory, stack, 3U, nameAddress)) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            if (securityAttributes != 0U) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
 
-        std::uint32_t eventHandle = 0U;
-        std::uint32_t error = 0U;
-        if (!syncObjects.createEvent(
-                manualReset != 0U, initialState != 0U,
-                eventHandle, error)) {
-            environment.setLastError(error);
-            setEax(state, 0U);
+            std::string name;
+            std::uint32_t error = 0U;
+            if (!readObjectName(guestMemory, nameAddress, wide, name, error) ||
+                (nameAddress != 0U && name.empty())) {
+                environment.setLastError(
+                    error == 0U ? kEventErrorInvalidName : error);
+                setEax(state, 0U);
+                return true;
+            }
+
+            std::uint32_t eventHandle = 0U;
+            bool alreadyExists = false;
+            if (!syncObjects.createEvent(
+                    manualReset != 0U, initialState != 0U,
+                    eventHandle, error, name, &alreadyExists)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            if (alreadyExists) {
+                environment.setLastError(kEventErrorAlreadyExists);
+            }
+            setEax(state, eventHandle);
             return true;
-        }
-        setEax(state, eventHandle);
-        return true;
+        };
     };
+    const auto createEventA = makeCreateEvent(false);
+    const auto createEventW = makeCreateEvent(true);
 
     const auto setEvent = [&syncObjects, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -1077,39 +1209,112 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         return true;
     };
 
-    const auto createMutex = [&syncObjects, &environment](
-        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
-        std::uint32_t securityAttributes = 0U;
-        std::uint32_t initialOwner = 0U;
-        std::uint32_t nameAddress = 0U;
-        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
-            !readArgument(guestMemory, stack, 1U, initialOwner) ||
-            !readArgument(guestMemory, stack, 2U, nameAddress)) {
-            environment.setLastError(kEventErrorInvalidParameter);
-            setEax(state, 0U);
-            return true;
-        }
-        if (securityAttributes != 0U || nameAddress != 0U) {
-            environment.setLastError(
-                nameAddress != 0U
-                    ? kEventErrorNotSupported
-                    : kEventErrorInvalidParameter);
-            setEax(state, 0U);
-            return true;
-        }
+    const auto makeCreateMutex = [&syncObjects, &environment](bool wide) {
+        return [&syncObjects, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t securityAttributes = 0U;
+            std::uint32_t initialOwner = 0U;
+            std::uint32_t nameAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+                !readArgument(guestMemory, stack, 1U, initialOwner) ||
+                !readArgument(guestMemory, stack, 2U, nameAddress)) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            if (securityAttributes != 0U) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
 
-        std::uint32_t mutexHandle = 0U;
-        std::uint32_t error = 0U;
-        if (!syncObjects.createMutex(
-                initialOwner != 0U, environment.threadId(),
-                mutexHandle, error)) {
-            environment.setLastError(error);
-            setEax(state, 0U);
+            std::string name;
+            std::uint32_t error = 0U;
+            if (!readObjectName(guestMemory, nameAddress, wide, name, error) ||
+                (nameAddress != 0U && name.empty())) {
+                environment.setLastError(
+                    error == 0U ? kEventErrorInvalidName : error);
+                setEax(state, 0U);
+                return true;
+            }
+
+            std::uint32_t mutexHandle = 0U;
+            bool alreadyExists = false;
+            if (!syncObjects.createMutex(
+                    initialOwner != 0U, environment.threadId(),
+                    mutexHandle, error, name, &alreadyExists)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            if (alreadyExists) {
+                environment.setLastError(kEventErrorAlreadyExists);
+            }
+            setEax(state, mutexHandle);
             return true;
-        }
-        setEax(state, mutexHandle);
-        return true;
+        };
     };
+    const auto createMutexA = makeCreateMutex(false);
+    const auto createMutexW = makeCreateMutex(true);
+
+    const auto makeOpenObject = [&syncObjects, &environment](
+        bool wide, std::uint32_t objectKind) {
+        return [&syncObjects, &environment, wide, objectKind](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t desiredAccess = 0U;
+            std::uint32_t inheritHandle = 0U;
+            std::uint32_t nameAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, desiredAccess) ||
+                !readArgument(guestMemory, stack, 1U, inheritHandle) ||
+                !readArgument(guestMemory, stack, 2U, nameAddress)) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            static_cast<void>(desiredAccess);
+            static_cast<void>(inheritHandle);
+
+            std::string name;
+            std::uint32_t error = 0U;
+            if (!readObjectName(guestMemory, nameAddress, wide, name, error) ||
+                name.empty()) {
+                environment.setLastError(
+                    error == 0U ? kEventErrorInvalidParameter : error);
+                setEax(state, 0U);
+                return true;
+            }
+
+            std::uint32_t handle = 0U;
+            bool success = false;
+            switch (objectKind) {
+            case 0U:
+                success = syncObjects.openEvent(name, handle, error);
+                break;
+            case 1U:
+                success = syncObjects.openMutex(name, handle, error);
+                break;
+            case 2U:
+                success = syncObjects.openSemaphore(name, handle, error);
+                break;
+            default:
+                error = kEventErrorInvalidParameter;
+                break;
+            }
+            if (!success) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            setEax(state, handle);
+            return true;
+        };
+    };
+    const auto openEventA = makeOpenObject(false, 0U);
+    const auto openEventW = makeOpenObject(true, 0U);
+    const auto openMutexA = makeOpenObject(false, 1U);
+    const auto openMutexW = makeOpenObject(true, 1U);
+    const auto openSemaphoreA = makeOpenObject(false, 2U);
+    const auto openSemaphoreW = makeOpenObject(true, 2U);
 
     const auto releaseMutex = [&syncObjects, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -1129,40 +1334,55 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         return true;
     };
 
-    const auto createSemaphore = [&syncObjects, &environment](
-        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
-        std::uint32_t securityAttributes = 0U;
-        std::uint32_t initialCount = 0U;
-        std::uint32_t maximumCount = 0U;
-        std::uint32_t nameAddress = 0U;
-        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
-            !readArgument(guestMemory, stack, 1U, initialCount) ||
-            !readArgument(guestMemory, stack, 2U, maximumCount) ||
-            !readArgument(guestMemory, stack, 3U, nameAddress)) {
-            environment.setLastError(kEventErrorInvalidParameter);
-            setEax(state, 0U);
-            return true;
-        }
-        if (securityAttributes != 0U || nameAddress != 0U) {
-            environment.setLastError(
-                nameAddress != 0U
-                    ? kEventErrorNotSupported
-                    : kEventErrorInvalidParameter);
-            setEax(state, 0U);
-            return true;
-        }
+    const auto makeCreateSemaphore = [&syncObjects, &environment](bool wide) {
+        return [&syncObjects, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t securityAttributes = 0U;
+            std::uint32_t initialCount = 0U;
+            std::uint32_t maximumCount = 0U;
+            std::uint32_t nameAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+                !readArgument(guestMemory, stack, 1U, initialCount) ||
+                !readArgument(guestMemory, stack, 2U, maximumCount) ||
+                !readArgument(guestMemory, stack, 3U, nameAddress)) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            if (securityAttributes != 0U) {
+                environment.setLastError(kEventErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
 
-        std::uint32_t semaphoreHandle = 0U;
-        std::uint32_t error = 0U;
-        if (!syncObjects.createSemaphore(
-                initialCount, maximumCount, semaphoreHandle, error)) {
-            environment.setLastError(error);
-            setEax(state, 0U);
+            std::string name;
+            std::uint32_t error = 0U;
+            if (!readObjectName(guestMemory, nameAddress, wide, name, error) ||
+                (nameAddress != 0U && name.empty())) {
+                environment.setLastError(
+                    error == 0U ? kEventErrorInvalidName : error);
+                setEax(state, 0U);
+                return true;
+            }
+
+            std::uint32_t semaphoreHandle = 0U;
+            bool alreadyExists = false;
+            if (!syncObjects.createSemaphore(
+                    initialCount, maximumCount, semaphoreHandle,
+                    error, name, &alreadyExists)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            if (alreadyExists) {
+                environment.setLastError(kEventErrorAlreadyExists);
+            }
+            setEax(state, semaphoreHandle);
             return true;
-        }
-        setEax(state, semaphoreHandle);
-        return true;
+        };
     };
+    const auto createSemaphoreA = makeCreateSemaphore(false);
+    const auto createSemaphoreW = makeCreateSemaphore(true);
 
     const auto releaseSemaphore = [&syncObjects, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -1335,16 +1555,22 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
     };
 
     const std::array<Definition, kSyncObjectWin32ApiCount> definitions{{
-        {"CreateEventA", 16U, createEvent},
-        {"CreateEventW", 16U, createEvent},
+        {"CreateEventA", 16U, createEventA},
+        {"CreateEventW", 16U, createEventW},
         {"SetEvent", 4U, setEvent},
         {"ResetEvent", 4U, resetEvent},
-        {"CreateMutexA", 12U, createMutex},
-        {"CreateMutexW", 12U, createMutex},
+        {"OpenEventA", 12U, openEventA},
+        {"OpenEventW", 12U, openEventW},
+        {"CreateMutexA", 12U, createMutexA},
+        {"CreateMutexW", 12U, createMutexW},
         {"ReleaseMutex", 4U, releaseMutex},
-        {"CreateSemaphoreA", 16U, createSemaphore},
-        {"CreateSemaphoreW", 16U, createSemaphore},
+        {"OpenMutexA", 12U, openMutexA},
+        {"OpenMutexW", 12U, openMutexW},
+        {"CreateSemaphoreA", 16U, createSemaphoreA},
+        {"CreateSemaphoreW", 16U, createSemaphoreW},
         {"ReleaseSemaphore", 12U, releaseSemaphore},
+        {"OpenSemaphoreA", 12U, openSemaphoreA},
+        {"OpenSemaphoreW", 12U, openSemaphoreW},
         {"InitializeCriticalSection", 4U, initializeCriticalSection},
         {"InitializeCriticalSectionAndSpinCount", 8U,
          initializeCriticalSectionAndSpinCount},
