@@ -115,6 +115,7 @@ int main() {
         0xC2U, 0x04U, 0x00U                // ret 4
     };
     const std::vector<std::uint8_t> exitThreadCode{
+        0x6AU, 0x4DU,                             // push 77
         0xFFU, 0x15U, 0x04U, 0x30U, 0x00U, 0x00U, // call [0x3004]
         0x0FU, 0x0BU                              // ud2: must not run
     };
@@ -223,7 +224,7 @@ int main() {
                     {secondHandle, kOutputAddress});
     ok &= expect(result.completed() &&
                      memory.read32(kOutputAddress, exitCode) &&
-                     exitCode == 0U,
+                     exitCode == 77U,
                  "ExitThread preserves the supplied exit code");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle,
