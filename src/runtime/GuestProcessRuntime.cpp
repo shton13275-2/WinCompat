@@ -54,13 +54,21 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                 return false;
             }
 
-            std::uint32_t tebAddress = 0U;
-            if (!processEnvironment_.createThreadTeb(
-                    threadId, stackBase, stackTop, tebAddress, error)) {
+            try {
+                std::uint32_t tebAddress = 0U;
+                if (!processEnvironment_.createThreadTeb(
+                        threadId, stackBase, stackTop, tebAddress, error)) {
+                    processEnvironment_.releaseThreadTeb(threadId);
+                    environment_.releaseThreadContext(threadId);
+                    return false;
+                }
+                return true;
+            } catch (...) {
+                processEnvironment_.releaseThreadTeb(threadId);
                 environment_.releaseThreadContext(threadId);
+                error = kGuestErrorNotEnoughMemory;
                 return false;
             }
-            return true;
         });
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
