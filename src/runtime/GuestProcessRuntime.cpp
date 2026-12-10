@@ -138,7 +138,9 @@ bool GuestProcessRuntime32::initialize() {
 
 ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
     GuestProcessAddressSpace32& addressSpace,
-    std::string_view executablePath) {
+    std::string_view executablePath,
+    std::string_view commandLine,
+    std::string_view currentDirectory) {
     ImportBindResult result{};
     if (!initialized_) {
         result.error =
@@ -158,7 +160,9 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         return result;
     }
     std::uint32_t environmentError = 0U;
-    if (!initializeProcessEnvironment(addressSpace, environmentError)) {
+    if (!initializeProcessEnvironment(
+            addressSpace, executablePath, commandLine,
+            currentDirectory, environmentError)) {
         result.error = "Could not initialize the guest process environment (Win32 error " +
             std::to_string(environmentError) + ")";
         return result;
@@ -169,6 +173,9 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
 
 bool GuestProcessRuntime32::initializeProcessEnvironment(
     GuestProcessAddressSpace32& addressSpace,
+    std::string_view executablePath,
+    std::string_view commandLine,
+    std::string_view currentDirectory,
     std::uint32_t& error) {
     error = 0U;
     if (!initialized_ || memory_ == nullptr || primaryStack_ == nullptr ||
@@ -183,7 +190,8 @@ bool GuestProcessRuntime32::initializeProcessEnvironment(
             addressSpace.mainImage().imageBase,
             environment_.processId(),
             threadScheduler_.primaryThreadId(),
-            *primaryStack_, error)) {
+            *primaryStack_, executablePath, commandLine,
+            currentDirectory, error)) {
         return false;
     }
     return true;
