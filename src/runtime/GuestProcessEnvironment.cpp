@@ -807,13 +807,40 @@ bool GuestProcessEnvironment32::refreshLoaderData(
         return false;
     }
 
-    if (!memory_->writeBytes(replacementAddress, blob) ||
+    std::vector<std::uint8_t> relocatedBlob;
+    std::uint32_t relocatedSize = 0U;
+    try {
+        if (!buildLoaderDataBlob(
+                replacementAddress, modules,
+                relocatedBlob, relocatedSize) ||
+            relocatedSize != requiredSize) {
+            static_cast<void>(memory_->unmap(
+                replacementAddress, requiredSize));
+            const bool restored = restoreOrInvalidatePreviousMapping();
+            error = restored ? kErrorInvalidParameter : kErrorNoAccess;
+            error_ = restored
+                ? "Could not rebuild PEB loader lists at the relocated address"
+                : "Could not restore the previous PEB loader-data mapping";
+            return false;
+        }
+    } catch (...) {
+        static_cast<void>(memory_->unmap(
+            replacementAddress, requiredSize));
+        const bool restored = restoreOrInvalidatePreviousMapping();
+        error = restored ? kErrorNotEnoughMemory : kErrorNoAccess;
+        error_ = restored
+            ? "Could not allocate relocated PEB loader lists"
+            : "Could not restore the previous PEB loader-data mapping";
+        return false;
+    }
+
+    if (!memory_->writeBytes(replacementAddress, relocatedBlob) ||
         !memory_->write32(
             options_.pebAddress + kGuestPeb32LoaderDataOffset,
             replacementAddress)) {
         static_cast<void>(memory_->unmap(replacementAddress, requiredSize));
         const bool restored = restoreOrInvalidatePreviousMapping();
-        error = restored ? kErrorNoAccess : kErrorNoAccess;
+        error = kErrorNoAccess;
         error_ = restored
             ? "Could not publish the expanded PEB loader-data mapping"
             : "Could not restore the previous PEB loader-data mapping";
