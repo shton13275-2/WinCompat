@@ -87,6 +87,7 @@ GuestProcessRuntime32::~GuestProcessRuntime32() {
     threadScheduler_.setCurrentThreadChangedCallback({});
     threadScheduler_.setThreadCreatedCallback({});
     threadScheduler_.setThreadTerminatedCallback({});
+    threadScheduler_.setTlsValueChangedCallback({});
     environment_.setLastErrorChangedCallback({});
 }
 
