@@ -80,6 +80,7 @@ public:
 
     [[nodiscard]] const pe::LoadedImage32& mainImage() const noexcept;
     [[nodiscard]] std::uint32_t mainImageSize() const noexcept;
+    [[nodiscard]] const pe::TlsDirectoryResult& mainTlsDirectory() const noexcept;
     [[nodiscard]] cpu::CpuState32 initialCpuState() const noexcept;
 
 private:
@@ -87,6 +88,7 @@ private:
     cpu::Memory32 memory_;
     pe::LoadedImage32 mainImage_;
     std::uint32_t mainImageSize_{0U};
+    pe::TlsDirectoryResult mainTlsDirectory_{};
     std::vector<std::uint8_t> executableBytes_;
     std::unique_ptr<cpu::Stack32> primaryStack_;
     std::string error_;
