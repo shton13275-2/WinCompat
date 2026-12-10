@@ -73,7 +73,7 @@ int main() {
     GuestProcessRuntimeOptions32 firstOptions{};
     firstOptions.processId = 4242U;
     firstOptions.primaryThreadId = 77U;
-    firstOptions.firstApiThunkBase = 0x10000000U;
+    firstOptions.firstApiThunkBase = 0x6F000000U;
     GuestProcessRuntime32 firstRuntime(
         firstMemory, firstStack, firstFileSystem,
         std::span<const GuestCodeRegion32>(&firstCodeRegion, 1U),
@@ -122,7 +122,7 @@ int main() {
     GuestProcessRuntimeOptions32 secondOptions{};
     secondOptions.processId = 9001U;
     secondOptions.primaryThreadId = 91U;
-    secondOptions.firstApiThunkBase = 0x10000000U;
+    secondOptions.firstApiThunkBase = 0x6F000000U;
     GuestProcessRuntime32 secondRuntime(
         secondMemory, secondStack, secondFileSystem,
         std::span<const GuestCodeRegion32>(&secondCodeRegion, 1U),
