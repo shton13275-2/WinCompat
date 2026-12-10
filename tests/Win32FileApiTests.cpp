@@ -661,6 +661,10 @@ int main() {
                  "CreateFileW rejects an unpaired UTF-16 surrogate");
 
 
+    // Restore the valid source path after the malformed-surrogate test above.
+    ok &= expect(memory.writeBytes(kUnicodePath, unicodePathBytes),
+                 "restores the valid Unicode source path for CopyFileW");
+
     // The wide copy/move entry points preserve non-ASCII UTF-16 paths.
     const std::u16string copyPathW = u"C:\\資料\\コピー.txt";
     const std::u16string movePathW = u"C:\\資料\\移動.txt";

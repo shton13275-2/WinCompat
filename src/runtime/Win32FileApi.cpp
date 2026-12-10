@@ -1160,16 +1160,15 @@ bool VirtualFileSystem::moveFile(
         error = kWin32ErrorInvalidParameter;
         return false;
     }
-    if (source == destination) {
-        return true;
-    }
-
     const auto sourceFile = files_.find(source);
     if (sourceFile == files_.end()) {
         error = directoryExistsNormalized(source)
             ? kErrorAccessDenied
             : kErrorFileNotFound;
         return false;
+    }
+    if (source == destination) {
+        return true;
     }
     if (files_.find(destination) != files_.end()) {
         error = kErrorFileExists;
