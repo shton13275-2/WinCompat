@@ -375,7 +375,7 @@ std::uint32_t GuestMemoryManager::heapSize(
     std::uint32_t heap,
     std::uint32_t flags,
     std::uint32_t address) const noexcept {
-    if (heap != kProcessHeap || (flags & ~kHeapNoSerialize) != 0U ||
+    if (heap == 0U || heap != processHeapHandle() || (flags & ~kHeapNoSerialize) != 0U ||
         address == 0U) {
         return std::numeric_limits<std::uint32_t>::max();
     }
@@ -413,7 +413,7 @@ bool GuestMemoryManager::heapAlloc(std::uint32_t heap,std::uint32_t flags,
 }
 bool GuestMemoryManager::heapFree(std::uint32_t heap,std::uint32_t flags,
     std::uint32_t address) noexcept {
-    if(memory_==nullptr||heap!=kProcessHeap||
+    if(memory_==nullptr||heap==0U||heap!=processHeapHandle()||
        (flags&~kHeapNoSerialize)!=0U||address==0U) return false;
     const auto* a=findAllocation(address,Kind::processHeap);
     if(a==nullptr) return false;
