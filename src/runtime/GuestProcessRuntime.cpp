@@ -1105,6 +1105,16 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                 "Could not initialize the primary thread FS/TEB context");
         }
 
+        mainExecutionAttempted_ = true;
+        std::uint32_t tlsCallbackError = 0U;
+        if (!runMainTlsCallbacks(
+                addressSpace, kDllProcessAttach, tlsCallbackError)) {
+            return failure(
+                initialState, cpu::StopReason::apiDispatchFailed,
+                "Main EXE TLS process-attach callback failed (Win32 error " +
+                    std::to_string(tlsCallbackError) + ")");
+        }
+
         const auto savedStackPointer = primaryStack_->stackPointer();
         if (!primaryStack_->push32(kGuestMainExecutableReturnAddress32)) {
             return failure(
@@ -1115,7 +1125,6 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
             static_cast<std::size_t>(cpu::Register32::esp)] =
             primaryStack_->stackPointer();
 
-        mainExecutionAttempted_ = true;
         auto execution = run32WithApiDispatch(
             *memory_, *primaryStack_, executableRegions, initialState,
             dispatcher_, kGuestMainExecutableReturnAddress32,
@@ -1155,6 +1164,10 @@ bool GuestProcessRuntime32::releaseMainExecutableDependencies(
         &addressSpace.memory() != memory_ ||
         addressSpace.primaryStack() != primaryStack_) {
         error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (!runMainTlsCallbacks(
+            addressSpace, kDllProcessDetach, error)) {
         return false;
     }
     if (!addressSpace.releaseImportedDependencies(
