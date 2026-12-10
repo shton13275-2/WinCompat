@@ -10,7 +10,7 @@ namespace wincompat::runtime {
 
 class GuestSyncObjectManager;
 
-inline constexpr std::size_t kThreadWin32ApiCount = 11U;
+inline constexpr std::size_t kThreadWin32ApiCount = 15U;
 inline constexpr std::uint32_t kWaitObject0 = 0x00000000U;
 inline constexpr std::uint32_t kWaitAbandoned0 = 0x00000080U;
 inline constexpr std::uint32_t kWaitTimeout = 0x00000102U;
