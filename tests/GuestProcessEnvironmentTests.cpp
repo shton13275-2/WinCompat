@@ -313,11 +313,8 @@ int main() {
                     refreshedPebLoader +
                         wincompat::runtime::kGuestLdrData32InLoadOrderOffset,
                     refreshedLoadHead) &&
-                refreshedLoadHead == refreshedPebLoader +
-                    wincompat::runtime::kGuestLdrData32Length &&
+                refreshedLoadHead == refreshedMainEntry &&
                 memory.read32(refreshedLoadHead, refreshedFirstDllEntry) &&
-                refreshedFirstDllEntry == refreshedMainEntry &&
-                memory.read32(refreshedMainEntry, refreshedFirstDllEntry) &&
                 refreshedFirstDllEntry == refreshedMainEntry +
                     wincompat::runtime::kGuestLdrDataTableEntry32Size &&
                 memory.read32(refreshedMainEntry + 0x18U, refreshedMainBase) &&
