@@ -9,7 +9,8 @@ namespace wincompat::runtime {
 bool GuestApiDispatcher::registerHandler(
     std::uint32_t guestAddress,
     std::uint32_t stackCleanupBytes,
-    GuestApiHandler handler) {
+    GuestApiHandler handler,
+    bool terminatesThread) {
     constexpr std::uint32_t kMaximumStackCleanup = 4096U;
     if (guestAddress == 0U || !handler ||
         stackCleanupBytes > kMaximumStackCleanup ||
@@ -19,7 +20,8 @@ bool GuestApiDispatcher::registerHandler(
 
     return handlers_.emplace(
         guestAddress,
-        Registration{stackCleanupBytes, std::move(handler)}).second;
+        Registration{stackCleanupBytes, std::move(handler),
+                     terminatesThread}).second;
 }
 
 bool GuestApiDispatcher::hasHandler(
@@ -66,6 +68,15 @@ ApiDispatchResult GuestApiDispatcher::dispatch(
         return ApiDispatchResult{
             false, "Guest API handler changed the stack pointer unexpectedly"
         };
+    }
+
+    // ExitThread handlers opt in and move EIP to the scheduler's terminal
+    // address. In that case the guest CALL must not return to its caller.
+    if (found->second.terminatesThread &&
+        state.eip == kGuestApiThreadExitAddress) {
+        state.registers[static_cast<std::size_t>(cpu::Register32::esp)] =
+            stack.stackPointer();
+        return ApiDispatchResult{true, {}};
     }
 
     std::uint32_t poppedReturnAddress = 0U;
