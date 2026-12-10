@@ -162,7 +162,7 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
 
 bool GuestProcessRuntime32::releaseMainExecutableDependencies(
     GuestProcessAddressSpace32& addressSpace,
-    std::uint32_t& error) noexcept {
+    std::uint32_t& error) {
     error = 0U;
     if (!initialized_ || memory_ == nullptr ||
         &addressSpace.memory() != memory_ ||
