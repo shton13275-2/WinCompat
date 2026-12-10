@@ -207,7 +207,6 @@ bool buildProcessParametersPage(
     store32(
         page, kGuestProcessParameters32EnvironmentOffset,
         static_cast<std::uint32_t>(environmentAddress));
-    cursor += 4U;
 
     store32(
         page, kGuestProcessParameters32MaximumLengthOffset,
