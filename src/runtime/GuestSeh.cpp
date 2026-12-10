@@ -443,10 +443,18 @@ GuestExceptionRecordChainResult32 inspectGuestExceptionRecordChain32(
                 "An exception record is unaligned or wraps the x86 address space");
         }
         for (std::size_t index = 0U; index < result.recordCount; ++index) {
-            if (result.addresses[index] == current) {
+            const auto previous = result.addresses[index];
+            if (previous == current) {
                 return fail(
                     GuestExceptionRecordChainStatus32::cycleDetected,
                     "The nested exception-record chain contains a cycle");
+            }
+            if (rangesOverlap(
+                    current, kGuestExceptionRecord32Size,
+                    previous, kGuestExceptionRecord32Size)) {
+                return fail(
+                    GuestExceptionRecordChainStatus32::invalidRecordAddress,
+                    "Exception records in the nested chain overlap");
             }
         }
         if (!memory.canRead(current, kGuestExceptionRecord32Size)) {

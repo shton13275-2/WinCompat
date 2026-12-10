@@ -334,8 +334,8 @@ int main() {
 
     constexpr std::uint32_t nestedRecordAddress1 = recordAddress + 0x100U;
     constexpr std::uint32_t nestedRecordAddress2 = recordAddress + 0x200U;
-    constexpr std::uint32_t nestedContextAddress1 = contextAddress + 0x100U;
-    constexpr std::uint32_t nestedContextAddress2 = contextAddress + 0x200U;
+    constexpr std::uint32_t nestedContextAddress1 = contextAddress + 0x400U;
+    constexpr std::uint32_t nestedContextAddress2 = contextAddress + 0x800U;
     wincompat::runtime::GuestExceptionPacket32 nestedPacket1{};
     wincompat::runtime::GuestExceptionPacket32 nestedPacket2{};
     std::string nestedPacketError;
@@ -382,6 +382,15 @@ int main() {
                     cycleDetected &&
             memory.write32(recordAddress + 8U, 0U),
         "detects a nested exception-record cycle without changing the chain");
+
+    ok &= expect(
+        memory.write32(recordAddress + 8U, recordAddress + 0x40U) &&
+            wincompat::runtime::inspectGuestExceptionRecordChain32(
+                memory, nestedRecordAddress2).status ==
+                wincompat::runtime::GuestExceptionRecordChainStatus32::
+                    invalidRecordAddress &&
+            memory.write32(recordAddress + 8U, 0U),
+        "rejects partially overlapping exception records in the parent chain");
 
     wincompat::runtime::GuestExceptionPacket32 invalidParent{};
     ok &= expect(
