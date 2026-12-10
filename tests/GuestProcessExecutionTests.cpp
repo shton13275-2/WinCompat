@@ -97,6 +97,140 @@ int main() {
     bool ok = true;
 
     {
+        // The child EXE faults; its first frame handler faults again. An
+        // outer child-thread frame repairs the interrupted handler CONTEXT,
+        // after which the original exception is handled and the thread exits.
+        std::vector<std::uint8_t> code(0x200U, 0x90U);
+        const std::array<std::uint8_t, 20U> childCode{
+            0xB8U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, 0xDEADBEEF
+            0xBBU, 0x01U, 0x00U, 0x00U, 0x00U, // mov ebx, 1
+            0x89U, 0x18U,                     // mov [eax], ebx (original write AV)
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // recovery: mov eax, 42
+            0xC2U, 0x04U, 0x00U                // ret 4
+        };
+        std::copy(childCode.begin(), childCode.end(), code.begin());
+
+        constexpr std::uint32_t firstHandlerAddress = 0x00401100U;
+        constexpr std::uint32_t nestedHandlerAddress = 0x00401120U;
+        constexpr std::uint32_t outerHandlerAddress = 0x00401160U;
+        const std::array<std::uint8_t, 14U> firstHandler{
+            0x8BU, 0x05U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, [0xDEADBEEF]
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // ContinueSearch
+            0xC2U, 0x10U, 0x00U
+        };
+        const std::array<std::uint8_t, 42U> nestedHandler{
+            0x8BU, 0x44U, 0x24U, 0x04U,             // mov eax, [esp+4]
+            0x8BU, 0x40U, 0x04U,                    // mov eax, [eax+4] flags
+            0x85U, 0xC0U,                           // test eax, eax
+            0x74U, 0x17U,                           // jz original-exception path
+            0x8BU, 0x44U, 0x24U, 0x0CU,            // mov eax, [esp+12] CONTEXT
+            0xBBU, 0x06U, 0x11U, 0x40U, 0x00U,    // first handler + 6
+            0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U,
+            0xB8U, 0x00U, 0x00U, 0x00U, 0x00U,    // ContinueExecution
+            0xC2U, 0x10U, 0x00U,
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,    // original: ContinueSearch
+            0xC2U, 0x10U, 0x00U
+        };
+        const std::array<std::uint8_t, 23U> outerHandler{
+            0x8BU, 0x44U, 0x24U, 0x0CU,             // mov eax, [esp+12] CONTEXT
+            0xBBU, 0x0CU, 0x10U, 0x40U, 0x00U,    // child recovery at 0x0040100C
+            0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U,
+            0xB8U, 0x00U, 0x00U, 0x00U, 0x00U,    // ContinueExecution
+            0xC2U, 0x10U, 0x00U
+        };
+        std::copy(firstHandler.begin(), firstHandler.end(), code.begin() + 0x100);
+        std::copy(nestedHandler.begin(), nestedHandler.end(), code.begin() + 0x120);
+        std::copy(outerHandler.begin(), outerHandler.end(), code.begin() + 0x160);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x7FF00000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 addressSpace(addressOptions);
+        const auto executable = makePE32(code);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "maps a PE32 image for child-thread nested SEH dispatch");
+
+        std::vector<wincompat::runtime::GuestCodeRegion32> regions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back({section.base, section.mappedSize});
+            }
+        }
+        wincompat::runtime::VirtualFileSystem fileSystem;
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5155U;
+        runtimeOptions.primaryThreadId = 93U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            regions, runtimeOptions);
+        ok &= expect(initializeProcess(addressSpace, runtime),
+                     "initializes the process before child-thread nested SEH");
+
+        std::uint32_t childHandle = 0U;
+        std::uint32_t createError = 0U;
+        ok &= expect(
+            runtime.threadScheduler().createThread(
+                0x00401000U, 0x12345678U, childHandle, createError),
+            "creates the child thread for recursive SEH testing");
+
+        const auto childTeb =
+            runtime.processEnvironment().threadTebAddress(childHandle);
+        auto* childStack = runtime.threadScheduler().threadStack(childHandle);
+        const auto firstFrame = childStack != nullptr
+            ? childStack->base() + 0x100U : 0U;
+        const auto nestedFrame = childStack != nullptr
+            ? childStack->base() + 0x110U : 0U;
+        const auto outerFrame = childStack != nullptr
+            ? childStack->base() + 0x120U : 0U;
+        auto& memory = addressSpace.memory();
+        ok &= expect(
+            childTeb != 0U && childStack != nullptr &&
+                memory.write32(
+                    childTeb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    firstFrame) &&
+                memory.write32(firstFrame, nestedFrame) &&
+                memory.write32(firstFrame + 4U, firstHandlerAddress) &&
+                memory.write32(nestedFrame, outerFrame) &&
+                memory.write32(nestedFrame + 4U, nestedHandlerAddress) &&
+                memory.write32(
+                    outerFrame,
+                    wincompat::runtime::kGuestSehNoExceptionList32) &&
+                memory.write32(outerFrame + 4U, outerHandlerAddress),
+            "registers nested-fault and original-fault handlers on the child TEB");
+
+        const auto step = runtime.threadScheduler().runNextQuantum(500U);
+        wincompat::runtime::GuestThreadInfo32 info{};
+        std::uint32_t infoError = 0U;
+        const bool gotInfo = runtime.threadScheduler().getThreadInfo(
+            childHandle, info, infoError);
+        if (!gotInfo || info.state !=
+                wincompat::runtime::GuestThreadState32::terminated) {
+            std::cerr << "Child nested SEH diagnostic: stepState="
+                      << static_cast<int>(step.state)
+                      << " error=" << step.error;
+            if (gotInfo) {
+                std::cerr << " threadState=" << static_cast<int>(info.state)
+                          << " threadError=" << info.error
+                          << " exitCode=" << info.exitCode;
+            }
+            std::cerr << '\n';
+        }
+        ok &= expect(
+            step.ranThread && step.threadId == childHandle &&
+                step.state == wincompat::runtime::GuestThreadState32::terminated &&
+                gotInfo &&
+                info.state == wincompat::runtime::GuestThreadState32::terminated &&
+                info.exitCode == 42U,
+            "dispatches a handler-generated nested fault and resumes the child thread");
+        ok &= expect(
+            childStack != nullptr &&
+                childStack->stackPointer() == childStack->top(),
+            "restores the child stack after recursive nested SEH and thread return");
+    }
+
+    {
         std::vector<std::uint8_t> code(0x200U, 0x90U);
         const std::array<std::uint8_t, 20U> childCode{
             0xB8U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, 0xDEADBEEF
