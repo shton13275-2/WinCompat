@@ -308,7 +308,12 @@ bool GuestSyncObjectManager::createSemaphore(
     std::uint32_t& error) noexcept {
     semaphoreHandle = 0U;
     error = 0U;
-    if (maximumCount == 0U || initialCount > maximumCount) {
+    // Win32 semaphore counts are signed LONG values and must be positive
+    // for the maximum; reject values with the sign bit set as well.
+    constexpr std::uint32_t kMaximumSignedCount = 0x7FFFFFFFU;
+    if (maximumCount == 0U ||
+        maximumCount > kMaximumSignedCount ||
+        initialCount > maximumCount) {
         error = kEventErrorInvalidParameter;
         return false;
     }
@@ -380,8 +385,11 @@ bool GuestSyncObjectManager::releaseSemaphore(
         error = kEventErrorInvalidHandle;
         return false;
     }
-    if (releaseCount == 0U ||
-        releaseCount > found->second.maximumCount -
+    if (releaseCount == 0U || releaseCount > 0x7FFFFFFFU) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    if (releaseCount > found->second.maximumCount -
             found->second.currentCount) {
         error = kSemaphoreErrorTooManyPosts;
         return false;
