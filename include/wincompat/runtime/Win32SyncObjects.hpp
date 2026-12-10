@@ -9,13 +9,14 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kSyncObjectWin32ApiCount = 5U;
+inline constexpr std::size_t kSyncObjectWin32ApiCount = 7U;
 inline constexpr std::uint32_t kEventErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kEventErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kEventErrorNotEnoughMemory = 8U;
 inline constexpr std::uint32_t kEventErrorNotSupported = 50U;
 inline constexpr std::uint32_t kMutexErrorNotOwner = 288U;
 inline constexpr std::uint32_t kMutexErrorTooManyPosts = 298U;
+inline constexpr std::uint32_t kSemaphoreErrorTooManyPosts = 298U;
 
 // Bounded in-process event and mutex objects. Names and security descriptors
 // are not modeled; handles occupy a range distinct from file handles and IDs.
@@ -82,6 +83,31 @@ public:
     void abandonMutexesOwnedBy(std::uint32_t threadId) noexcept;
 
     [[nodiscard]] std::size_t mutexCount() const noexcept;
+
+    [[nodiscard]] bool createSemaphore(
+        std::uint32_t initialCount,
+        std::uint32_t maximumCount,
+        std::uint32_t& semaphoreHandle,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool isSemaphoreHandle(
+        std::uint32_t semaphoreHandle) const noexcept;
+
+    [[nodiscard]] bool isSemaphoreAvailable(
+        std::uint32_t semaphoreHandle) const noexcept;
+
+    [[nodiscard]] bool acquireSemaphore(
+        std::uint32_t semaphoreHandle,
+        bool& acquired,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool releaseSemaphore(
+        std::uint32_t semaphoreHandle,
+        std::uint32_t releaseCount,
+        std::uint32_t& previousCount,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] std::size_t semaphoreCount() const noexcept;
     [[nodiscard]] bool closeHandle(
         std::uint32_t handle,
         std::uint32_t& error) noexcept;
@@ -98,6 +124,11 @@ private:
         bool abandoned{false};
     };
 
+    struct Semaphore {
+        std::uint32_t currentCount{0U};
+        std::uint32_t maximumCount{0U};
+    };
+
     [[nodiscard]] std::uint32_t allocateHandle() noexcept;
 
     static constexpr std::uint32_t kFirstEventHandle = 0xF0000000U;
@@ -106,6 +137,7 @@ private:
     std::uint32_t nextHandle_{kFirstEventHandle};
     std::unordered_map<std::uint32_t, Event> events_;
     std::unordered_map<std::uint32_t, Mutex> mutexes_;
+    std::unordered_map<std::uint32_t, Semaphore> semaphores_;
 };
 
 [[nodiscard]] Win32ApiInstallResult registerSyncObjectWin32Apis(
