@@ -509,18 +509,27 @@ int main() {
                          runtime::kFileAttributeDirectory,
                  "GetFileAttributesW identifies a directory");
 
-    const char nestedDirectory[] = "C:\\Work\\資料\\Child";
-    const auto nestedDirectoryBytes = std::span<const std::uint8_t>(
-        reinterpret_cast<const std::uint8_t*>(nestedDirectory),
-        sizeof(nestedDirectory));
-    ok &= expect(memory.writeBytes(kDirectoryPath, nestedDirectoryBytes),
-                 "writes a nested ANSI directory path");
+    const std::u16string nestedDirectory = u"C:\\Work\\資料\\Child";
+    std::vector<std::uint8_t> nestedDirectoryBytes;
+    nestedDirectoryBytes.reserve((nestedDirectory.size() + 1U) * 2U);
+    for (const char16_t unit : nestedDirectory) {
+        nestedDirectoryBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+        nestedDirectoryBytes.push_back(static_cast<std::uint8_t>(
+            (static_cast<std::uint16_t>(unit) >> 8U) & 0xFFU));
+    }
+    nestedDirectoryBytes.push_back(0U);
+    nestedDirectoryBytes.push_back(0U);
+    ok &= expect(memory.writeBytes(kUnicodePath, nestedDirectoryBytes),
+                 "writes a nested UTF-16LE directory path");
     result = invoke(
-        memory, stack, dispatcher, createDirectoryA,
-        {kDirectoryPath, 0U});
+        memory, stack, dispatcher, createDirectoryW,
+        {kUnicodePath, 0U});
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
-                 "CreateDirectoryA creates a child directory");
+                 "CreateDirectoryW creates a Unicode child directory");
+
+    ok &= expect(memory.writeBytes(kUnicodePath, unicodeDirectoryBytes),
+                 "restores the parent UTF-16LE directory path");
     result = invoke(
         memory, stack, dispatcher, removeDirectoryW,
         {kUnicodePath});
@@ -530,18 +539,24 @@ int main() {
                          runtime::kErrorDirectoryNotEmpty,
                  "RemoveDirectoryW rejects a non-empty directory");
 
+    ok &= expect(memory.writeBytes(kUnicodePath, nestedDirectoryBytes),
+                 "restores the child UTF-16LE directory path");
     result = invoke(
-        memory, stack, dispatcher, removeDirectoryA,
-        {kDirectoryPath});
+        memory, stack, dispatcher, removeDirectoryW,
+        {kUnicodePath});
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
-                 "RemoveDirectoryA removes an empty child directory");
+                 "RemoveDirectoryW removes an empty Unicode child directory");
+
+    ok &= expect(memory.writeBytes(kUnicodePath, unicodeDirectoryBytes),
+                 "restores the parent UTF-16LE directory path");
     result = invoke(
         memory, stack, dispatcher, removeDirectoryW,
         {kUnicodePath});
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
                  "RemoveDirectoryW removes an empty Unicode directory");
+
     result = invoke(
         memory, stack, dispatcher, removeDirectoryA,
         {kDirectoryPath});
