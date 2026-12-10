@@ -47,6 +47,14 @@ bool GuestProcessAddressSpace32::loadExecutable(
         return false;
     }
     mainImageSize_ = imageMetadata.image.sizeOfImage;
+    mainTlsDirectory_ = pe::loadTlsDirectory(
+        executableBytes_, imageMetadata.image);
+    if (!mainTlsDirectory_.valid) {
+        error_ = mainTlsDirectory_.error.empty()
+            ? "Could not validate the PE32 static TLS directory"
+            : mainTlsDirectory_.error;
+        return false;
+    }
 
     mainImage_ = pe::loadPE32(
         executableBytes, memory_, options_.imageOptions);
@@ -343,6 +351,11 @@ const pe::LoadedImage32& GuestProcessAddressSpace32::mainImage() const noexcept 
 
 std::uint32_t GuestProcessAddressSpace32::mainImageSize() const noexcept {
     return mainImageSize_;
+}
+
+const pe::TlsDirectoryResult&
+GuestProcessAddressSpace32::mainTlsDirectory() const noexcept {
+    return mainTlsDirectory_;
 }
 
 cpu::CpuState32 GuestProcessAddressSpace32::initialCpuState() const noexcept {
