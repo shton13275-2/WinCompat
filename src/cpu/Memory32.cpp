@@ -547,6 +547,14 @@ std::uint32_t Stack32::stackPointer() const noexcept {
     return stackPointer_;
 }
 
+std::uint32_t Stack32::base() const noexcept {
+    return base_;
+}
+
+std::uint32_t Stack32::top() const noexcept {
+    return top_;
+}
+
 bool Stack32::setStackPointer(std::uint32_t value) noexcept {
     if (!valid() || value < base_ || value > top_) {
         return false;

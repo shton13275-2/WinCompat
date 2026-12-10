@@ -517,6 +517,64 @@ int main() {
                      "initializes the process-local Win32 runtime before imports");
         const auto binding = runtime.loadMainExecutableDependencies(
             process, "C:\\Apps\\Demo.exe");
+
+        const auto bindingPeb = runtime.processEnvironment().pebAddress();
+        const auto primaryTeb =
+            runtime.processEnvironment().primaryTebAddress();
+        std::uint32_t pebImageBase = 0U;
+        std::uint32_t tebSelf = 0U;
+        std::uint32_t tebProcessId = 0U;
+        std::uint32_t tebThreadId = 0U;
+        std::uint32_t tebPeb = 0U;
+        std::uint32_t tebStackBase = 0U;
+        std::uint32_t tebStackLimit = 0U;
+        std::uint8_t beingDebugged = 1U;
+        ok &= expect(
+            runtime.processEnvironment().initialized() &&
+                bindingPeb != 0U && primaryTeb != 0U &&
+                process.memory().read8(
+                    bindingPeb +
+                        wincompat::runtime::kGuestPeb32BeingDebuggedOffset,
+                    beingDebugged) &&
+                beingDebugged == 0U &&
+                process.memory().read32(
+                    bindingPeb +
+                        wincompat::runtime::kGuestPeb32ImageBaseOffset,
+                    pebImageBase) &&
+                pebImageBase == process.mainImage().imageBase &&
+                process.memory().read32(
+                    primaryTeb + wincompat::runtime::kGuestTeb32SelfOffset,
+                    tebSelf) &&
+                tebSelf == primaryTeb &&
+                process.memory().read32(
+                    primaryTeb +
+                        wincompat::runtime::kGuestTeb32ClientIdProcessOffset,
+                    tebProcessId) &&
+                tebProcessId == 4242U &&
+                process.memory().read32(
+                    primaryTeb +
+                        wincompat::runtime::kGuestTeb32ClientIdThreadOffset,
+                    tebThreadId) &&
+                tebThreadId == 77U &&
+                process.memory().read32(
+                    primaryTeb +
+                        wincompat::runtime::kGuestTeb32ProcessEnvironmentBlockOffset,
+                    tebPeb) &&
+                tebPeb == bindingPeb &&
+                process.memory().read32(
+                    primaryTeb + wincompat::runtime::kGuestTeb32StackBaseOffset,
+                    tebStackBase) &&
+                tebStackBase == process.primaryStack()->top() &&
+                process.memory().read32(
+                    primaryTeb + wincompat::runtime::kGuestTeb32StackLimitOffset,
+                    tebStackLimit) &&
+                tebStackLimit == process.primaryStack()->base() &&
+                !process.memory().canExecute(
+                    bindingPeb, wincompat::runtime::kGuestEnvironmentPageSize32) &&
+                !process.memory().canExecute(
+                    primaryTeb,
+                    wincompat::runtime::kGuestEnvironmentPageSize32),
+            "initializes the x86 PEB and primary TEB with process, image, and stack metadata");
         wincompat::pe::ImportedSymbol exitProcessSymbol{};
         exitProcessSymbol.name = "ExitProcess";
         const auto registeredExitProcess = runtime.apiRegistry().resolve(

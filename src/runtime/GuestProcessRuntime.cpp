@@ -22,7 +22,8 @@ GuestProcessRuntime32::GuestProcessRuntime32(
       threadScheduler_(
           memory, dispatcher_, executableRegions, options.primaryThreadId,
           options.defaultThreadStackSize, options.firstThreadStackBase),
-      moduleManager_(memory, fileSystem, registry_) {}
+      moduleManager_(memory, fileSystem, registry_),
+      processEnvironment_(memory, options.processEnvironment) {}
 
 bool GuestProcessRuntime32::fail(std::string message) {
     initializationError_ = std::move(message);
@@ -156,8 +157,36 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         result.error = "Main executable address space is not loaded";
         return result;
     }
+    std::uint32_t environmentError = 0U;
+    if (!initializeProcessEnvironment(addressSpace, environmentError)) {
+        result.error = "Could not initialize the guest process environment (Win32 error " +
+            std::to_string(environmentError) + ")";
+        return result;
+    }
     return addressSpace.loadDependenciesAndBindImports(
         *fileSystem_, moduleManager_, executablePath, registry_);
+}
+
+bool GuestProcessRuntime32::initializeProcessEnvironment(
+    GuestProcessAddressSpace32& addressSpace,
+    std::uint32_t& error) {
+    error = 0U;
+    if (!initialized_ || memory_ == nullptr || primaryStack_ == nullptr ||
+        &addressSpace.memory() != memory_ ||
+        addressSpace.primaryStack() != primaryStack_ ||
+        !addressSpace.ready()) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    if (!processEnvironment_.initialize(
+            addressSpace.mainImage().imageBase,
+            environment_.processId(),
+            threadScheduler_.primaryThreadId(),
+            *primaryStack_, error)) {
+        return false;
+    }
+    return true;
 }
 
 bool GuestProcessRuntime32::releaseMainExecutableDependencies(
@@ -227,6 +256,16 @@ GuestThreadScheduler32& GuestProcessRuntime32::threadScheduler() noexcept {
 
 GuestModuleManager& GuestProcessRuntime32::moduleManager() noexcept {
     return moduleManager_;
+}
+
+GuestProcessEnvironment32&
+GuestProcessRuntime32::processEnvironment() noexcept {
+    return processEnvironment_;
+}
+
+const GuestProcessEnvironment32&
+GuestProcessRuntime32::processEnvironment() const noexcept {
+    return processEnvironment_;
 }
 
 } // namespace wincompat::runtime

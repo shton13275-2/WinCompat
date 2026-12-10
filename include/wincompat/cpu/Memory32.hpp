@@ -89,6 +89,8 @@ public:
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] bool usesMemory(const Memory32& memory) const noexcept;
     [[nodiscard]] std::uint32_t stackPointer() const noexcept;
+    [[nodiscard]] std::uint32_t base() const noexcept;
+    [[nodiscard]] std::uint32_t top() const noexcept;
     [[nodiscard]] bool setStackPointer(std::uint32_t value) noexcept;
     [[nodiscard]] bool push32(std::uint32_t value) noexcept;
     [[nodiscard]] bool pop32(std::uint32_t& value) noexcept;
