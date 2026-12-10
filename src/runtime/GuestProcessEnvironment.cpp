@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -168,8 +169,7 @@ bool buildProcessParametersPage(
     std::string_view imagePath,
     std::string_view commandLine,
     std::string_view currentDirectory,
-    std::array<std::uint8_t, kGuestEnvironmentPageSize32>& page,
-    std::uint32_t& usedLength) {
+    std::array<std::uint8_t, kGuestEnvironmentPageSize32>& page) {
     page.fill(0U);
     std::uint32_t cursor = kProcessParametersStringOffset;
 
@@ -206,13 +206,12 @@ bool buildProcessParametersPage(
     cursor += 4U;
 
     store32(
-        page, kGuestProcessParameters32MaximumLength,
+        page, kGuestProcessParameters32MaximumLengthOffset,
         kGuestEnvironmentPageSize32);
     store32(page, kGuestProcessParameters32LengthOffset, cursor);
     store32(
         page, kGuestProcessParameters32FlagsOffset,
         kGuestProcessParameters32Normalized);
-    usedLength = cursor;
     return true;
 }
 
@@ -315,12 +314,11 @@ bool GuestProcessEnvironment32::initialize(
     }
 
     std::array<std::uint8_t, kGuestEnvironmentPageSize32> parameterPage{};
-    std::uint32_t parameterLength = 0U;
     try {
         if (!buildProcessParametersPage(
                 options_.processParametersAddress, imagePath,
                 effectiveCommandLine, effectiveCurrentDirectory,
-                parameterPage, parameterLength)) {
+                parameterPage)) {
             error = kErrorInvalidParameter;
             error_ = "The UTF-16 process parameters exceed the bounded guest page or contain invalid UTF-8";
             return false;
@@ -333,7 +331,6 @@ bool GuestProcessEnvironment32::initialize(
         error_ = "Could not build the guest process-parameters block";
         return false;
     }
-    static_cast<void>(parameterLength);
 
     if (!memory_->map(
             options_.pebAddress, kGuestEnvironmentPageSize32,
