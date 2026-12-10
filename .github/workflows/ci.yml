@@ -27,9 +27,23 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Restore compiler cache
+        uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: ${{ runner.os }}-clang-gcc-sanitizers
+          max-size: 500M
+      - name: Set up Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
       - name: Configure with sanitizers
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DWINCOMPAT_ENABLE_SANITIZERS=ON
+        run: >-
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DWINCOMPAT_ENABLE_SANITIZERS=ON
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel 2
+      - name: Show compiler cache statistics
+        if: always()
+        run: ccache --show-stats
