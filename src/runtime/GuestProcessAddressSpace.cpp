@@ -27,6 +27,13 @@ bool GuestProcessAddressSpace32::loadExecutable(
         return false;
     }
 
+    try {
+        executableBytes_.assign(executableBytes.begin(), executableBytes.end());
+    } catch (...) {
+        error_ = "Could not retain the executable bytes for import resolution";
+        return false;
+    }
+
     mainImage_ = pe::loadPE32(
         executableBytes, memory_, options_.imageOptions);
     if (!mainImage_.valid) {
@@ -62,9 +69,50 @@ bool GuestProcessAddressSpace32::loadExecutable(
     return true;
 }
 
+ImportBindResult GuestProcessAddressSpace32::bindImports(
+    const ApiRegistry& registry) {
+    ImportBindResult result{};
+    if (!ready()) {
+        result.error = "Cannot bind imports before the process image and stack are ready";
+        error_ = result.error;
+        return result;
+    }
+    if (importsBound_) {
+        result.valid = true;
+        result.boundCount = boundImportCount_;
+        return result;
+    }
+
+    result = bindPE32Imports(
+        executableBytes_, mainImage_, registry, memory_);
+    if (!result.valid) {
+        error_ = result.error.empty()
+            ? "Could not resolve the main executable imports"
+            : result.error;
+        return result;
+    }
+
+    importsBound_ = true;
+    boundImportCount_ = result.boundCount;
+    error_.clear();
+    return result;
+}
+
 bool GuestProcessAddressSpace32::ready() const noexcept {
     return mainImage_.valid && primaryStack_ != nullptr &&
         primaryStack_->valid();
+}
+
+bool GuestProcessAddressSpace32::executionReady() const noexcept {
+    return ready() && importsBound_;
+}
+
+bool GuestProcessAddressSpace32::importsBound() const noexcept {
+    return importsBound_;
+}
+
+std::size_t GuestProcessAddressSpace32::boundImportCount() const noexcept {
+    return boundImportCount_;
 }
 
 bool GuestProcessAddressSpace32::loadAttempted() const noexcept {
