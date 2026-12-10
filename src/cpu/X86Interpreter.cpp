@@ -288,6 +288,21 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     return result;
 }
 
+[[nodiscard]] ExecutionResult memoryFailure(
+    CpuState32 state,
+    std::uint64_t executed,
+    const char* message,
+    std::uint32_t instructionAddress,
+    std::uint32_t faultAddress,
+    MemoryAccessKind32 access,
+    bool addressOverflow = false) {
+    auto result = failure(
+        state, StopReason::memoryAccessViolation, executed, message);
+    result.memoryFault = MemoryAccessFault32{
+        instructionAddress, faultAddress, access, addressOverflow};
+    return result;
+}
+
 [[nodiscard]] ExecutionResult run32Impl(
     std::span<const std::uint8_t> code,
     CpuState32 initialState,
@@ -951,19 +966,25 @@ ExecutionResult run32(std::span<const std::uint8_t> code,
 }
 
 ExecutionResult run32FromMemory(Memory32& memory,
-                                Stack32& stack,
-                                std::uint32_t codeBase,
-                                std::uint32_t codeSize,
-                                CpuState32 initialState,
-                                std::uint64_t instructionLimit) {
+                                 Stack32& stack,
+                                 std::uint32_t codeBase,
+                                 std::uint32_t codeSize,
+                                 CpuState32 initialState,
+                                 std::uint64_t instructionLimit) {
     if (codeSize == 0U ||
         static_cast<std::uint64_t>(codeBase) + codeSize >
             std::numeric_limits<std::uint32_t>::max()) {
+        return failure(initialState, StopReason::invalidState, 0,
+                       "Executable guest code range is invalid");
+    }
+    if (!memory.canExecute(codeBase, codeSize)) {
+        const auto instructionAddress =
+            initialState.eip == 0U ? codeBase : initialState.eip;
         return memoryFailure(
-                initialState, 0U,
-                "Guest instruction fetch requires executable mapped memory",
-                initialState.eip, initialState.eip,
-                MemoryAccessKind32::execute);
+            initialState, 0U,
+            "Guest instruction fetch requires executable mapped memory",
+            instructionAddress, instructionAddress,
+            MemoryAccessKind32::execute);
     }
     if (!stack.valid() || !stack.usesMemory(memory)) {
         return failure(initialState, StopReason::invalidState, 0,
@@ -976,8 +997,11 @@ ExecutionResult run32FromMemory(Memory32& memory,
     try {
         std::vector<std::uint8_t> code(codeSize);
         if (!memory.readExecutableBytes(codeBase, code)) {
-            return failure(initialState, StopReason::memoryAccessViolation, 0,
-                           "Guest instruction fetch requires executable mapped memory");
+            return memoryFailure(
+                initialState, 0U,
+                "Guest instruction fetch requires executable mapped memory",
+                initialState.eip, initialState.eip,
+                MemoryAccessKind32::execute);
         }
         return run32Impl(code, initialState, instructionLimit,
                          &memory, &stack, codeBase, true);
