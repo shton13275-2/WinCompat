@@ -4,6 +4,7 @@
 #include "wincompat/cpu/X86Interpreter.hpp"
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,22 @@ inline constexpr std::uint32_t kGuestPeb32ImageBaseOffset = 0x08U;
 inline constexpr std::uint32_t kGuestPeb32LoaderDataOffset = 0x0CU;
 inline constexpr std::uint32_t kGuestPeb32ProcessParametersOffset = 0x10U;
 inline constexpr std::uint32_t kGuestPeb32ProcessHeapOffset = 0x18U;
+
+inline constexpr std::uint32_t kGuestPeb32LoaderDataOffset = 0x0CU;
+inline constexpr std::uint32_t kGuestPebLdrData32Length = 0x30U;
+inline constexpr std::uint32_t kGuestLdrData32InLoadOrderOffset = 0x0CU;
+inline constexpr std::uint32_t kGuestLdrData32InMemoryOrderOffset = 0x14U;
+inline constexpr std::uint32_t kGuestLdrData32InInitializationOrderOffset = 0x1CU;
+inline constexpr std::uint32_t kGuestLdrDataTableEntry32Size = 0x3CU;
+inline constexpr std::uint32_t kGuestLdrEntry32InLoadOrderLinksOffset = 0x00U;
+inline constexpr std::uint32_t kGuestLdrEntry32InMemoryOrderLinksOffset = 0x08U;
+inline constexpr std::uint32_t kGuestLdrEntry32InInitializationOrderLinksOffset = 0x10U;
+inline constexpr std::uint32_t kGuestLdrEntry32DllBaseOffset = 0x18U;
+inline constexpr std::uint32_t kGuestLdrEntry32EntryPointOffset = 0x1CU;
+inline constexpr std::uint32_t kGuestLdrEntry32SizeOfImageOffset = 0x20U;
+inline constexpr std::uint32_t kGuestLdrEntry32FullDllNameOffset = 0x24U;
+inline constexpr std::uint32_t kGuestLdrEntry32BaseDllNameOffset = 0x2CU;
+inline constexpr std::uint32_t kGuestLdrEntry32LoadCountOffset = 0x38U;
 
 inline constexpr std::uint32_t kGuestProcessParameters32MaximumLengthOffset = 0x00U;
 inline constexpr std::uint32_t kGuestProcessParameters32LengthOffset = 0x04U;
@@ -40,16 +57,26 @@ inline constexpr std::uint32_t kGuestTeb32ClientIdThreadOffset = 0x24U;
 inline constexpr std::uint32_t kGuestTeb32ProcessEnvironmentBlockOffset = 0x30U;
 inline constexpr std::uint32_t kGuestTeb32LastErrorValueOffset = 0x34U;
 
+struct GuestLoaderModule32 {
+    std::string baseName;
+    std::string fullName;
+    std::uint32_t imageBase{0U};
+    std::uint32_t entryPoint{0U};
+    std::uint32_t imageSize{0U};
+    bool mainExecutable{false};
+};
+
 struct GuestProcessEnvironmentOptions32 {
+    std::uint32_t loaderDataAddress{0x7FFDB000U};
     std::uint32_t pebAddress{0x7FFDE000U};
     std::uint32_t primaryTebAddress{0x7FFDD000U};
     std::uint32_t processParametersAddress{0x7FFDC000U};
 };
 
-// Minimal x86 process environment: a PEB, primary-thread TEB, and normalized
-// RTL_USER_PROCESS_PARAMETERS prefix with inline UTF-16 image/command/current
-// directory strings. Loader lists, heap, custom environment variables, TLS,
-// child-thread TEBs and per-thread last-error synchronization remain out of scope.
+// Minimal x86 process environment: a PEB, primary-thread TEB, normalized
+// RTL_USER_PROCESS_PARAMETERS prefix, and a snapshot of the initial module
+// loader lists. Heap, custom environment variables, TLS, child-thread TEBs,
+// dynamic loader-list refresh, and per-thread last-error synchronization remain out of scope.
 class GuestProcessEnvironment32 {
 public:
     explicit GuestProcessEnvironment32(
@@ -80,7 +107,16 @@ public:
         std::string_view currentDirectory,
         std::uint32_t& error);
 
+    // Builds PEB_LDR_DATA and three circular module lists from the initial
+    // executable/DLL snapshot. The main executable is excluded from init order.
+    [[nodiscard]] bool initializeLoaderData(
+        std::span<const GuestLoaderModule32> modules,
+        std::uint32_t& error);
+
     [[nodiscard]] bool initialized() const noexcept;
+    [[nodiscard]] bool loaderDataInitialized() const noexcept;
+    [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
+    [[nodiscard]] std::uint32_t loaderDataSize() const noexcept;
     [[nodiscard]] std::uint32_t pebAddress() const noexcept;
     [[nodiscard]] std::uint32_t primaryTebAddress() const noexcept;
     [[nodiscard]] std::uint32_t processParametersAddress() const noexcept;
@@ -101,6 +137,9 @@ private:
     bool pebMapped_{false};
     bool tebMapped_{false};
     bool processParametersMapped_{false};
+    bool loaderDataMapped_{false};
+    bool loaderDataInitialized_{false};
+    std::uint32_t loaderDataSize_{0U};
     bool initialized_{false};
 };
 
