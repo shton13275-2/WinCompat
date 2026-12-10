@@ -1494,6 +1494,33 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                             "The nested SEH dispatcher received an invalid frame index");
                     }
 
+                    constexpr auto kExceptionFlagsOffset = 4U;
+                    std::uint32_t exceptionFlags = 0U;
+                    if (activePacket.exceptionRecordAddress >
+                            std::numeric_limits<std::uint32_t>::max() -
+                                kExceptionFlagsOffset ||
+                        !memory_->canWrite(
+                            activePacket.exceptionRecordAddress +
+                                kExceptionFlagsOffset,
+                            sizeof(std::uint32_t)) ||
+                        !memory_->read32(
+                            activePacket.exceptionRecordAddress +
+                                kExceptionFlagsOffset,
+                            exceptionFlags)) {
+                        return failure(
+                            cpu::StopReason::apiDispatchFailed, faultState,
+                            nullptr,
+                            "The active EXCEPTION_RECORD flags are not writable");
+                    }
+                    const bool packetIsNested =
+                        (exceptionFlags &
+                         kGuestExceptionNestedCallFlag32) != 0U;
+                    auto exceptionFlagsWithoutNested =
+                        exceptionFlags & ~kGuestExceptionNestedCallFlag32;
+                    // ExceptionNestedException returns a registration frame
+                    // that bounds how long EXCEPTION_NESTED_CALL is visible.
+                    auto nestedBoundaryIndex = chain.frameCount;
+
                     for (std::size_t frameIndex = firstFrameIndex;
                          frameIndex < chain.frameCount; ++frameIndex) {
                         if (totalInstructions >= instructionLimit) {
@@ -1508,6 +1535,22 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                         const auto handlerLimit = std::min(
                             remaining,
                             kGuestSehHandlerMaximumInstructionLimit32);
+                        const bool nestedCallActive = packetIsNested ||
+                            nestedBoundaryIndex != chain.frameCount;
+                        const auto visibleExceptionFlags =
+                            exceptionFlagsWithoutNested |
+                            (nestedCallActive
+                                ? kGuestExceptionNestedCallFlag32
+                                : 0U);
+                        if (!memory_->write32(
+                                activePacket.exceptionRecordAddress +
+                                    kExceptionFlagsOffset,
+                                visibleExceptionFlags)) {
+                            return failure(
+                                cpu::StopReason::apiDispatchFailed, faultState,
+                                nullptr,
+                                "Could not publish EXCEPTION_NESTED_CALL state");
+                        }
                         auto invocation = invokeGuestSehHandler32(
                             *memory_, *primaryStack_, tebAddress,
                             chain.frames[frameIndex], activePacket,
@@ -1670,6 +1713,44 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                                 "Guest SEH handler invocation failed: " +
                                     invocation.error);
                         }
+                        if (!memory_->read32(
+                                activePacket.exceptionRecordAddress +
+                                    kExceptionFlagsOffset,
+                                exceptionFlags)) {
+                            return failure(
+                                cpu::StopReason::apiDispatchFailed,
+                                invocation.state, nullptr,
+                                "The SEH handler corrupted its EXCEPTION_RECORD flags");
+                        }
+                        exceptionFlagsWithoutNested =
+                            exceptionFlags & ~kGuestExceptionNestedCallFlag32;
+                        if (nestedBoundaryIndex == frameIndex) {
+                            nestedBoundaryIndex = chain.frameCount;
+                        }
+
+                        if (invocation.disposition ==
+                            GuestSehHandlerDisposition32::nestedException) {
+                            std::size_t boundaryIndex = chain.frameCount;
+                            for (std::size_t candidate = frameIndex + 1U;
+                                 candidate < chain.frameCount; ++candidate) {
+                                if (chain.frames[candidate].frameAddress ==
+                                    invocation.dispatcherValue) {
+                                    boundaryIndex = candidate;
+                                    break;
+                                }
+                            }
+                            if (boundaryIndex == chain.frameCount) {
+                                return failure(
+                                    cpu::StopReason::apiDispatchFailed,
+                                    invocation.state, nullptr,
+                                    "ExceptionNestedException returned a dispatcher frame outside the remaining active SEH chain");
+                            }
+                            if (nestedBoundaryIndex == chain.frameCount ||
+                                boundaryIndex > nestedBoundaryIndex) {
+                                nestedBoundaryIndex = boundaryIndex;
+                            }
+                            continue;
+                        }
                         if (invocation.disposition ==
                             GuestSehHandlerDisposition32::continueSearch) {
                             continue;
@@ -1679,7 +1760,7 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                             return failure(
                                 cpu::StopReason::apiDispatchFailed,
                                 invocation.state, nullptr,
-                                "SEH handler returned an unsupported nested/collided disposition");
+                                "ExceptionCollidedUnwind is valid only during an SEH unwind");
                         }
 
                         cpu::CpuState32 resumedState{};

@@ -223,7 +223,8 @@ enum class GuestSehUnwindExecutionStatus32 {
     handlerFailure,
     unsupportedDisposition,
     instructionLimit,
-    commitFailed
+    commitFailed,
+    invalidDispatcherState
 };
 
 struct GuestSehUnwindExecutionResult32 {
@@ -231,6 +232,7 @@ struct GuestSehUnwindExecutionResult32 {
         GuestSehUnwindExecutionStatus32::invalidPlan};
     cpu::CpuState32 state{};
     std::size_t handlersInvoked{0U};
+    std::size_t collidedUnwindRestarts{0U};
     std::uint64_t instructionsExecuted{0U};
     std::string error;
 
@@ -271,8 +273,9 @@ struct GuestSehUnwindExecutionResult32 {
 
 // Runs the unwind callbacks for frames removed by a prepared plan. The
 // EXCEPTION_RECORD receives EXCEPTION_UNWINDING (and EXIT_UNWIND for the
-// sentinel target). Only ExceptionContinueSearch is accepted during this
-// phase; collided/nested unwind state machines are intentionally deferred.
+// sentinel target). ExceptionContinueSearch advances normally. A bounded
+// ExceptionCollidedUnwind may redirect to a validated removed frame; nested
+// unwind operations that mutate the active TEB chain remain unsupported.
 [[nodiscard]] GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
     cpu::Memory32& memory,
     cpu::Stack32& stack,

@@ -33,6 +33,7 @@ int main() {
     constexpr std::uint32_t stackLimit = 0x70000000U;
     constexpr std::uint32_t firstFrame = 0x7000F000U;
     constexpr std::uint32_t secondFrame = 0x7000F100U;
+    constexpr std::uint32_t thirdFrame = 0x7000F200U;
     constexpr std::uint32_t codeBase = 0x00400000U;
     wincompat::cpu::Stack32 handlerStack(
         memory, stackLimit, stackBase - stackLimit);
@@ -637,6 +638,80 @@ int main() {
                 handlerStack.stackPointer() == handlerStack.top(),
             "rejects ExceptionContinueExecution during unwind without unlinking frames");
     }
+
+    // A collided unwind redirects the cursor to a frame already covered
+    // by a nested unwind. The callback for the skipped frame must not run twice.
+    const std::array<std::uint8_t, 19U> collidedUnwindHandler{
+        0x8BU, 0x44U, 0x24U, 0x10U,             // mov eax, [esp+16] (dispatcher slot)
+        0xBBU, 0x00U, 0xF1U, 0x00U, 0x70U,     // mov ebx, secondFrame
+        0x89U, 0x18U,                            // mov [eax], ebx
+        0xB8U, 0x03U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionCollidedUnwind
+        0xC2U, 0x10U, 0x00U                     // ret 16
+    };
+    ok &= expect(
+        memory.write32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            firstFrame) &&
+            memory.write32(firstFrame, secondFrame) &&
+            memory.write32(firstFrame + 4U, codeBase + 0x10U) &&
+            memory.write32(secondFrame, thirdFrame) &&
+            memory.write32(secondFrame + 4U, codeBase + 0x10U) &&
+            memory.write32(thirdFrame, kGuestSehNoExceptionList32) &&
+            memory.write32(thirdFrame + 4U, codeBase + 0x10U) &&
+            installHandlerCode(
+                collidedUnwindHandler.data(),
+                collidedUnwindHandler.size()),
+        "prepares a three-frame chain and a collided-unwind callback");
+    const auto collidedPlan =
+        wincompat::runtime::prepareGuestSehUnwind32(
+            memory, teb, thirdFrame);
+    const auto collidedExecution =
+        wincompat::runtime::executeGuestSehUnwindHandlers32(
+            memory, handlerStack, collidedPlan, packet, handlerRegions,
+            wincompat::cpu::CpuState32{}, apiDispatcher, 100U);
+    ok &= expect(
+        collidedExecution.succeeded() &&
+            collidedExecution.handlersInvoked == 1U &&
+            collidedExecution.collidedUnwindRestarts == 1U &&
+            memory.read32(
+                teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                unwindHead) &&
+            unwindHead == thirdFrame &&
+            handlerStack.stackPointer() == handlerStack.top(),
+        "honors one validated collided-unwind cursor redirect and commits the original bounded target");
+
+    const std::array<std::uint8_t, 19U> invalidCollidedUnwindHandler{
+        0x8BU, 0x44U, 0x24U, 0x10U,             // mov eax, [esp+16] (dispatcher slot)
+        0xBBU, 0xEFU, 0xBEU, 0xADU, 0xDEU,     // mov ebx, 0xDEADBEEF
+        0x89U, 0x18U,                            // mov [eax], ebx
+        0xB8U, 0x03U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionCollidedUnwind
+        0xC2U, 0x10U, 0x00U                     // ret 16
+    };
+    ok &= expect(
+        memory.write32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            firstFrame) &&
+            installHandlerCode(
+                invalidCollidedUnwindHandler.data(),
+                invalidCollidedUnwindHandler.size()),
+        "restores the original chain and installs an invalid collided dispatcher pointer");
+    const auto invalidCollidedPlan =
+        wincompat::runtime::prepareGuestSehUnwind32(
+            memory, teb, thirdFrame);
+    const auto invalidCollidedExecution =
+        wincompat::runtime::executeGuestSehUnwindHandlers32(
+            memory, handlerStack, invalidCollidedPlan, packet, handlerRegions,
+            wincompat::cpu::CpuState32{}, apiDispatcher, 100U);
+    ok &= expect(
+        invalidCollidedExecution.status ==
+                wincompat::runtime::GuestSehUnwindExecutionStatus32::
+                    invalidDispatcherState &&
+            memory.read32(
+                teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                unwindHead) &&
+            unwindHead == firstFrame &&
+            handlerStack.stackPointer() == handlerStack.top(),
+        "rejects a collided-unwind pointer outside the planned frame range without unlinking registrations");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
