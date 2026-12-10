@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestProcessAddressSpace.hpp"
+#include "wincompat/runtime/GuestProcessRuntime.hpp"
 #include "wincompat/runtime/ApiRegistry.hpp"
 #include "wincompat/runtime/Win32FileApi.hpp"
 #include "wincompat/runtime/Win32ModuleApi.hpp"
@@ -485,6 +486,59 @@ int main() {
                          firstIat == 0U && secondIat == 0U &&
                          !process.executionReady(),
                      "rolls back an earlier DLL and leaves every IAT slot unchanged");
+    }
+
+    {
+        auto importedExecutable = makePE32WithImports();
+        // Resolve ExitProcess by name through the process-local API registry.
+        writeU32(importedExecutable, 0x384U, 0x11A0U);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 processOptions{};
+        processOptions.memoryCapacityBytes = 1024U * 1024U;
+        processOptions.primaryStackBase = 0x7FF00000U;
+        processOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 process(processOptions);
+        ok &= expect(process.loadExecutable(importedExecutable),
+                     "loads a main executable for process-runtime integration");
+
+        wincompat::runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        const wincompat::runtime::GuestCodeRegion32 codeRegion{
+            0x00401000U, 0x200U};
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 4242U;
+        runtimeOptions.primaryThreadId = 77U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            process.memory(), *process.primaryStack(), fileSystem,
+            std::span<const wincompat::runtime::GuestCodeRegion32>(
+                &codeRegion, 1U),
+            runtimeOptions);
+
+        ok &= expect(runtime.initialize(),
+                     "initializes the process-local Win32 runtime before imports");
+        const auto binding = runtime.loadMainExecutableDependencies(
+            process, "C:\\Apps\\Demo.exe");
+        wincompat::pe::ImportedSymbol exitProcessSymbol{};
+        exitProcessSymbol.name = "ExitProcess";
+        const auto registeredExitProcess = runtime.apiRegistry().resolve(
+            "kernel32.dll", exitProcessSymbol);
+        std::uint32_t resolvedExitProcess = 0U;
+        ok &= expect(
+            binding.valid && binding.boundCount == 1U &&
+                process.executionReady() &&
+                registeredExitProcess.status ==
+                    wincompat::runtime::ApiLookupStatus::found &&
+                process.memory().read32(
+                    process.mainImage().imageBase + 0x1160U,
+                    resolvedExitProcess) &&
+                resolvedExitProcess == registeredExitProcess.guestAddress,
+            "loads built-in DLL dependencies and binds the main IAT through the process runtime");
+
+        std::uint32_t releaseError = 0U;
+        ok &= expect(runtime.releaseMainExecutableDependencies(
+                         process, releaseError) &&
+                         releaseError == 0U &&
+                         !process.executionReady(),
+                     "releases main executable DLL dependencies through the process runtime");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
