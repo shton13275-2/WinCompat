@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace wincompat::runtime {
 
@@ -125,6 +126,19 @@ public:
         std::span<const GuestLoaderModule32> modules,
         std::uint32_t& error);
 
+    [[nodiscard]] bool createThreadTeb(
+        std::uint32_t threadId,
+        std::uint32_t stackBase,
+        std::uint32_t stackTop,
+        std::uint32_t& tebAddress,
+        std::uint32_t& error);
+    void releaseThreadTeb(std::uint32_t threadId) noexcept;
+    [[nodiscard]] std::uint32_t threadTebAddress(
+        std::uint32_t threadId) const noexcept;
+    [[nodiscard]] bool setThreadLastError(
+        std::uint32_t threadId,
+        std::uint32_t value) noexcept;
+
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] bool loaderDataInitialized() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
@@ -144,6 +158,8 @@ private:
     std::uint32_t processId_{0U};
     std::uint32_t primaryThreadId_{0U};
     std::uint32_t processHeapAddress_{0U};
+    std::uint32_t nextThreadTebAddress_{0x7FFDA000U};
+    std::unordered_map<std::uint32_t, std::uint32_t> threadTebs_;
     std::string imagePath_;
     std::string commandLine_;
     std::string currentDirectory_;
