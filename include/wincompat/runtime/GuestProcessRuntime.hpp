@@ -2,6 +2,7 @@
 
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
 #include "wincompat/runtime/GuestProcessAddressSpace.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/Win32Api.hpp"
 #include "wincompat/runtime/Win32FileApi.hpp"
 #include "wincompat/runtime/Win32MemoryApi.hpp"
@@ -37,6 +38,7 @@ struct GuestProcessRuntimeOptions32 {
     std::uint32_t defaultThreadStackSize{64U * 1024U};
     std::uint32_t firstThreadStackBase{0x70000000U};
     std::uint64_t dllEntryInstructionLimit{10000U};
+    GuestProcessEnvironmentOptions32 processEnvironment{};
 };
 
 // Owns the mutable Win32 runtime state belonging to one PE32 process. The
@@ -70,6 +72,11 @@ public:
         GuestProcessAddressSpace32& addressSpace,
         std::string_view executablePath);
 
+    // Maps a minimal x86 PEB and primary-thread TEB into this process.
+    [[nodiscard]] bool initializeProcessEnvironment(
+        GuestProcessAddressSpace32& addressSpace,
+        std::uint32_t& error);
+
     // Releases the main executable's imported DLL references before this
     // runtime is destroyed.
     [[nodiscard]] bool releaseMainExecutableDependencies(
@@ -92,6 +99,9 @@ public:
     [[nodiscard]] GuestThreadScheduler32& threadScheduler() noexcept;
     [[nodiscard]] GuestModuleManager& moduleManager() noexcept;
 
+    [[nodiscard]] GuestProcessEnvironment32& processEnvironment() noexcept;
+    [[nodiscard]] const GuestProcessEnvironment32& processEnvironment() const noexcept;
+
 private:
     [[nodiscard]] bool fail(std::string message);
 
@@ -108,6 +118,8 @@ private:
     GuestProcessManager32 processManager_;
     GuestThreadScheduler32 threadScheduler_;
     GuestModuleManager moduleManager_;
+
+    GuestProcessEnvironment32 processEnvironment_;
 
     std::string initializationError_;
     std::size_t registeredApiCount_{0U};
