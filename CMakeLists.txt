@@ -35,6 +35,7 @@ add_library(wincompat_core
     src/runtime/GuestApiDispatcher.cpp
     src/runtime/GuestThreadScheduler.cpp
     src/runtime/Win32ThreadApi.cpp
+    src/runtime/Win32SyncObjects.cpp
     src/runtime/Win32Api.cpp
     src/runtime/Win32MemoryApi.cpp
     src/runtime/Win32FileApi.cpp
@@ -67,6 +68,9 @@ if(BUILD_TESTING)
     add_executable(wincompat_thread_api_tests tests/Win32ThreadApiTests.cpp)
     target_link_libraries(wincompat_thread_api_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_sync_object_tests tests/Win32SyncObjectTests.cpp)
+    target_link_libraries(wincompat_sync_object_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_win32_api_tests tests/Win32ApiTests.cpp)
     target_link_libraries(wincompat_win32_api_tests PRIVATE wincompat_core)
 
@@ -92,7 +96,7 @@ if(BUILD_TESTING)
     if(MSVC)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
-                       wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_win32_api_tests
+                       wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_cpu_tests wincompat_memory_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
@@ -100,7 +104,7 @@ if(BUILD_TESTING)
     else()
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
-                       wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_win32_api_tests
+                       wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
                        wincompat_win32_module_api_tests wincompat_cpu_tests
                        wincompat_memory_tests
@@ -121,6 +125,8 @@ if(BUILD_TESTING)
              COMMAND wincompat_thread_scheduler_tests)
     add_test(NAME wincompat_thread_api_tests
              COMMAND wincompat_thread_api_tests)
+    add_test(NAME wincompat_sync_object_tests
+             COMMAND wincompat_sync_object_tests)
     add_test(NAME wincompat_win32_api_tests
              COMMAND wincompat_win32_api_tests)
     add_test(NAME wincompat_win32_memory_api_tests
