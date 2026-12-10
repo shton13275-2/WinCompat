@@ -600,15 +600,16 @@ int main(){
             memory.write32(0x5500U,0U),
             "clears flags before the cross-DLL execution test");
  auto crossDependency=makeDll("",0x01700000U);
- writeU32(crossDependency,0x440U,0x1020U); // Export SampleFunction at RVA 0x1020.
+ writeU32(crossDependency,0x440U,0x1040U); // Export SampleFunction at RVA 0x1040.
  const std::array<std::uint8_t,11> dependencyFunction{
   0xB8U,0x01U,0x00U,0x00U,0x00U, // mov eax,1
   0xA3U,0x00U,0x55U,0x00U,0x00U, // mov [0x5500],eax
   0xC3U
  };
- for(std::size_t i=0U;i<dependencyFunction.size();++i)
-  crossDependency[0x220U+i]=dependencyFunction[i];
  setDllEntry(crossDependency,telemetryCode);
+ // Keep the exported body beyond the DllMain telemetry routine.
+ for(std::size_t i=0U;i<dependencyFunction.size();++i)
+  crossDependency[0x240U+i]=dependencyFunction[i];
  auto crossParent=makeDll("CrossDependency.dll",0x01800000U);
  const std::array<std::uint8_t,9> crossParentEntry{
   0xFFU,0x15U,0x80U,0x21U,0x80U,0x01U, // call dword ptr [0x01802180]
