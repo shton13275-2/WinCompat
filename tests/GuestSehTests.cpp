@@ -198,7 +198,7 @@ int main() {
 
     ok &= expect(
         memory.read32(contextAddress, value) &&
-            value == wincompat::runtime::kGuestContextI386Full32 &&
+            value == wincompat::runtime::kGuestContextI386ControlInteger32 &&
             memory.read32(contextAddress + 156U, value) &&
             value == 0x77777777U &&
             memory.read32(contextAddress + 160U, value) &&
