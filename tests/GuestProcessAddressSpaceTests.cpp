@@ -517,7 +517,7 @@ int main() {
                      "initializes the process-local Win32 runtime before imports");
         const auto binding = runtime.loadMainExecutableDependencies(
             process, "C:\\Apps\\Demo.exe",
-            "\\"C:\\Apps\\Demo.exe\\" --integration-test",
+            "\"C:\\Apps\\Demo.exe\" --integration-test",
             "C:\\Apps");
 
         const auto bindingPeb = runtime.processEnvironment().pebAddress();
