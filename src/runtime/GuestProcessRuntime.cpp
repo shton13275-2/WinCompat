@@ -23,7 +23,8 @@ GuestProcessRuntime32::GuestProcessRuntime32(
       primaryStack_(&primaryStack),
       fileSystem_(&fileSystem),
       environment_(options.processId, options.primaryThreadId),
-      memoryManager_(memory, options.memoryAllocationBase),
+      memoryManager_(memory, options.memoryAllocationBase,
+                     options.processEnvironment.processHeapAddress),
       processManager_(options.processId),
       threadScheduler_(
           memory, dispatcher_, executableRegions, options.primaryThreadId,
@@ -59,6 +60,10 @@ bool GuestProcessRuntime32::initialize() {
         return fail(
             "Process runtime could not initialize the guest thread scheduler: " +
             threadScheduler_.initializationError());
+    }
+
+    if (!memoryManager_.processHeapReady()) {
+        return fail("Process runtime could not map its guest process-heap anchor");
     }
 
     const auto thunkBase = static_cast<std::uint64_t>(
@@ -300,7 +305,8 @@ bool GuestProcessRuntime32::initializeProcessEnvironment(
             environment_.processId(),
             threadScheduler_.primaryThreadId(),
             *primaryStack_, executablePath, commandLine,
-            currentDirectory, error)) {
+            currentDirectory, error,
+            memoryManager_.processHeapHandle())) {
         return false;
     }
     return true;
