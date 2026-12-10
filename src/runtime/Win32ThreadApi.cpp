@@ -137,7 +137,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 threadIdAddress != 0U &&
                         !guestMemory.canWrite(
                             threadIdAddress, sizeof(std::uint32_t))
-                    ? kErrorNoAccess
+                    ? kThreadErrorNoAccess
                     : kWin32ErrorInvalidParameter);
             setEax(state, 0U);
             return true;
@@ -154,7 +154,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
         if (threadIdAddress != 0U &&
             !guestMemory.write32(threadIdAddress, threadHandle)) {
             static_cast<void>(scheduler.closeThread(threadHandle, error));
-            environment.setLastError(kErrorNoAccess);
+            environment.setLastError(kThreadErrorNoAccess);
             setEax(state, 0U);
             return true;
         }
@@ -192,7 +192,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
         }
         if (exitCodeAddress == 0U ||
             !guestMemory.canWrite(exitCodeAddress, sizeof(std::uint32_t))) {
-            environment.setLastError(kErrorNoAccess);
+            environment.setLastError(kThreadErrorNoAccess);
             setEax(state, 0U);
             return true;
         }
@@ -205,7 +205,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
             return true;
         }
         if (!guestMemory.write32(exitCodeAddress, info.exitCode)) {
-            environment.setLastError(kErrorNoAccess);
+            environment.setLastError(kThreadErrorNoAccess);
             setEax(state, 0U);
             return true;
         }
