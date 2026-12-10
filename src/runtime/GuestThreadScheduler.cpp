@@ -366,6 +366,197 @@ bool GuestThreadScheduler32::sleepCurrentThread(
     return true;
 }
 
+
+bool GuestThreadScheduler32::queueUserApc(
+    std::uint32_t threadHandle,
+    std::uint32_t callbackAddress,
+    std::uint32_t data,
+    std::uint32_t& error) {
+    error = 0U;
+    if (!valid_ || !isExecutableAddress(callbackAddress)) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    auto* thread = findThread(threadHandle);
+    if (thread == nullptr || !thread->handleOpen ||
+        isFinished(thread->state)) {
+        error = kGuestErrorInvalidHandle;
+        return false;
+    }
+
+    constexpr std::size_t kMaximumPendingApcsPerThread = 64U;
+    if (thread->pendingApcs.size() >= kMaximumPendingApcsPerThread) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        thread->pendingApcs.push_back(
+            PendingApc{callbackAddress, data});
+    } catch (...) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+    return true;
+}
+
+bool GuestThreadScheduler32::deliverNextUserApc(
+    cpu::CpuState32& state,
+    cpu::Stack32& stack,
+    bool& delivered) {
+    delivered = false;
+    if (!valid_ || memory_ == nullptr || dispatcher_ == nullptr ||
+        !stack.valid() || !stack.usesMemory(*memory_)) {
+        return false;
+    }
+
+    auto* thread = findThread(currentThreadId_);
+    if (thread == nullptr || thread->pendingApcs.empty()) {
+        return true;
+    }
+
+    const auto apc = thread->pendingApcs.front();
+    thread->pendingApcs.pop_front();
+    if (!isExecutableAddress(apc.callbackAddress)) {
+        return false;
+    }
+
+    const auto originalStackPointer = stack.stackPointer();
+    if (!stack.push32(apc.data) ||
+        !stack.push32(kGuestApcReturnAddress)) {
+        static_cast<void>(stack.setStackPointer(originalStackPointer));
+        return false;
+    }
+
+    auto apcState = state;
+    apcState.eip = apc.callbackAddress;
+    apcState.registers[
+        static_cast<std::size_t>(cpu::Register32::esp)] =
+        stack.stackPointer();
+
+    constexpr std::uint64_t kApcInstructionBudget = 100000U;
+    const auto execution = run32WithApiDispatch(
+        *memory_, stack, codeRegions_, apcState, *dispatcher_,
+        kGuestApcReturnAddress, kApcInstructionBudget);
+    const bool stackRestored =
+        stack.setStackPointer(originalStackPointer);
+    if (!stackRestored || !execution.completed()) {
+        return false;
+    }
+
+    delivered = true;
+    return true;
+}
+
+bool GuestThreadScheduler32::sleepCurrentThreadEx(
+    cpu::CpuState32& state,
+    cpu::Stack32& stack,
+    std::uint32_t milliseconds,
+    bool alertable,
+    std::uint64_t totalInstructionBudget,
+    bool& ioCompletion) {
+    ioCompletion = false;
+    if (!valid_ || milliseconds == kGuestInfiniteWait) {
+        return false;
+    }
+
+    const auto sleepingThreadId = currentThreadId_;
+    if (alertable && sleepingThreadId == primaryThreadId_) {
+        // The primary process thread is owned by the process runner and does
+        // not yet have scheduler-owned CPU/stack state for APC delivery.
+        return false;
+    }
+
+    const auto deliverIfQueued = [&]() {
+        if (!alertable) {
+            return true;
+        }
+        bool delivered = false;
+        if (!deliverNextUserApc(state, stack, delivered)) {
+            return false;
+        }
+        if (delivered) {
+            ioCompletion = true;
+        }
+        return true;
+    };
+
+    if (!deliverIfQueued()) {
+        return false;
+    }
+    if (ioCompletion) {
+        return true;
+    }
+
+    if (milliseconds == 0U) {
+        bool anotherThreadRan = false;
+        if (!yieldCurrentThread(
+                std::max<std::uint64_t>(totalInstructionBudget, 1U),
+                anotherThreadRan)) {
+            return false;
+        }
+        return deliverIfQueued();
+    }
+
+    auto* sleepingThread = findThread(sleepingThreadId);
+    const auto previousState = sleepingThread != nullptr
+        ? sleepingThread->state
+        : GuestThreadState32::ready;
+    if (sleepingThread != nullptr &&
+        sleepingThread->state == GuestThreadState32::running) {
+        sleepingThread->state = GuestThreadState32::waiting;
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() +
+        std::chrono::milliseconds(milliseconds);
+    std::uint64_t executed = 0U;
+    while (Clock::now() < deadline) {
+        if (!deliverIfQueued()) {
+            if (sleepingThread != nullptr) {
+                sleepingThread->state = previousState;
+            }
+            currentThreadId_ = sleepingThreadId;
+            notifyCurrentThreadChanged();
+            return false;
+        }
+        if (ioCompletion) {
+            break;
+        }
+
+        if (executed < totalInstructionBudget) {
+            const auto remaining = totalInstructionBudget - executed;
+            const auto step = runNextQuantum(
+                std::min<std::uint64_t>(remaining, 1000U));
+            if (step.ranThread) {
+                executed += std::max<std::uint64_t>(
+                    step.instructionsExecuted, 1U);
+                continue;
+            }
+        }
+
+        // No runnable guest work remains; wait for the monotonic deadline
+        // without consuming host CPU in a polling loop.
+        std::this_thread::sleep_until(deadline);
+    }
+
+    if (!ioCompletion && !deliverIfQueued()) {
+        if (sleepingThread != nullptr) {
+            sleepingThread->state = previousState;
+        }
+        currentThreadId_ = sleepingThreadId;
+        notifyCurrentThreadChanged();
+        return false;
+    }
+    if (sleepingThread != nullptr &&
+        sleepingThread->state == GuestThreadState32::waiting) {
+        sleepingThread->state = previousState;
+    }
+    currentThreadId_ = sleepingThreadId;
+    notifyCurrentThreadChanged();
+    return true;
+}
+
 GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
     std::uint64_t instructionBudget) {
     GuestThreadStep32 step{};
