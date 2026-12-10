@@ -838,9 +838,9 @@ GuestSehHandlerInvokeResult32 resumeGuestSehHandler32(
 
     const auto fail = [&invocation](
         GuestSehHandlerInvokeStatus32 status,
-        const char* message) {
+        std::string message) {
         invocation.status = status;
-        invocation.error = message;
+        invocation.error = std::move(message);
         return invocation;
     };
 
