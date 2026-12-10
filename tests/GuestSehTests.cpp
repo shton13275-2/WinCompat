@@ -1,9 +1,11 @@
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/GuestSeh.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <span>
 #include <string>
 
 namespace {
@@ -32,10 +34,12 @@ int main() {
     constexpr std::uint32_t firstFrame = 0x7000F000U;
     constexpr std::uint32_t secondFrame = 0x7000F100U;
     constexpr std::uint32_t codeBase = 0x00400000U;
+    wincompat::cpu::Stack32 handlerStack(
+        memory, stackLimit, stackBase - stackLimit);
 
     ok &= expect(
-        memory.map(teb, 0x1000U, MemoryPermissions{true, true, false}) &&
-            memory.map(stackLimit, stackBase - stackLimit,
+        handlerStack.valid() &&
+            memory.map(teb, 0x1000U,
                        MemoryPermissions{true, true, false}) &&
             memory.map(codeBase, 0x1000U,
                        MemoryPermissions{true, false, true}),
@@ -251,6 +255,166 @@ int main() {
             packet, packetError),
         "rejects execution results that do not carry a memory fault");
 
+    ok &= expect(
+        wincompat::runtime::buildGuestAccessViolationPacket32(
+            faultExecution, memory, recordAddress, contextAddress,
+            packet, packetError) &&
+            packet.exceptionRecordAddress == recordAddress &&
+            packet.contextAddress == contextAddress,
+        "rebuilds a valid access-violation packet after invalid-input tests");
+
+    ok &= expect(
+        memory.write32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            firstFrame) &&
+            memory.write32(firstFrame, kGuestSehNoExceptionList32) &&
+            memory.write32(firstFrame + 4U, codeBase + 0x10U),
+        "restores a valid active SEH registration frame");
+
+    const auto activeChain = inspectGuestSehChain32(memory, teb);
+    ok &= expect(
+        activeChain.valid() && activeChain.frameCount == 1U,
+        "prepares one active frame for handler invocation");
+
+    wincompat::runtime::GuestApiDispatcher apiDispatcher;
+    const std::array<wincompat::runtime::GuestCodeRegion32, 1U>
+        handlerRegions{{{codeBase, 0x1000U}}};
+
+    const auto installHandlerCode = [&memory](
+        const std::uint8_t* code, std::size_t size) {
+        if (!memory.protect(
+                codeBase, 0x1000U,
+                MemoryPermissions{true, true, false})) {
+            return false;
+        }
+        const bool written = memory.writeBytes(
+            codeBase + 0x10U, std::span<const std::uint8_t>(code, size));
+        const bool protectedCode = memory.protect(
+            codeBase, 0x1000U,
+            MemoryPermissions{true, false, true});
+        return written && protectedCode;
+    };
+
+    // Reads all four arguments from their x86 stack positions before returning
+    // ExceptionContinueSearch with stdcall-style argument cleanup.
+    const std::array<std::uint8_t, 34U> inspectArgumentsAndSearch{
+        0x8BU, 0x44U, 0x24U, 0x04U,       // mov eax, [esp+4]  (record)
+        0x8BU, 0x00U,                    // mov eax, [eax]    (ExceptionCode)
+        0x89U, 0xC6U,                    // mov esi, eax      (save exception code)
+        0x8BU, 0x7CU, 0x24U, 0x08U,       // mov edi, [esp+8]  (frame)
+        0x8BU, 0x3FU,                    // mov edi, [edi]    (Next)
+        0x8BU, 0x4CU, 0x24U, 0x0CU,       // mov ecx, [esp+12] (context)
+        0x8BU, 0x09U,                    // mov ecx, [ecx]    (ContextFlags)
+        0x8BU, 0x54U, 0x24U, 0x10U,       // mov edx, [esp+16] (dispatcher slot)
+        0x8BU, 0x12U,                    // mov edx, [edx]
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // mov eax, 1
+        0xC2U, 0x10U, 0x00U              // ret 16
+    };
+    ok &= expect(
+        installHandlerCode(
+            inspectArgumentsAndSearch.data(),
+            inspectArgumentsAndSearch.size()),
+        "installs an x86 handler that inspects its four arguments");
+
+    if (activeChain.valid() && activeChain.frameCount == 1U) {
+        const auto firstInvocation =
+            wincompat::runtime::invokeGuestSehHandler32(
+                memory, handlerStack, teb, activeChain.frames[0], packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 100U);
+        ok &= expect(
+            firstInvocation.succeeded() &&
+                firstInvocation.disposition ==
+                    wincompat::runtime::GuestSehHandlerDisposition32::
+                        continueSearch &&
+                firstInvocation.rawDisposition == 1U &&
+                firstInvocation.dispatcherValue ==
+                    kGuestSehNoExceptionList32 &&
+                firstInvocation.dispatcherStateAddress >= stackLimit &&
+                firstInvocation.dispatcherStateAddress < stackBase &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::esi)] ==
+                    wincompat::runtime::kGuestExceptionAccessViolation32 &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::edi)] ==
+                    kGuestSehNoExceptionList32 &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::ecx)] ==
+                    wincompat::runtime::kGuestContextI386Integer32 &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::edx)] ==
+                    kGuestSehNoExceptionList32 &&
+                firstInvocation.state.fsBase == teb &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "invokes a validated x86 SEH handler with the four arguments and stdcall cleanup");
+
+        const std::array<std::uint8_t, 6U> continueExecutionCdecl{
+            0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, // mov eax, 0
+            0xC3U                              // ret (caller cleanup)
+        };
+        ok &= expect(
+            installHandlerCode(
+                continueExecutionCdecl.data(),
+                continueExecutionCdecl.size()),
+            "installs a cdecl-style handler");
+        const auto cdeclInvocation =
+            wincompat::runtime::invokeGuestSehHandler32(
+                memory, handlerStack, teb, activeChain.frames[0], packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 100U);
+        ok &= expect(
+            cdeclInvocation.succeeded() &&
+                cdeclInvocation.disposition ==
+                    wincompat::runtime::GuestSehHandlerDisposition32::
+                        continueExecution &&
+                cdeclInvocation.rawDisposition == 0U &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "accepts ExceptionContinueExecution and cdecl stack cleanup");
+
+        const std::array<std::uint8_t, 8U> invalidDisposition{
+            0xB8U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, // mov eax, -1
+            0xC2U, 0x10U, 0x00U                // ret 16
+        };
+        ok &= expect(
+            installHandlerCode(
+                invalidDisposition.data(), invalidDisposition.size()),
+            "installs a handler with an invalid disposition");
+        const auto invalidInvocation =
+            wincompat::runtime::invokeGuestSehHandler32(
+                memory, handlerStack, teb, activeChain.frames[0], packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 100U);
+        ok &= expect(
+            invalidInvocation.status ==
+                    wincompat::runtime::GuestSehHandlerInvokeStatus32::
+                        invalidDisposition &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "rejects handler return values outside EXCEPTION_DISPOSITION");
+
+        const std::array<std::uint8_t, 8U> boundedHandler{
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // mov eax, 1
+            0xC2U, 0x10U, 0x00U                // ret 16
+        };
+        ok &= expect(
+            installHandlerCode(
+                boundedHandler.data(), boundedHandler.size()),
+            "installs a handler for instruction-budget validation");
+        const auto limitedInvocation =
+            wincompat::runtime::invokeGuestSehHandler32(
+                memory, handlerStack, teb, activeChain.frames[0], packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 1U);
+        ok &= expect(
+            limitedInvocation.status ==
+                    wincompat::runtime::GuestSehHandlerInvokeStatus32::
+                        instructionLimit &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "bounds handler execution and restores the guest stack on exhaustion");
+    }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

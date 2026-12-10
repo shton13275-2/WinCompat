@@ -2,6 +2,7 @@
 
 #include "wincompat/cpu/Memory32.hpp"
 #include "wincompat/cpu/X86Interpreter.hpp"
+#include "wincompat/runtime/GuestApiDispatcher.hpp"
 
 #include <array>
 #include <cstddef>
@@ -77,5 +78,65 @@ struct GuestSehChainResult32 {
     std::uint32_t contextAddress,
     GuestExceptionPacket32& packet,
     std::string& error);
+
+
+inline constexpr std::uint32_t kGuestSehHandlerReturnAddress32 = 0xFFFFFFE8U;
+inline constexpr std::uint64_t kGuestSehHandlerMaximumInstructionLimit32 =
+    100000U;
+
+// These are the native x86 EXCEPTION_DISPOSITION values returned by a
+// frame-based exception routine. They are not the EXCEPTION_* filter values.
+enum class GuestSehHandlerDisposition32 : std::uint32_t {
+    continueExecution = 0U,
+    continueSearch = 1U,
+    nestedException = 2U,
+    collidedUnwind = 3U
+};
+
+enum class GuestSehHandlerInvokeStatus32 {
+    success,
+    invalidInput,
+    invalidFrame,
+    invalidExceptionPacket,
+    invalidCodeRegions,
+    stackFault,
+    executionFailed,
+    instructionLimit,
+    invalidDisposition
+};
+
+struct GuestSehHandlerInvokeResult32 {
+    GuestSehHandlerInvokeStatus32 status{
+        GuestSehHandlerInvokeStatus32::invalidInput};
+    GuestSehHandlerDisposition32 disposition{
+        GuestSehHandlerDisposition32::continueSearch};
+    std::uint32_t rawDisposition{0xFFFFFFFFU};
+    std::uint32_t dispatcherValue{kGuestSehNoExceptionList32};
+    std::uint32_t dispatcherStateAddress{0U};
+    cpu::CpuState32 state{};
+    std::uint64_t instructionsExecuted{0U};
+    std::string error;
+
+    [[nodiscard]] bool succeeded() const noexcept {
+        return status == GuestSehHandlerInvokeStatus32::success;
+    }
+};
+
+// Invokes one validated x86 frame handler using the four native arguments:
+// EXCEPTION_RECORD*, EstablisherFrame, CONTEXT*, and an x86 dispatcher
+// pointer slot. Both cdecl and stdcall-style RET cleanup are accepted.
+// The dispatcher slot is allocated on the active guest stack. This primitive
+// reports the disposition; chain walking, unwinding, and CONTEXT restoration
+// remain the caller's responsibility.
+[[nodiscard]] GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    std::uint32_t tebAddress,
+    const GuestSehRegistrationRecord32& frame,
+    const GuestExceptionPacket32& packet,
+    std::span<const GuestCodeRegion32> codeRegions,
+    cpu::CpuState32 initialState,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit = 10000U);
 
 } // namespace wincompat::runtime
