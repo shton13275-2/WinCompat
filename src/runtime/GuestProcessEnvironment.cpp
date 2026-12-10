@@ -190,10 +190,6 @@ bool buildProcessParametersPage(
         return false;
     }
 
-    // Length covers the fixed structure and its inline UNICODE_STRING
-    // buffers. The environment block is a separately-referenced allocation.
-    const auto processParametersLength = cursor;
-
     // An empty Windows environment block consists of two UTF-16 NULs.
     cursor = (cursor + 1U) & ~1U;
     if (static_cast<std::uint64_t>(cursor) + 4U > page.size()) {
@@ -207,11 +203,12 @@ bool buildProcessParametersPage(
     store32(
         page, kGuestProcessParameters32EnvironmentOffset,
         static_cast<std::uint32_t>(environmentAddress));
+    cursor += 4U;
 
     store32(
         page, kGuestProcessParameters32MaximumLengthOffset,
         kGuestEnvironmentPageSize32);
-    store32(page, kGuestProcessParameters32LengthOffset, processParametersLength);
+    store32(page, kGuestProcessParameters32LengthOffset, cursor);
     store32(
         page, kGuestProcessParameters32FlagsOffset,
         kGuestProcessParameters32Normalized);
