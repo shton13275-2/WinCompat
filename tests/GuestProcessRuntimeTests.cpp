@@ -77,6 +77,79 @@ std::vector<std::uint8_t> makeEntryPointPE32() {
     return bytes;
 }
 
+std::vector<std::uint8_t> makeStaticTlsPE32() {
+    constexpr std::size_t peOffset = 0x80U;
+    constexpr std::size_t optionalOffset = peOffset + 24U;
+    constexpr std::size_t sectionOffset = optionalOffset + 0xE0U;
+    constexpr std::uint32_t imageBase = 0x00400000U;
+    std::vector<std::uint8_t> bytes(0x800U, 0U);
+    bytes[0] = 'M';
+    bytes[1] = 'Z';
+    const auto write16 = [&bytes](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        bytes[offset + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+    };
+    const auto write32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (unsigned int index = 0U; index < 4U; ++index) {
+            bytes[offset + index] = static_cast<std::uint8_t>(
+                (value >> (index * 8U)) & 0xFFU);
+        }
+    };
+
+    write32(0x3CU, static_cast<std::uint32_t>(peOffset));
+    bytes[peOffset] = 'P';
+    bytes[peOffset + 1U] = 'E';
+    write16(peOffset + 4U, 0x014CU);
+    write16(peOffset + 6U, 3U);
+    write16(peOffset + 20U, 0x00E0U);
+    write16(peOffset + 22U, 0x010FU);
+    write16(optionalOffset, 0x010BU);
+    write32(optionalOffset + 16U, 0x1000U);
+    write32(optionalOffset + 28U, imageBase);
+    write32(optionalOffset + 32U, 0x1000U);
+    write32(optionalOffset + 36U, 0x0200U);
+    write32(optionalOffset + 56U, 0x4000U);
+    write32(optionalOffset + 60U, 0x0200U);
+    write32(optionalOffset + 92U, 16U);
+    write32(optionalOffset + 96U + 9U * 8U, 0x2000U);
+    write32(optionalOffset + 96U + 9U * 8U + 4U, 24U);
+
+    const auto writeSection = [&](std::size_t offset,
+                                  std::string_view name,
+                                  std::uint32_t rva,
+                                  std::uint32_t rawOffset,
+                                  std::uint32_t characteristics) {
+        for (std::size_t index = 0U; index < name.size(); ++index) {
+            bytes[offset + index] = static_cast<std::uint8_t>(name[index]);
+        }
+        write32(offset + 8U, 0x0200U);
+        write32(offset + 12U, rva);
+        write32(offset + 16U, 0x0200U);
+        write32(offset + 20U, rawOffset);
+        write32(offset + 36U, characteristics);
+    };
+    writeSection(sectionOffset, ".text", 0x1000U, 0x0200U, 0x60000020U);
+    writeSection(sectionOffset + 40U, ".rdata", 0x2000U, 0x0400U, 0x40000040U);
+    writeSection(sectionOffset + 80U, ".data", 0x3000U, 0x0600U, 0xC0000040U);
+
+    // IMAGE_TLS_DIRECTORY32: template [0x3040, 0x3044), index at 0x3050,
+    // no callbacks, and four additional zero-fill bytes per thread.
+    write32(0x400U, imageBase + 0x3040U);
+    write32(0x404U, imageBase + 0x3044U);
+    write32(0x408U, imageBase + 0x3050U);
+    write32(0x40CU, 0U);
+    write32(0x410U, 4U);
+    write32(0x414U, 0U);
+    bytes[0x640U] = 0xA1U;
+    bytes[0x641U] = 0xB2U;
+    bytes[0x642U] = 0xC3U;
+    bytes[0x643U] = 0xD4U;
+
+    // A minimal executable entry point, not run by this TLS setup test.
+    bytes[0x200U] = 0xC3U;
+    return bytes;
+}
+
 bool expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "FAILED: " << message << '\n';
@@ -296,6 +369,98 @@ int main() {
         ok &= expect(secondRun.execution.reason ==
                          wincompat::cpu::StopReason::invalidState,
                      "prevents rerunning the process entry point");
+    }
+
+    {
+        auto executable = makeStaticTlsPE32();
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 2U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x70000000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        GuestProcessAddressSpace32 addressSpace(addressOptions);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "loads a PE32 executable with a static TLS directory");
+        ok &= expect(addressSpace.mainTlsDirectory().valid &&
+                         addressSpace.mainTlsDirectory().present &&
+                         addressSpace.mainTlsDirectory().tls.rawDataSize == 4U &&
+                         addressSpace.mainTlsDirectory().tls.zeroFillSize == 4U,
+                     "retains validated static TLS template and zero-fill metadata");
+
+        std::vector<GuestCodeRegion32> executableRegions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U) {
+                executableRegions.push_back(
+                    GuestCodeRegion32{section.base, section.mappedSize});
+            }
+        }
+        VirtualFileSystem fileSystem;
+        GuestProcessRuntimeOptions32 options{};
+        options.processId = 6161U;
+        options.primaryThreadId = 61U;
+        options.firstThreadStackBase = 0x71000000U;
+        GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            executableRegions, options);
+        ok &= expect(runtime.initialize(),
+                     "initializes the process runtime for static TLS");
+        const auto dependencies = runtime.loadMainExecutableDependencies(
+            addressSpace, "static-tls.exe");
+        ok &= expect(dependencies.valid,
+                     "initializes process environment and main executable static TLS");
+
+        const auto& image = addressSpace.mainImage();
+        const auto indexAddress =
+            image.imageBase +
+            addressSpace.mainTlsDirectory().tls.addressOfIndexRva;
+        std::uint32_t tlsIndex = 0xFFFFFFFFU;
+        ok &= expect(addressSpace.memory().read32(indexAddress, tlsIndex) &&
+                         tlsIndex == 0U,
+                     "writes the assigned static TLS index to AddressOfIndex");
+
+        const auto primaryTeb =
+            runtime.processEnvironment().threadTebAddress(options.primaryThreadId);
+        std::uint32_t primaryArray = 0U;
+        std::uint32_t primaryBlock = 0U;
+        ok &= expect(primaryTeb != 0U &&
+                         addressSpace.memory().read32(
+                             primaryTeb +
+                                 wincompat::runtime::kGuestTeb32ThreadLocalStoragePointerOffset,
+                             primaryArray) &&
+                         primaryArray != 0U &&
+                         addressSpace.memory().read32(
+                             primaryArray + tlsIndex * 4U, primaryBlock) &&
+                         primaryBlock != 0U,
+                     "links the primary TEB to its static TLS pointer array and block");
+        std::array<std::uint8_t, 8U> primaryBytes{};
+        ok &= expect(addressSpace.memory().readBytes(primaryBlock, primaryBytes) &&
+                         primaryBytes == std::array<std::uint8_t, 8U>{
+                             0xA1U, 0xB2U, 0xC3U, 0xD4U, 0U, 0U, 0U, 0U},
+                     "copies the TLS template and zero-fills the remainder");
+
+        std::uint32_t childHandle = 0U;
+        std::uint32_t threadError = 0U;
+        ok &= expect(runtime.threadScheduler().createThread(
+                         image.entryPoint, 0U, childHandle, threadError),
+                     "creates a child thread after static TLS registration");
+        const auto childTeb =
+            runtime.processEnvironment().threadTebAddress(childHandle);
+        std::uint32_t childArray = 0U;
+        std::uint32_t childBlock = 0U;
+        ok &= expect(childTeb != 0U &&
+                         addressSpace.memory().read32(
+                             childTeb +
+                                 wincompat::runtime::kGuestTeb32ThreadLocalStoragePointerOffset,
+                             childArray) &&
+                         childArray != 0U &&
+                         addressSpace.memory().read32(
+                             childArray + tlsIndex * 4U, childBlock) &&
+                         childBlock != 0U &&
+                         childBlock != primaryBlock,
+                     "allocates an independent static TLS block for each new thread");
+        ok &= expect(addressSpace.memory().write8(childBlock, 0x5AU) &&
+                         addressSpace.memory().read8(primaryBlock, primaryBytes[0]) &&
+                         primaryBytes[0] == 0xA1U,
+                     "keeps child-thread static TLS writes isolated from the primary thread");
     }
 
     if (!ok) {
