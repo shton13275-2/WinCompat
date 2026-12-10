@@ -135,6 +135,44 @@ bool GuestProcessRuntime32::initialize() {
     return true;
 }
 
+ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
+    GuestProcessAddressSpace32& addressSpace,
+    std::string_view executablePath) {
+    ImportBindResult result{};
+    if (!initialized_) {
+        result.error =
+            "Process runtime must be initialized before binding executable imports";
+        return result;
+    }
+    if (memory_ == nullptr || primaryStack_ == nullptr ||
+        fileSystem_ == nullptr ||
+        &addressSpace.memory() != memory_ ||
+        addressSpace.primaryStack() != primaryStack_) {
+        result.error =
+            "Main executable address space does not belong to this process runtime";
+        return result;
+    }
+    if (!addressSpace.ready()) {
+        result.error = "Main executable address space is not loaded";
+        return result;
+    }
+    return addressSpace.loadDependenciesAndBindImports(
+        *fileSystem_, moduleManager_, executablePath, registry_);
+}
+
+bool GuestProcessRuntime32::releaseMainExecutableDependencies(
+    GuestProcessAddressSpace32& addressSpace,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    if (!initialized_ || memory_ == nullptr ||
+        &addressSpace.memory() != memory_ ||
+        addressSpace.primaryStack() != primaryStack_) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    return addressSpace.releaseImportedDependencies(moduleManager_, error);
+}
+
 bool GuestProcessRuntime32::initialized() const noexcept {
     return initialized_;
 }
