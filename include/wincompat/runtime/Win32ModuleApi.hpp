@@ -85,7 +85,8 @@ public:
     [[nodiscard]] bool configureDllEntryExecution(
         cpu::Stack32& stack,
         const GuestApiDispatcher& dispatcher,
-        std::uint64_t instructionLimit = 10000U) noexcept;
+        std::uint64_t instructionLimit = 10000U,
+        std::function<std::uint32_t()> fsBaseProvider = {}) noexcept;
 
 private:
     struct LoadedModule {
@@ -141,6 +142,7 @@ private:
     cpu::Stack32* dllEntryStack_{nullptr};
     const GuestApiDispatcher* dllEntryDispatcher_{nullptr};
     std::uint64_t dllEntryInstructionLimit_{10000U};
+    std::function<std::uint32_t()> dllEntryFsBaseProvider_;
     bool dllEntryCallbackActive_{false};
     bool unloading_{false};
     std::vector<LoadedModule> modules_;
