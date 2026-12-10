@@ -116,7 +116,7 @@ int main() {
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
     const std::vector<std::uint8_t> exitThreadCode{
-        0x6AU, 0x4DU,                             // push 77
+        0x68U, 0x4DU, 0x00U, 0x00U, 0x00U,        // push 77
         0xFFU, 0x15U, 0x04U, 0x30U, 0x00U, 0x00U, // call [0x3004]
         0x0FU, 0x0BU                              // ud2: must not run
     };
