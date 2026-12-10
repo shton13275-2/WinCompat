@@ -186,11 +186,13 @@ int main() {
     const auto events = wincompat::runtime::registerSyncObjectWin32Apis(
         registry, dispatcher, memory, environment, syncObjects,
         kEventThunkBase, &scheduler);
-    ok &= expect(events.success && events.apiCount == 16U,
+    ok &= expect(events.success && events.apiCount == 22U,
                  "registers event, mutex, semaphore and critical section APIs");
 
     const auto createEvent = resolveAddress(registry, "CreateEventA");
     const auto createEventW = resolveAddress(registry, "CreateEventW");
+    const auto openEventA = resolveAddress(registry, "OpenEventA");
+    const auto openEventW = resolveAddress(registry, "OpenEventW");
     const auto setEvent = resolveAddress(registry, "SetEvent");
     const auto resetEvent = resolveAddress(registry, "ResetEvent");
     const auto waitForObject = resolveAddress(registry, "WaitForSingleObject");
@@ -198,9 +200,13 @@ int main() {
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
     const auto createMutex = resolveAddress(registry, "CreateMutexA");
     const auto createMutexW = resolveAddress(registry, "CreateMutexW");
+    const auto openMutexA = resolveAddress(registry, "OpenMutexA");
+    const auto openMutexW = resolveAddress(registry, "OpenMutexW");
     const auto releaseMutex = resolveAddress(registry, "ReleaseMutex");
     const auto createSemaphore = resolveAddress(registry, "CreateSemaphoreA");
     const auto createSemaphoreW = resolveAddress(registry, "CreateSemaphoreW");
+    const auto openSemaphoreA = resolveAddress(registry, "OpenSemaphoreA");
+    const auto openSemaphoreW = resolveAddress(registry, "OpenSemaphoreW");
     const auto releaseSemaphore = resolveAddress(registry, "ReleaseSemaphore");
     const auto initializeCriticalSection =
         resolveAddress(registry, "InitializeCriticalSection");
@@ -215,11 +221,14 @@ int main() {
     const auto deleteCriticalSection =
         resolveAddress(registry, "DeleteCriticalSection");
     ok &= expect(createEvent != 0U && createEventW != 0U &&
+                     openEventA != 0U && openEventW != 0U &&
                      setEvent != 0U && resetEvent != 0U &&
                      waitForObject != 0U && createThread != 0U &&
                      closeHandle != 0U && createMutex != 0U &&
-                     createMutexW != 0U && releaseMutex != 0U &&
+                     createMutexW != 0U && openMutexA != 0U &&
+                     openMutexW != 0U && releaseMutex != 0U &&
                      createSemaphore != 0U && createSemaphoreW != 0U &&
+                     openSemaphoreA != 0U && openSemaphoreW != 0U &&
                      releaseSemaphore != 0U &&
                      initializeCriticalSection != 0U &&
                      initializeCriticalSectionAndSpinCount != 0U &&
@@ -784,6 +793,179 @@ int main() {
         memory, callerStack, dispatcher, closeHandle, {unicodeSemaphore});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "CloseHandle closes a CreateSemaphoreW handle");
+
+    // Named synchronization objects expose unique handles over shared state.
+    // ANSI and UTF-16 names resolve to the same process-local object.
+    const std::array<std::uint8_t, 7U> sharedName{
+        'S', 'h', 'a', 'r', 'e', 'd', 0U
+    };
+    const std::array<std::uint8_t, 14U> sharedNameWide{
+        'S', 0U, 'h', 0U, 'a', 0U, 'r', 0U,
+        'e', 0U, 'd', 0U, 0U, 0U
+    };
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedName),
+                 "writes an ANSI synchronization object name");
+    result = invoke(
+        memory, callerStack, dispatcher, createEvent,
+        {0U, 1U, 0U, kOutputAddress});
+    const auto namedEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && namedEvent != 0U,
+                 "CreateEventA creates a named manual-reset event");
+
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedNameWide),
+                 "writes the matching UTF-16 synchronization object name");
+    result = invoke(
+        memory, callerStack, dispatcher, openEventW,
+        {0x001F0003U, 0U, kOutputAddress});
+    const auto openedEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && openedEvent != 0U &&
+                     openedEvent != namedEvent,
+                 "OpenEventW returns a distinct handle to the named event");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createEventW,
+        {0U, 1U, 1U, kOutputAddress});
+    const auto duplicateEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && duplicateEvent != 0U &&
+                     duplicateEvent != namedEvent &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorAlreadyExists,
+                 "CreateEventW opens an existing event and reports already-exists");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {duplicateEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "reopening a named event does not reset its existing state");
+
+    result = invoke(memory, callerStack, dispatcher, setEvent, {namedEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "SetEvent updates the shared named event state");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject, {openedEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "a separately opened event handle observes the shared signal");
+
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {namedEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "closes the original named event handle");
+    result = invoke(
+        memory, callerStack, dispatcher, resetEvent, {openedEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "an opened event remains valid after the original handle closes");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject, {duplicateEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "ResetEvent through one handle updates all named event handles");
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {openedEvent});
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {duplicateEvent});
+    result = invoke(
+        memory, callerStack, dispatcher, openEventA,
+        {0x001F0003U, 0U, kOutputAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorFileNotFound,
+                 "the named event disappears after its final handle closes");
+
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedName),
+                 "restores the ANSI name for named mutex tests");
+    result = invoke(
+        memory, callerStack, dispatcher, createMutex,
+        {0U, 0U, kOutputAddress});
+    const auto namedMutex = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && namedMutex != 0U,
+                 "CreateMutexA creates a named mutex");
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedNameWide),
+                 "writes the UTF-16 mutex name");
+    result = invoke(
+        memory, callerStack, dispatcher, openMutexW,
+        {0x001F0001U, 0U, kOutputAddress});
+    const auto openedMutex = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && openedMutex != 0U &&
+                     openedMutex != namedMutex,
+                 "OpenMutexW returns a distinct handle to the named mutex");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject, {namedMutex, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "the named mutex can be acquired through its first handle");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseMutex, {openedMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "mutex ownership is shared across opened handles");
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {namedMutex});
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {openedMutex});
+    result = invoke(
+        memory, callerStack, dispatcher, openMutexA,
+        {0x001F0001U, 0U, kOutputAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorFileNotFound,
+                 "the named mutex disappears after its final handle closes");
+
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedName),
+                 "restores the ANSI name for named semaphore tests");
+    result = invoke(
+        memory, callerStack, dispatcher, createSemaphore,
+        {0U, 1U, 2U, kOutputAddress});
+    const auto namedSemaphore = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && namedSemaphore != 0U,
+                 "CreateSemaphoreA creates a named counting semaphore");
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedNameWide),
+                 "writes the UTF-16 semaphore name");
+    result = invoke(
+        memory, callerStack, dispatcher, openSemaphoreW,
+        {0x001F0003U, 0U, kOutputAddress});
+    const auto openedSemaphore = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && openedSemaphore != 0U &&
+                     openedSemaphore != namedSemaphore,
+                 "OpenSemaphoreW returns a distinct handle to the named semaphore");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {openedSemaphore, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "a wait through one semaphore handle consumes shared count");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {namedSemaphore, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "another semaphore handle observes the consumed permit");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseSemaphore,
+        {openedSemaphore, 1U, 0U});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "ReleaseSemaphore through an opened handle updates shared state");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {namedSemaphore, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "the original semaphore handle observes the released permit");
+    result = invoke(
+        memory, callerStack, dispatcher, closeHandle, {namedSemaphore});
+    result = invoke(
+        memory, callerStack, dispatcher, closeHandle, {openedSemaphore});
+    result = invoke(
+        memory, callerStack, dispatcher, openSemaphoreA,
+        {0x001F0003U, 0U, kOutputAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorFileNotFound,
+                 "the named semaphore disappears after its final handle closes");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
