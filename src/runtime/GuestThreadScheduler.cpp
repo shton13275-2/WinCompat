@@ -1165,6 +1165,12 @@ std::uint32_t GuestThreadScheduler32::threadFsBase(
     return thread == nullptr ? 0U : thread->cpuState.fsBase;
 }
 
+cpu::Stack32* GuestThreadScheduler32::threadStack(
+    std::uint32_t threadId) noexcept {
+    auto* thread = findThread(threadId);
+    return thread == nullptr ? nullptr : thread->stack.get();
+}
+
 void GuestThreadScheduler32::setCurrentThreadChangedCallback(
     std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
