@@ -79,6 +79,23 @@ struct ExportTableResult {
     std::string error;
 };
 
+struct TlsDirectory32 {
+    std::uint32_t rawDataRva{0U};
+    std::uint32_t rawDataSize{0U};
+    std::uint32_t addressOfIndexRva{0U};
+    std::uint32_t addressOfCallbacksRva{0U};
+    std::uint32_t zeroFillSize{0U};
+    std::uint32_t characteristics{0U};
+    std::vector<std::uint32_t> callbackRvas;
+};
+
+struct TlsDirectoryResult {
+    bool valid{false};
+    bool present{false};
+    TlsDirectory32 tls;
+    std::string error;
+};
+
 // Reads PE metadata and validates file-backed section ranges.
 // This function does not map sections, resolve imports, or execute code.
 [[nodiscard]] ImageMetadataResult loadMetadata(std::span<const std::uint8_t> bytes);
@@ -92,6 +109,12 @@ struct ExportTableResult {
 // Reads the PE export directory. Forwarded exports are reported but are not
 // resolved by this parser.
 [[nodiscard]] ExportTableResult loadExports(
+    std::span<const std::uint8_t> bytes,
+    const ImageMetadata& image);
+
+// Reads and validates a PE32 IMAGE_TLS_DIRECTORY32, converting its VA fields
+// to image-relative RVAs. Callback targets must lie in executable sections.
+[[nodiscard]] TlsDirectoryResult loadTlsDirectory(
     std::span<const std::uint8_t> bytes,
     const ImageMetadata& image);
 
