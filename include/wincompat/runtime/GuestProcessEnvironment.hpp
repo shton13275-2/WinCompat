@@ -56,6 +56,7 @@ inline constexpr std::uint32_t kGuestTeb32SelfOffset = 0x18U;
 inline constexpr std::uint32_t kGuestTeb32ClientIdProcessOffset = 0x20U;
 inline constexpr std::uint32_t kGuestTeb32ClientIdThreadOffset = 0x24U;
 inline constexpr std::uint32_t kGuestTeb32ProcessEnvironmentBlockOffset = 0x30U;
+inline constexpr std::uint32_t kGuestTeb32ThreadLocalStoragePointerOffset = 0x2CU;
 inline constexpr std::uint32_t kGuestTeb32LastErrorValueOffset = 0x34U;
 inline constexpr std::uint32_t kGuestTeb32TlsSlotsOffset = 0xE10U;
 
