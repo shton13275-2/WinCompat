@@ -256,7 +256,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 if (!runWaitForCondition(
                         scheduler, timeout,
                         [syncObjects, threadHandle]() {
-                            return syncObjects->isSignaled(threadHandle);
+                            return !syncObjects->isEventHandle(threadHandle) ||
+                                syncObjects->isSignaled(threadHandle);
                         },
                         conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
@@ -286,8 +287,9 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 if (!runWaitForCondition(
                         scheduler, timeout,
                         [syncObjects, threadHandle, waitingThreadId]() {
-                            return syncObjects->isMutexAvailable(
-                                threadHandle, waitingThreadId);
+                            return !syncObjects->isMutexHandle(threadHandle) ||
+                                syncObjects->isMutexAvailable(
+                                    threadHandle, waitingThreadId);
                         },
                         conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
@@ -321,7 +323,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 if (!runWaitForCondition(
                         scheduler, timeout,
                         [syncObjects, threadHandle]() {
-                            return syncObjects->isSemaphoreAvailable(threadHandle);
+                            return !syncObjects->isSemaphoreHandle(threadHandle) ||
+                                syncObjects->isSemaphoreAvailable(threadHandle);
                         },
                         conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
