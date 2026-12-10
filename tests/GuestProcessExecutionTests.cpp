@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestProcessRuntime.hpp"
+#include "wincompat/runtime/GuestSeh.hpp"
 
 #include <algorithm>
 #include <array>
