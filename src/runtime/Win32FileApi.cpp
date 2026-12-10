@@ -580,6 +580,15 @@ bool VirtualFileSystem::createFile(
             return false;
         }
 
+        const auto now = Win32ApiEnvironment::systemTimeAsFileTime();
+        const auto storedTimes = fileTimes_.find(normalized);
+        if (storedTimes == fileTimes_.end()) {
+            fileTimes_.emplace(normalized, FileTimes{now, now, now});
+        } else if (creationDisposition == kCreateAlways ||
+                   creationDisposition == kTruncateExisting) {
+            storedTimes->second.lastWriteTime = now;
+        }
+
         const auto candidate = allocateHandle();
         if (candidate == kInvalidFileHandle) {
             error = kErrorAccessDenied;
@@ -618,6 +627,11 @@ bool VirtualFileSystem::readFile(
         return false;
     }
 
+    const auto storedTimes = fileTimes_.find(open->second.path);
+    if (storedTimes != fileTimes_.end()) {
+        storedTimes->second.lastAccessTime =
+            Win32ApiEnvironment::systemTimeAsFileTime();
+    }
     const auto position = open->second.position;
     const auto fileSize = static_cast<std::uint64_t>(file->second.size());
     if (position >= fileSize || destination.empty()) {
@@ -689,6 +703,13 @@ bool VirtualFileSystem::writeFile(
                 static_cast<std::ptrdiff_t>(open->second.position));
     }
     open->second.position = end;
+    if (!source.empty()) {
+        const auto storedTimes = fileTimes_.find(open->second.path);
+        if (storedTimes != fileTimes_.end()) {
+            storedTimes->second.lastWriteTime =
+                Win32ApiEnvironment::systemTimeAsFileTime();
+        }
+    }
     bytesWritten = static_cast<std::uint32_t>(source.size());
     return true;
 }
@@ -758,6 +779,11 @@ bool VirtualFileSystem::setEndOfFile(
     }
     try {
         file->second.resize(static_cast<std::size_t>(open->second.position), 0U);
+        const auto storedTimes = fileTimes_.find(open->second.path);
+        if (storedTimes != fileTimes_.end()) {
+            storedTimes->second.lastWriteTime =
+                Win32ApiEnvironment::systemTimeAsFileTime();
+        }
         return true;
     } catch (...) {
         error = 8U; // ERROR_NOT_ENOUGH_MEMORY
@@ -826,6 +852,12 @@ bool VirtualFileSystem::getFileInformation(
         ? kFileAttributeArchive
         : storedAttributes->second;
     information.size = static_cast<std::uint64_t>(file->second.size());
+    const auto storedTimes = fileTimes_.find(open->second.path);
+    if (storedTimes != fileTimes_.end()) {
+        information.creationTime = storedTimes->second.creationTime;
+        information.lastAccessTime = storedTimes->second.lastAccessTime;
+        information.lastWriteTime = storedTimes->second.lastWriteTime;
+    }
 
     // Stable process-local file identity (FNV-1a over the normalized path).
     std::uint64_t hash = 14695981039346656037ULL;
@@ -834,6 +866,76 @@ bool VirtualFileSystem::getFileInformation(
         hash *= 1099511628211ULL;
     }
     information.fileIndex = hash;
+    return true;
+}
+
+bool VirtualFileSystem::getFileTimes(
+    std::uint32_t handle,
+    std::uint64_t& creationTime,
+    std::uint64_t& lastAccessTime,
+    std::uint64_t& lastWriteTime,
+    std::uint32_t& error) const noexcept {
+    creationTime = 0U;
+    lastAccessTime = 0U;
+    lastWriteTime = 0U;
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if (files_.find(open->second.path) == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    const auto storedTimes = fileTimes_.find(open->second.path);
+    if (storedTimes == fileTimes_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    creationTime = storedTimes->second.creationTime;
+    lastAccessTime = storedTimes->second.lastAccessTime;
+    lastWriteTime = storedTimes->second.lastWriteTime;
+    return true;
+}
+
+bool VirtualFileSystem::setFileTimes(
+    std::uint32_t handle,
+    bool setCreationTime,
+    std::uint64_t creationTime,
+    bool setLastAccessTime,
+    std::uint64_t lastAccessTime,
+    bool setLastWriteTime,
+    std::uint64_t lastWriteTime,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if ((open->second.desiredAccess & kGenericWrite) == 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    if (files_.find(open->second.path) == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    const auto storedTimes = fileTimes_.find(open->second.path);
+    if (storedTimes == fileTimes_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    if (setCreationTime) {
+        storedTimes->second.creationTime = creationTime;
+    }
+    if (setLastAccessTime) {
+        storedTimes->second.lastAccessTime = lastAccessTime;
+    }
+    if (setLastWriteTime) {
+        storedTimes->second.lastWriteTime = lastWriteTime;
+    }
     return true;
 }
 
@@ -1080,6 +1182,7 @@ bool VirtualFileSystem::deleteFile(
     }
     files_.erase(file);
     attributes_.erase(normalized);
+    fileTimes_.erase(normalized);
     return true;
 }
 
@@ -1149,6 +1252,13 @@ bool VirtualFileSystem::copyFile(
     const auto copiedAttributes = hasSourceAttributes
         ? sourceAttributes->second
         : kFileAttributeArchive;
+    const auto sourceTimes = fileTimes_.find(source);
+    const auto copiedTimes = sourceTimes == fileTimes_.end()
+        ? FileTimes{
+              Win32ApiEnvironment::systemTimeAsFileTime(),
+              Win32ApiEnvironment::systemTimeAsFileTime(),
+              Win32ApiEnvironment::systemTimeAsFileTime()}
+        : sourceTimes->second;
 
     const auto previousAttributes = attributes_.find(destination);
     const bool hadPreviousAttributes = previousAttributes != attributes_.end();
@@ -1163,6 +1273,7 @@ bool VirtualFileSystem::copyFile(
             attributes_.erase(destination);
         }
         files_.insert_or_assign(destination, std::move(copiedBytes));
+        fileTimes_.insert_or_assign(destination, copiedTimes);
     } catch (...) {
         if (hadPreviousAttributes) {
             const auto restored = attributes_.find(destination);
@@ -1253,6 +1364,9 @@ bool VirtualFileSystem::moveFile(
     const auto movedAttributes = hasSourceAttributes
         ? sourceAttributes->second
         : 0U;
+    const auto sourceTimes = fileTimes_.find(source);
+    const bool hasSourceTimes = sourceTimes != fileTimes_.end();
+    const auto movedTimes = hasSourceTimes ? sourceTimes->second : FileTimes{};
 
     try {
         const auto inserted = files_.emplace(destination, sourceFile->second);
@@ -1264,6 +1378,16 @@ bool VirtualFileSystem::moveFile(
             try {
                 attributes_.emplace(destination, movedAttributes);
             } catch (...) {
+                files_.erase(destination);
+                error = 8U;
+                return false;
+            }
+        }
+        if (hasSourceTimes) {
+            try {
+                fileTimes_.emplace(destination, movedTimes);
+            } catch (...) {
+                attributes_.erase(destination);
                 files_.erase(destination);
                 error = 8U;
                 return false;
@@ -1281,6 +1405,7 @@ bool VirtualFileSystem::moveFile(
     }
     files_.erase(source);
     attributes_.erase(source);
+    fileTimes_.erase(source);
     return true;
 }
 
@@ -1503,7 +1628,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         "FindFirstFileA", "FindFirstFileW",
         "FindNextFileA", "FindNextFileW", "FindClose",
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
-        "GetFileInformationByHandle",
+        "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
@@ -2142,7 +2267,17 @@ Win32ApiInstallResult registerFileWin32Apis(
                         (value >> (index * 8U)) & 0xFFU);
                 }
             };
+            const auto store64 = [&store32](std::size_t offset,
+                                            std::uint64_t value) {
+                store32(offset, static_cast<std::uint32_t>(
+                    value & 0xFFFFFFFFULL));
+                store32(offset + 4U, static_cast<std::uint32_t>(
+                    value >> 32U));
+            };
             store32(0U, information.attributes);
+            store64(4U, information.creationTime);
+            store64(12U, information.lastAccessTime);
+            store64(20U, information.lastWriteTime);
             store32(28U, 1U); // Stable virtual volume serial number.
             store32(32U, static_cast<std::uint32_t>(information.size >> 32U));
             store32(36U, static_cast<std::uint32_t>(
@@ -2159,6 +2294,92 @@ Win32ApiInstallResult registerFileWin32Apis(
             setEax(state, 1U);
             return true;
         };
+
+    const auto getFileTime = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::array<std::uint32_t, 3U> outputs{};
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, outputs[0]) ||
+            !readArgument(guestMemory, stack, 2U, outputs[1]) ||
+            !readArgument(guestMemory, stack, 3U, outputs[2])) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        for (const auto address : outputs) {
+            if (address != 0U && !guestMemory.canWrite(address, 8U)) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+        }
+        std::uint64_t creation = 0U, access = 0U, write = 0U;
+        std::uint32_t error = 0U;
+        if (!fileSystem.getFileTimes(handle, creation, access, write, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        const std::array<std::uint64_t, 3U> values{creation, access, write};
+        for (std::size_t index = 0U; index < outputs.size(); ++index) {
+            if (outputs[index] != 0U &&
+                (!guestMemory.write32(
+                     outputs[index],
+                     static_cast<std::uint32_t>(
+                         values[index] & 0xFFFFFFFFULL)) ||
+                 !guestMemory.write32(
+                     outputs[index] + 4U,
+                     static_cast<std::uint32_t>(values[index] >> 32U)))) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto setFileTime = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::array<std::uint32_t, 3U> inputs{};
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, inputs[0]) ||
+            !readArgument(guestMemory, stack, 2U, inputs[1]) ||
+            !readArgument(guestMemory, stack, 3U, inputs[2])) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::array<std::uint64_t, 3U> values{};
+        for (std::size_t index = 0U; index < inputs.size(); ++index) {
+            if (inputs[index] == 0U) {
+                continue;
+            }
+            std::uint32_t low = 0U, high = 0U;
+            if (!guestMemory.canRead(inputs[index], 8U) ||
+                !guestMemory.read32(inputs[index], low) ||
+                !guestMemory.read32(inputs[index] + 4U, high)) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+            values[index] = static_cast<std::uint64_t>(low) |
+                (static_cast<std::uint64_t>(high) << 32U);
+        }
+        std::uint32_t error = 0U;
+        if (!fileSystem.setFileTimes(
+                handle, inputs[0] != 0U, values[0],
+                inputs[1] != 0U, values[1],
+                inputs[2] != 0U, values[2], error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
 
     const auto setFilePointer = [&fileSystem, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -2239,6 +2460,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"FlushFileBuffers", 4U, flushFileBuffers},
         {"GetFileType", 4U, getFileType},
         {"GetFileInformationByHandle", 8U, getFileInformationByHandle},
+        {"GetFileTime", 16U, getFileTime},
+        {"SetFileTime", 16U, setFileTime},
         {"CopyFileA", 12U, copyFileA},
         {"CopyFileW", 12U, copyFileW},
         {"MoveFileA", 8U, moveFileA},

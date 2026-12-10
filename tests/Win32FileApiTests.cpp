@@ -121,8 +121,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 30U,
-                 "installs file, attribute, directory, search, copy/move and handle APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 32U,
+                 "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -170,6 +170,8 @@ int main() {
         resolve(registry, "kernel32.dll", "GetFileType");
     const auto getFileInformationByHandle =
         resolve(registry, "kernel32.dll", "GetFileInformationByHandle");
+    const auto getFileTime = resolve(registry, "kernel32.dll", "GetFileTime");
+    const auto setFileTime = resolve(registry, "kernel32.dll", "SetFileTime");
     const auto copyFileA = resolve(registry, "kernel32.dll", "CopyFileA");
     const auto copyFileW = resolve(registry, "kernel32.dll", "CopyFileW");
     const auto moveFileA = resolve(registry, "kernel32.dll", "MoveFileA");
@@ -184,7 +186,7 @@ int main() {
                      findFirstFileA && findFirstFileW &&
                      findNextFileA && findNextFileW && findClose &&
                      setEndOfFile && flushFileBuffers && getFileType &&
-                     getFileInformationByHandle &&
+                     getFileInformationByHandle && getFileTime && setFileTime &&
                      copyFileA && copyFileW && moveFileA && moveFileW,
                  "registers file APIs in kernel32 and kernelbase");
 
@@ -488,10 +490,71 @@ int main() {
                      reg(result.state, cpu::Register32::eax) ==
                          runtime::kFileTypeDisk,
                  "GetFileType identifies virtual files as disk files");
+    // FILETIME uses the Windows 64-bit 100 ns timestamp representation.
+    result = invoke(
+        memory, stack, dispatcher, getFileTime,
+        {informationHandle, kFindDataA, kFindDataA + 8U, kFindDataA + 16U});
+    std::uint32_t initialCreationLow = 0U;
+    std::uint32_t initialCreationHigh = 0U;
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U &&
+                     memory.read32(kFindDataA, initialCreationLow) &&
+                     memory.read32(kFindDataA + 4U, initialCreationHigh) &&
+                     (initialCreationLow != 0U || initialCreationHigh != 0U),
+                 "GetFileTime returns a nonzero creation timestamp");
+
+    constexpr std::uint64_t kCustomCreationTime = 0x1122334455667788ULL;
+    constexpr std::uint64_t kCustomAccessTime = 0x2233445566778899ULL;
+    constexpr std::uint64_t kCustomWriteTime = 0x33445566778899AAULL;
+    const auto writeFileTime = [&memory](
+        std::uint32_t address, std::uint64_t value) {
+        return memory.write32(address, static_cast<std::uint32_t>(
+                                   value & 0xFFFFFFFFULL)) &&
+            memory.write32(address + 4U, static_cast<std::uint32_t>(
+                                      value >> 32U));
+    };
+    ok &= expect(writeFileTime(kFindDataW, kCustomCreationTime) &&
+                     writeFileTime(kFindDataW + 8U, kCustomAccessTime) &&
+                     writeFileTime(kFindDataW + 16U, kCustomWriteTime),
+                 "writes three guest FILETIME values");
+    result = invoke(
+        memory, stack, dispatcher, setFileTime,
+        {informationHandle, kFindDataW, kFindDataW + 8U, kFindDataW + 16U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetFileTime updates all three file timestamps");
+    result = invoke(
+        memory, stack, dispatcher, getFileTime,
+        {informationHandle, kFindDataA, kFindDataA + 8U, kFindDataA + 16U});
+    std::uint32_t creationLow = 0U, creationHigh = 0U;
+    std::uint32_t accessLow = 0U, accessHigh = 0U;
+    std::uint32_t writeLow = 0U, writeHigh = 0U;
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U &&
+                     memory.read32(kFindDataA, creationLow) &&
+                     memory.read32(kFindDataA + 4U, creationHigh) &&
+                     memory.read32(kFindDataA + 8U, accessLow) &&
+                     memory.read32(kFindDataA + 12U, accessHigh) &&
+                     memory.read32(kFindDataA + 16U, writeLow) &&
+                     memory.read32(kFindDataA + 20U, writeHigh) &&
+                     (static_cast<std::uint64_t>(creationLow) |
+                      (static_cast<std::uint64_t>(creationHigh) << 32U)) ==
+                         kCustomCreationTime &&
+                     (static_cast<std::uint64_t>(accessLow) |
+                      (static_cast<std::uint64_t>(accessHigh) << 32U)) ==
+                         kCustomAccessTime &&
+                     (static_cast<std::uint64_t>(writeLow) |
+                      (static_cast<std::uint64_t>(writeHigh) << 32U)) ==
+                         kCustomWriteTime,
+                 "GetFileTime returns exact FILETIME values");
+
     result = invoke(
         memory, stack, dispatcher, getFileInformationByHandle,
         {informationHandle, kFindDataA});
     std::uint32_t handleAttributes = 0U;
+    std::uint32_t handleCreationLow = 0U, handleCreationHigh = 0U;
+    std::uint32_t handleAccessLow = 0U, handleAccessHigh = 0U;
+    std::uint32_t handleWriteLow = 0U, handleWriteHigh = 0U;
     std::uint32_t handleVolumeSerial = 0U;
     std::uint32_t handleFileSize = 0U;
     std::uint32_t handleLinkCount = 0U;
@@ -500,6 +563,21 @@ int main() {
                      reg(result.state, cpu::Register32::eax) == 1U &&
                      memory.read32(kFindDataA, handleAttributes) &&
                      handleAttributes == runtime::kFileAttributeArchive &&
+                     memory.read32(kFindDataA + 4U, handleCreationLow) &&
+                     memory.read32(kFindDataA + 8U, handleCreationHigh) &&
+                     memory.read32(kFindDataA + 12U, handleAccessLow) &&
+                     memory.read32(kFindDataA + 16U, handleAccessHigh) &&
+                     memory.read32(kFindDataA + 20U, handleWriteLow) &&
+                     memory.read32(kFindDataA + 24U, handleWriteHigh) &&
+                     (static_cast<std::uint64_t>(handleCreationLow) |
+                      (static_cast<std::uint64_t>(handleCreationHigh) << 32U)) ==
+                         kCustomCreationTime &&
+                     (static_cast<std::uint64_t>(handleAccessLow) |
+                      (static_cast<std::uint64_t>(handleAccessHigh) << 32U)) ==
+                         kCustomAccessTime &&
+                     (static_cast<std::uint64_t>(handleWriteLow) |
+                      (static_cast<std::uint64_t>(handleWriteHigh) << 32U)) ==
+                         kCustomWriteTime &&
                      memory.read32(kFindDataA + 28U, handleVolumeSerial) &&
                      handleVolumeSerial == 1U &&
                      memory.read32(kFindDataA + 36U, handleFileSize) &&

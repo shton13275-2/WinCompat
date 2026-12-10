@@ -58,7 +58,7 @@ inline constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
 inline constexpr std::uint32_t kFileTypeUnknown = 0U;
 inline constexpr std::uint32_t kFileTypeDisk = 1U;
-inline constexpr std::size_t kFileWin32ApiCount = 30U;
+inline constexpr std::size_t kFileWin32ApiCount = 32U;
 
 struct VirtualFileEntry {
     std::string name;
@@ -68,6 +68,9 @@ struct VirtualFileEntry {
 
 struct VirtualFileInformation {
     std::uint32_t attributes{0U};
+    std::uint64_t creationTime{0U};
+    std::uint64_t lastAccessTime{0U};
+    std::uint64_t lastWriteTime{0U};
     std::uint64_t size{0U};
     std::uint64_t fileIndex{0U};
 };
@@ -137,6 +140,23 @@ public:
         std::uint32_t handle,
         VirtualFileInformation& information,
         std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool getFileTimes(
+        std::uint32_t handle,
+        std::uint64_t& creationTime,
+        std::uint64_t& lastAccessTime,
+        std::uint64_t& lastWriteTime,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool setFileTimes(
+        std::uint32_t handle,
+        bool setCreationTime,
+        std::uint64_t creationTime,
+        bool setLastAccessTime,
+        std::uint64_t lastAccessTime,
+        bool setLastWriteTime,
+        std::uint64_t lastWriteTime,
+        std::uint32_t& error) noexcept;
 
     [[nodiscard]] bool setFilePointer(
         std::uint32_t handle,
@@ -214,6 +234,12 @@ private:
         std::size_t nextIndex{0U};
     };
 
+    struct FileTimes {
+        std::uint64_t creationTime{0U};
+        std::uint64_t lastAccessTime{0U};
+        std::uint64_t lastWriteTime{0U};
+    };
+
     [[nodiscard]] static bool normalizePath(
         std::string_view path,
         std::string& normalized) noexcept;
@@ -228,6 +254,7 @@ private:
     std::uint32_t nextHandle_{0x10000U};
     std::unordered_map<std::string, std::vector<std::uint8_t>> files_;
     std::unordered_map<std::string, std::uint32_t> attributes_;
+    std::unordered_map<std::string, FileTimes> fileTimes_;
     std::unordered_set<std::string> directories_;
     std::unordered_map<std::uint32_t, OpenFile> handles_;
     std::unordered_map<std::uint32_t, FindState> findHandles_;
