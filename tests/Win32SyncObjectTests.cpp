@@ -3,6 +3,7 @@
 #include "wincompat/runtime/Win32ThreadApi.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -238,6 +239,17 @@ int main() {
                          wincompat::runtime::kWaitTimeout,
                  "zero-timeout wait polls an unsignaled event");
 
+    const auto finiteEventWaitStart = std::chrono::steady_clock::now();
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {manualEvent, 5U});
+    const auto finiteEventWaitDuration =
+        std::chrono::steady_clock::now() - finiteEventWaitStart;
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout &&
+                     finiteEventWaitDuration >= std::chrono::milliseconds(5),
+                 "finite event wait observes its monotonic timeout");
+
     result = invoke(memory, callerStack, dispatcher, setEvent, {manualEvent});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "SetEvent signals the manual-reset event");
@@ -305,6 +317,22 @@ int main() {
                      reg(result.state, Register32::eax) ==
                          wincompat::runtime::kWaitObject0,
                  "infinite event wait schedules the child that signals it");
+
+    result = invoke(
+        memory, callerStack, dispatcher, resetEvent, {childEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "resets the child event before the finite-wait test");
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kChildCode, 0U, 0U, 0U});
+    const auto finiteWaitChild = reg(result.state, Register32::eax);
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {childEvent, 1000U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "finite event wait schedules a child that signals the event");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle, {childEvent});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
@@ -388,6 +416,21 @@ int main() {
     const auto multipleWait = resolveAddress(registry, "WaitForMultipleObjects");
     ok &= expect(multipleWait != 0U,
                  "resolves WaitForMultipleObjects");
+
+    ok &= expect(memory.write32(kOutputAddress, manualEvent),
+                 "prepares an unsignaled event for finite multi-wait");
+    const auto finiteMultipleWaitStart = std::chrono::steady_clock::now();
+    result = invoke(
+        memory, callerStack, dispatcher, multipleWait,
+        {1U, kOutputAddress, 0U, 5U});
+    const auto finiteMultipleWaitDuration =
+        std::chrono::steady_clock::now() - finiteMultipleWaitStart;
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout &&
+                     finiteMultipleWaitDuration >= std::chrono::milliseconds(5),
+                 "finite WaitForMultipleObjects waits until its deadline");
+
     result = invoke(
         memory, callerStack, dispatcher, createEvent, {0U, 1U, 1U, 0U});
     const auto multipleWaitEvent = reg(result.state, Register32::eax);
