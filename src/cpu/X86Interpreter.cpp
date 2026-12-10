@@ -549,6 +549,26 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 state.registers[kEsp] = stack->stackPointer();
             }
             state.eip = codeBase + static_cast<std::uint32_t>(cursor);
+        } else if (opcode == 0x6AU) {
+            if (!hasRange(code, cursor, 1U)) {
+                return failure(state, StopReason::truncatedInstruction,
+                               executed, "Truncated PUSH sign-extended immediate");
+            }
+            if (stack == nullptr) {
+                return failure(state, StopReason::stackFault, executed,
+                               "PUSH requires a guest stack");
+            }
+            const auto immediate = code[cursor];
+            const auto value = (immediate & 0x80U) != 0U
+                ? (0xFFFFFF00U | static_cast<std::uint32_t>(immediate))
+                : static_cast<std::uint32_t>(immediate);
+            if (!stack->push32(value)) {
+                return failure(state, StopReason::stackFault, executed,
+                               "Guest stack overflow");
+            }
+            state.registers[kEsp] = stack->stackPointer();
+            ++cursor;
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x68U) {
             if (!hasRange(code, cursor, 4U)) {
                 return failure(state, StopReason::truncatedInstruction,
