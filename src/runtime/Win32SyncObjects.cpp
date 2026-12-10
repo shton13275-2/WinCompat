@@ -922,8 +922,8 @@ bool GuestSyncObjectManager::isCriticalSectionAvailable(
     std::uint32_t threadId) const noexcept {
     const auto found = criticalSections_.find(guestAddress);
     return found != criticalSections_.end() &&
-        (found->second->ownerThreadId == 0U ||
-         found->second->ownerThreadId == threadId);
+        (found->second.ownerThreadId == 0U ||
+         found->second.ownerThreadId == threadId);
 }
 
 bool GuestSyncObjectManager::tryEnterCriticalSection(
@@ -1025,8 +1025,8 @@ bool GuestSyncObjectManager::deleteCriticalSection(
         error = kEventErrorInvalidParameter;
         return false;
     }
-    if (found->second->ownerThreadId != 0U ||
-        found->second->recursionCount != 0U) {
+    if (found->second.ownerThreadId != 0U ||
+        found->second.recursionCount != 0U) {
         error = kCriticalSectionErrorBusy;
         return false;
     }
