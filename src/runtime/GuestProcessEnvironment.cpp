@@ -784,10 +784,26 @@ bool GuestProcessEnvironment32::refreshLoaderData(
         }
     }
 
+    const auto restoreOrInvalidatePreviousMapping = [&]() {
+        if (restorePreviousMapping()) {
+            return true;
+        }
+        // Never advertise a loader-data address that is no longer mapped.
+        loaderDataMapped_ = false;
+        loaderDataInitialized_ = false;
+        loaderDataAddress_ = 0U;
+        loaderDataSize_ = 0U;
+        static_cast<void>(memory_->write32(
+            options_.pebAddress + kGuestPeb32LoaderDataOffset, 0U));
+        return false;
+    };
+
     if (!replacementMapped) {
-        static_cast<void>(restorePreviousMapping());
-        error = kErrorNotEnoughMemory;
-        error_ = "Could not find a free guest range for expanded PEB loader data";
+        const bool restored = restoreOrInvalidatePreviousMapping();
+        error = restored ? kErrorNotEnoughMemory : kErrorNoAccess;
+        error_ = restored
+            ? "Could not find a free guest range for expanded PEB loader data"
+            : "Could not restore the previous PEB loader-data mapping";
         return false;
     }
 
@@ -796,9 +812,11 @@ bool GuestProcessEnvironment32::refreshLoaderData(
             options_.pebAddress + kGuestPeb32LoaderDataOffset,
             replacementAddress)) {
         static_cast<void>(memory_->unmap(replacementAddress, requiredSize));
-        static_cast<void>(restorePreviousMapping());
-        error = kErrorNoAccess;
-        error_ = "Could not publish the expanded PEB loader-data mapping";
+        const bool restored = restoreOrInvalidatePreviousMapping();
+        error = restored ? kErrorNoAccess : kErrorNoAccess;
+        error_ = restored
+            ? "Could not publish the expanded PEB loader-data mapping"
+            : "Could not restore the previous PEB loader-data mapping";
         return false;
     }
 
