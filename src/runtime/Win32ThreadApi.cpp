@@ -875,7 +875,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
         CpuState32& state, Memory32&, const Stack32&) {
         std::uint32_t index = kGuestTlsOutOfIndexes;
         if (!scheduler.allocateTlsIndex(index)) {
-            environment.setLastError(kGuestErrorNotEnoughMemory);
+            environment.setLastError(kThreadErrorNoMoreItems);
             setEax(state, kGuestTlsOutOfIndexes);
             return true;
         }
