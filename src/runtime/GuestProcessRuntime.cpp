@@ -1255,17 +1255,402 @@ bool GuestProcessRuntime32::dispatchChildThreadAccessViolation(
         return false;
     }
 
+    const auto chain = inspectGuestSehChain32(*memory_, tebAddress);
+    if (!chain.valid()) {
+        execution.reason = cpu::StopReason::apiDispatchFailed;
+        execution.error =
+            "Could not inspect the child thread's SEH chain: " + chain.error;
+        return false;
+    }
+
+    struct ChildSehDispatchOutcome {
+        bool resumed{false};
+        cpu::CpuState32 state{};
+        cpu::StopReason reason{cpu::StopReason::memoryAccessViolation};
+        bool hasMemoryFault{false};
+        cpu::MemoryAccessFault32 memoryFault{};
+        std::string error;
+    };
+
     std::uint64_t totalInstructions = execution.instructionsExecuted;
+    const auto dispatchException =
+        [&](auto&& self,
+            const GuestExceptionPacket32& activePacket,
+            std::size_t firstFrameIndex,
+            const cpu::CpuState32& faultState,
+            const cpu::MemoryAccessFault32& activeFault,
+            std::size_t recordDepth) -> ChildSehDispatchOutcome {
+            const auto failure = [](
+                cpu::StopReason reason,
+                const cpu::CpuState32& state,
+                const cpu::MemoryAccessFault32* memoryFault,
+                std::string message) {
+                ChildSehDispatchOutcome result{};
+                result.reason = reason;
+                result.state = state;
+                result.error = std::move(message);
+                if (memoryFault != nullptr) {
+                    result.hasMemoryFault = true;
+                    result.memoryFault = *memoryFault;
+                }
+                return result;
+            };
+
+            if (firstFrameIndex > chain.frameCount) {
+                return failure(
+                    cpu::StopReason::apiDispatchFailed, faultState,
+                    &activeFault,
+                    "The nested child-thread SEH dispatcher received an invalid frame index");
+            }
+
+            constexpr std::uint32_t kExceptionFlagsOffset = 4U;
+            std::uint32_t exceptionFlags = 0U;
+            if (activePacket.exceptionRecordAddress >
+                    std::numeric_limits<std::uint32_t>::max() -
+                        kExceptionFlagsOffset ||
+                !memory_->canWrite(
+                    activePacket.exceptionRecordAddress +
+                        kExceptionFlagsOffset,
+                    sizeof(std::uint32_t)) ||
+                !memory_->read32(
+                    activePacket.exceptionRecordAddress +
+                        kExceptionFlagsOffset,
+                    exceptionFlags)) {
+                return failure(
+                    cpu::StopReason::apiDispatchFailed, faultState, nullptr,
+                    "The active child-thread EXCEPTION_RECORD flags are not writable");
+            }
+
+            const bool packetIsNested =
+                (exceptionFlags & kGuestExceptionNestedCallFlag32) != 0U;
+            auto exceptionFlagsWithoutNested =
+                exceptionFlags & ~kGuestExceptionNestedCallFlag32;
+            auto nestedBoundaryIndex = chain.frameCount;
+
+            for (std::size_t frameIndex = firstFrameIndex;
+                 frameIndex < chain.frameCount; ++frameIndex) {
+                if (totalInstructions >= instructionBudget) {
+                    return failure(
+                        cpu::StopReason::instructionLimit, faultState, nullptr,
+                        "The child-thread instruction budget was exhausted during nested SEH dispatch");
+                }
+
+                const auto visibleFlags = exceptionFlagsWithoutNested |
+                    ((packetIsNested ||
+                      nestedBoundaryIndex != chain.frameCount)
+                         ? kGuestExceptionNestedCallFlag32
+                         : 0U);
+                if (!memory_->write32(
+                        activePacket.exceptionRecordAddress +
+                            kExceptionFlagsOffset,
+                        visibleFlags)) {
+                    return failure(
+                        cpu::StopReason::apiDispatchFailed, faultState, nullptr,
+                        "Could not publish child-thread EXCEPTION_NESTED_CALL state");
+                }
+
+                const auto handlerBudget = std::min(
+                    instructionBudget - totalInstructions,
+                    kGuestSehHandlerMaximumInstructionLimit32);
+                auto invocation = invokeGuestSehHandler32(
+                    *memory_, stack, tebAddress, chain.frames[frameIndex],
+                    activePacket, codeRegions, faultState, dispatcher_,
+                    handlerBudget);
+                totalInstructions += invocation.instructionsExecuted;
+
+                // If a frame handler itself faults, construct a child record
+                // linked to the current packet and search only older frames.
+                while (invocation.status ==
+                           GuestSehHandlerInvokeStatus32::guestMemoryFault &&
+                       invocation.memoryFault.has_value() &&
+                       invocation.interruptedState.has_value()) {
+                    const auto interruptedState =
+                        *invocation.interruptedState;
+                    const auto interruptedEsp = interruptedState.registers[
+                        static_cast<std::size_t>(cpu::Register32::esp)];
+                    const auto interruptedOriginalStack =
+                        static_cast<std::uint64_t>(
+                            invocation.dispatcherStateAddress) + 4U;
+
+                    if (recordDepth >=
+                            kGuestExceptionMaximumNestedRecords32 ||
+                        frameIndex + 1U >= chain.frameCount) {
+                        if (interruptedOriginalStack <=
+                            std::numeric_limits<std::uint32_t>::max()) {
+                            static_cast<void>(stack.setStackPointer(
+                                static_cast<std::uint32_t>(
+                                    interruptedOriginalStack)));
+                        }
+                        return failure(
+                            cpu::StopReason::memoryAccessViolation,
+                            interruptedState, &*invocation.memoryFault,
+                            recordDepth >=
+                                    kGuestExceptionMaximumNestedRecords32
+                                ? "Child-thread nested SEH exception depth limit reached"
+                                : "Nested child-thread access violation is unhandled: no outer SEH frame remains");
+                    }
+
+                    constexpr std::uint32_t kNestedPacketBytes =
+                        static_cast<std::uint32_t>(
+                            kGuestExceptionRecord32Size +
+                            kGuestContext32Size);
+                    const auto heapHandle = memoryManager_.processHeapHandle();
+                    std::uint32_t nestedPacketAddress = 0U;
+                    if (!memoryManager_.heapAlloc(
+                            heapHandle, kHeapZeroMemory, kNestedPacketBytes,
+                            nestedPacketAddress)) {
+                        if (interruptedOriginalStack <=
+                            std::numeric_limits<std::uint32_t>::max()) {
+                            static_cast<void>(stack.setStackPointer(
+                                static_cast<std::uint32_t>(
+                                    interruptedOriginalStack)));
+                        }
+                        return failure(
+                            cpu::StopReason::apiDispatchFailed,
+                            interruptedState, nullptr,
+                            "Could not allocate a nested child-thread SEH packet");
+                    }
+                    const auto releaseNestedPacket =
+                        [this, heapHandle, nestedPacketAddress]() {
+                            return memoryManager_.heapFree(
+                                heapHandle, 0U, nestedPacketAddress);
+                        };
+
+                    cpu::ExecutionResult nestedFaultExecution{};
+                    nestedFaultExecution.state = interruptedState;
+                    nestedFaultExecution.reason =
+                        cpu::StopReason::memoryAccessViolation;
+                    nestedFaultExecution.memoryFault = invocation.memoryFault;
+
+                    GuestExceptionPacket32 nestedPacket{};
+                    std::string nestedPacketError;
+                    const auto nestedContextAddress =
+                        nestedPacketAddress +
+                        static_cast<std::uint32_t>(
+                            kGuestExceptionRecord32Size);
+                    if (!buildGuestNestedAccessViolationPacket32(
+                            nestedFaultExecution, *memory_,
+                            nestedPacketAddress, nestedContextAddress,
+                            activePacket, nestedPacket, nestedPacketError)) {
+                        static_cast<void>(releaseNestedPacket());
+                        if (interruptedOriginalStack <=
+                            std::numeric_limits<std::uint32_t>::max()) {
+                            static_cast<void>(stack.setStackPointer(
+                                static_cast<std::uint32_t>(
+                                    interruptedOriginalStack)));
+                        }
+                        return failure(
+                            cpu::StopReason::apiDispatchFailed,
+                            interruptedState, nullptr,
+                            "Could not build nested child-thread exception packet: " +
+                                nestedPacketError);
+                    }
+
+                    if (!stack.setStackPointer(interruptedEsp)) {
+                        static_cast<void>(releaseNestedPacket());
+                        if (interruptedOriginalStack <=
+                            std::numeric_limits<std::uint32_t>::max()) {
+                            static_cast<void>(stack.setStackPointer(
+                                static_cast<std::uint32_t>(
+                                    interruptedOriginalStack)));
+                        }
+                        return failure(
+                            cpu::StopReason::stackFault,
+                            interruptedState, nullptr,
+                            "Could not restore the interrupted child handler stack for nested dispatch");
+                    }
+
+                    const auto nestedOutcome = self(
+                        self, nestedPacket, frameIndex + 1U,
+                        interruptedState, *invocation.memoryFault,
+                        recordDepth + 1U);
+                    static_cast<void>(releaseNestedPacket());
+                    if (!nestedOutcome.resumed) {
+                        if (interruptedOriginalStack <=
+                            std::numeric_limits<std::uint32_t>::max()) {
+                            static_cast<void>(stack.setStackPointer(
+                                static_cast<std::uint32_t>(
+                                    interruptedOriginalStack)));
+                        }
+                        return nestedOutcome;
+                    }
+
+                    if (totalInstructions >= instructionBudget) {
+                        if (interruptedOriginalStack <=
+                            std::numeric_limits<std::uint32_t>::max()) {
+                            static_cast<void>(stack.setStackPointer(
+                                static_cast<std::uint32_t>(
+                                    interruptedOriginalStack)));
+                        }
+                        return failure(
+                            cpu::StopReason::instructionLimit,
+                            interruptedState, nullptr,
+                            "The child-thread instruction budget was exhausted before resuming a nested handler");
+                    }
+
+                    const auto resumeLimit = std::min(
+                        instructionBudget - totalInstructions,
+                        kGuestSehHandlerMaximumInstructionLimit32);
+                    invocation = resumeGuestSehHandler32(
+                        *memory_, stack, tebAddress, invocation,
+                        nestedOutcome.state, codeRegions, dispatcher_,
+                        resumeLimit);
+                    totalInstructions += invocation.instructionsExecuted;
+                }
+
+                if (!invocation.succeeded()) {
+                    const auto reason =
+                        invocation.status ==
+                                GuestSehHandlerInvokeStatus32::instructionLimit
+                            ? cpu::StopReason::instructionLimit
+                            : (invocation.status ==
+                                   GuestSehHandlerInvokeStatus32::guestMemoryFault
+                                ? cpu::StopReason::memoryAccessViolation
+                                : cpu::StopReason::apiDispatchFailed);
+                    return failure(
+                        reason, invocation.state,
+                        invocation.memoryFault.has_value()
+                            ? &*invocation.memoryFault : nullptr,
+                        "Child-thread SEH handler invocation failed: " +
+                            invocation.error);
+                }
+
+                if (!memory_->read32(
+                        activePacket.exceptionRecordAddress +
+                            kExceptionFlagsOffset,
+                        exceptionFlags)) {
+                    return failure(
+                        cpu::StopReason::apiDispatchFailed,
+                        invocation.state, nullptr,
+                        "The child-thread SEH handler corrupted EXCEPTION_RECORD flags");
+                }
+                exceptionFlagsWithoutNested =
+                    exceptionFlags & ~kGuestExceptionNestedCallFlag32;
+                if (nestedBoundaryIndex == frameIndex) {
+                    nestedBoundaryIndex = chain.frameCount;
+                }
+
+                if (invocation.disposition ==
+                    GuestSehHandlerDisposition32::nestedException) {
+                    std::size_t boundaryIndex = chain.frameCount;
+                    for (std::size_t candidate = frameIndex + 1U;
+                         candidate < chain.frameCount; ++candidate) {
+                        if (chain.frames[candidate].frameAddress ==
+                            invocation.dispatcherValue) {
+                            boundaryIndex = candidate;
+                            break;
+                        }
+                    }
+                    if (boundaryIndex == chain.frameCount) {
+                        return failure(
+                            cpu::StopReason::apiDispatchFailed,
+                            invocation.state, nullptr,
+                            "ExceptionNestedException returned a frame outside the remaining child-thread SEH chain");
+                    }
+                    if (nestedBoundaryIndex == chain.frameCount ||
+                        boundaryIndex > nestedBoundaryIndex) {
+                        nestedBoundaryIndex = boundaryIndex;
+                    }
+                    continue;
+                }
+
+                if (invocation.disposition ==
+                    GuestSehHandlerDisposition32::continueSearch) {
+                    continue;
+                }
+                if (invocation.disposition !=
+                    GuestSehHandlerDisposition32::continueExecution) {
+                    return failure(
+                        cpu::StopReason::apiDispatchFailed,
+                        invocation.state, nullptr,
+                        "ExceptionCollidedUnwind is valid only during child-thread SEH unwind");
+                }
+
+                constexpr std::array<
+                    std::pair<std::size_t, std::uint32_t>, 8U>
+                    kContextRegisterOffsets{{
+                        {static_cast<std::size_t>(cpu::Register32::edi), 156U},
+                        {static_cast<std::size_t>(cpu::Register32::esi), 160U},
+                        {static_cast<std::size_t>(cpu::Register32::ebx), 164U},
+                        {static_cast<std::size_t>(cpu::Register32::edx), 168U},
+                        {static_cast<std::size_t>(cpu::Register32::ecx), 172U},
+                        {static_cast<std::size_t>(cpu::Register32::eax), 176U},
+                        {static_cast<std::size_t>(cpu::Register32::ebp), 180U},
+                        {static_cast<std::size_t>(cpu::Register32::esp), 196U}
+                    }};
+                cpu::CpuState32 resumedState = faultState;
+                for (const auto& [registerIndex, offset] :
+                     kContextRegisterOffsets) {
+                    std::uint32_t value = 0U;
+                    if (!memory_->read32(
+                            activePacket.contextAddress + offset, value)) {
+                        return failure(
+                            cpu::StopReason::apiDispatchFailed,
+                            invocation.state, nullptr,
+                            "The child-thread SEH handler left an unreadable CONTEXT register");
+                    }
+                    resumedState.registers[registerIndex] = value;
+                }
+
+                std::uint32_t resumedEip = 0U;
+                std::uint32_t resumedEflags = 0U;
+                if (!memory_->read32(
+                        activePacket.contextAddress + 184U, resumedEip) ||
+                    !memory_->read32(
+                        activePacket.contextAddress + 192U, resumedEflags)) {
+                    return failure(
+                        cpu::StopReason::apiDispatchFailed,
+                        invocation.state, nullptr,
+                        "The child-thread SEH handler left unreadable CONTEXT control state");
+                }
+
+                const auto resumedEsp = resumedState.registers[
+                    static_cast<std::size_t>(cpu::Register32::esp)];
+                const bool executableResume = std::any_of(
+                    codeRegions.begin(), codeRegions.end(),
+                    [resumedEip](const GuestCodeRegion32& region) {
+                        const auto regionEnd =
+                            static_cast<std::uint64_t>(region.base) +
+                            region.size;
+                        return region.size != 0U &&
+                            resumedEip >= region.base &&
+                            static_cast<std::uint64_t>(resumedEip) < regionEnd;
+                    });
+                if (!executableResume ||
+                    !memory_->canExecute(resumedEip, 1U) ||
+                    resumedEsp < stack.base() || resumedEsp > stack.top() ||
+                    (resumedEsp & 3U) != 0U ||
+                    !stack.setStackPointer(resumedEsp)) {
+                    return failure(
+                        cpu::StopReason::apiDispatchFailed,
+                        invocation.state, nullptr,
+                        "The child-thread SEH handler supplied an invalid CONTEXT resume address or stack");
+                }
+
+                constexpr std::uint32_t kRestorableEflags =
+                    cpu::flags::carry | cpu::flags::parity |
+                    cpu::flags::auxiliaryCarry | cpu::flags::zero |
+                    cpu::flags::sign | cpu::flags::overflow;
+                resumedState.eip = resumedEip;
+                resumedState.eflags =
+                    (resumedEflags & kRestorableEflags) |
+                    cpu::flags::reserved;
+                resumedState.fsBase = tebAddress;
+
+                ChildSehDispatchOutcome result{};
+                result.resumed = true;
+                result.state = resumedState;
+                return result;
+            }
+
+            return failure(
+                cpu::StopReason::memoryAccessViolation,
+                faultState, &activeFault,
+                "Unhandled child-thread access violation: no SEH frame resumed execution");
+        };
+
     while (execution.reason == cpu::StopReason::memoryAccessViolation &&
            execution.memoryFault.has_value()) {
-        if (totalInstructions >= instructionBudget) {
-            execution.reason = cpu::StopReason::instructionLimit;
-            execution.instructionsExecuted = totalInstructions;
-            execution.error =
-                "The child-thread instruction budget was exhausted before SEH dispatch";
-            return true;
-        }
-
         constexpr std::uint32_t kPacketBytes =
             static_cast<std::uint32_t>(
                 kGuestExceptionRecord32Size + kGuestContext32Size);
@@ -1299,242 +1684,28 @@ bool GuestProcessRuntime32::dispatchChildThreadAccessViolation(
             return false;
         }
 
-        const auto chain = inspectGuestSehChain32(*memory_, tebAddress);
-        if (!chain.valid()) {
-            static_cast<void>(releasePacket());
-            execution.reason = cpu::StopReason::apiDispatchFailed;
-            execution.instructionsExecuted = totalInstructions;
-            execution.error =
-                "Could not inspect the child thread's SEH chain: " + chain.error;
-            return false;
-        }
-
-        constexpr std::uint32_t kExceptionFlagsOffset = 4U;
-        std::uint32_t exceptionFlags = 0U;
-        if (!memory_->read32(
-                packet.exceptionRecordAddress + kExceptionFlagsOffset,
-                exceptionFlags)) {
-            static_cast<void>(releasePacket());
-            execution.reason = cpu::StopReason::apiDispatchFailed;
-            execution.instructionsExecuted = totalInstructions;
-            execution.error =
-                "Could not read child-thread EXCEPTION_RECORD flags";
-            return false;
-        }
-        const bool packetIsNested =
-            (exceptionFlags & kGuestExceptionNestedCallFlag32) != 0U;
-        auto exceptionFlagsWithoutNested =
-            exceptionFlags & ~kGuestExceptionNestedCallFlag32;
-        auto nestedBoundaryIndex = chain.frameCount;
-        bool resumed = false;
-        cpu::CpuState32 resumedState{};
-
-        for (std::size_t frameIndex = 0U;
-             frameIndex < chain.frameCount; ++frameIndex) {
-            if (totalInstructions >= instructionBudget) {
-                execution.reason = cpu::StopReason::instructionLimit;
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "The child-thread instruction budget was exhausted during SEH dispatch";
-                static_cast<void>(releasePacket());
-                return true;
-            }
-
-            const bool nestedCallActive = packetIsNested ||
-                nestedBoundaryIndex != chain.frameCount;
-            const auto visibleFlags = exceptionFlagsWithoutNested |
-                (nestedCallActive ? kGuestExceptionNestedCallFlag32 : 0U);
-            if (!memory_->write32(
-                    packet.exceptionRecordAddress + kExceptionFlagsOffset,
-                    visibleFlags)) {
-                execution.reason = cpu::StopReason::apiDispatchFailed;
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "Could not publish child-thread EXCEPTION_NESTED_CALL state";
-                static_cast<void>(releasePacket());
-                return false;
-            }
-
-            const auto handlerBudget = std::min(
-                instructionBudget - totalInstructions,
-                kGuestSehHandlerMaximumInstructionLimit32);
-            auto invocation = invokeGuestSehHandler32(
-                *memory_, stack, tebAddress, chain.frames[frameIndex],
-                packet, codeRegions, execution.state, dispatcher_,
-                handlerBudget);
-            totalInstructions += invocation.instructionsExecuted;
-
-            if (!invocation.succeeded()) {
-                execution.state = invocation.state;
-                execution.instructionsExecuted = totalInstructions;
-                execution.reason =
-                    invocation.status == GuestSehHandlerInvokeStatus32::guestMemoryFault
-                        ? cpu::StopReason::memoryAccessViolation
-                        : cpu::StopReason::apiDispatchFailed;
-                execution.memoryFault = invocation.memoryFault;
-                execution.error =
-                    "Child-thread SEH handler invocation failed: " +
-                    invocation.error;
-                static_cast<void>(releasePacket());
-                return false;
-            }
-
-            if (!memory_->read32(
-                    packet.exceptionRecordAddress + kExceptionFlagsOffset,
-                    exceptionFlags)) {
-                execution.state = invocation.state;
-                execution.reason = cpu::StopReason::apiDispatchFailed;
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "The child-thread SEH handler corrupted EXCEPTION_RECORD flags";
-                static_cast<void>(releasePacket());
-                return false;
-            }
-            exceptionFlagsWithoutNested =
-                exceptionFlags & ~kGuestExceptionNestedCallFlag32;
-            if (nestedBoundaryIndex == frameIndex) {
-                nestedBoundaryIndex = chain.frameCount;
-            }
-
-            if (invocation.disposition ==
-                GuestSehHandlerDisposition32::nestedException) {
-                std::size_t boundaryIndex = chain.frameCount;
-                for (std::size_t candidate = frameIndex + 1U;
-                     candidate < chain.frameCount; ++candidate) {
-                    if (chain.frames[candidate].frameAddress ==
-                        invocation.dispatcherValue) {
-                        boundaryIndex = candidate;
-                        break;
-                    }
-                }
-                if (boundaryIndex == chain.frameCount) {
-                    execution.state = invocation.state;
-                    execution.reason = cpu::StopReason::apiDispatchFailed;
-                    execution.instructionsExecuted = totalInstructions;
-                    execution.error =
-                        "ExceptionNestedException returned a frame outside the remaining child-thread SEH chain";
-                    static_cast<void>(releasePacket());
-                    return false;
-                }
-                if (nestedBoundaryIndex == chain.frameCount ||
-                    boundaryIndex > nestedBoundaryIndex) {
-                    nestedBoundaryIndex = boundaryIndex;
-                }
-                continue;
-            }
-
-            if (invocation.disposition ==
-                GuestSehHandlerDisposition32::continueSearch) {
-                continue;
-            }
-            if (invocation.disposition !=
-                GuestSehHandlerDisposition32::continueExecution) {
-                execution.state = invocation.state;
-                execution.reason = cpu::StopReason::apiDispatchFailed;
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "ExceptionCollidedUnwind is valid only during child-thread SEH unwind";
-                static_cast<void>(releasePacket());
-                return false;
-            }
-
-            constexpr std::array<
-                std::pair<std::size_t, std::uint32_t>, 8U>
-                kContextRegisterOffsets{{
-                    {static_cast<std::size_t>(cpu::Register32::edi), 156U},
-                    {static_cast<std::size_t>(cpu::Register32::esi), 160U},
-                    {static_cast<std::size_t>(cpu::Register32::ebx), 164U},
-                    {static_cast<std::size_t>(cpu::Register32::edx), 168U},
-                    {static_cast<std::size_t>(cpu::Register32::ecx), 172U},
-                    {static_cast<std::size_t>(cpu::Register32::eax), 176U},
-                    {static_cast<std::size_t>(cpu::Register32::ebp), 180U},
-                    {static_cast<std::size_t>(cpu::Register32::esp), 196U}
-                }};
-            resumedState = execution.state;
-            for (const auto& [registerIndex, offset] : kContextRegisterOffsets) {
-                std::uint32_t value = 0U;
-                if (!memory_->read32(packet.contextAddress + offset, value)) {
-                    execution.state = invocation.state;
-                    execution.reason = cpu::StopReason::apiDispatchFailed;
-                    execution.instructionsExecuted = totalInstructions;
-                    execution.error =
-                        "The child-thread SEH handler left an unreadable CONTEXT register";
-                    static_cast<void>(releasePacket());
-                    return false;
-                }
-                resumedState.registers[registerIndex] = value;
-            }
-
-            std::uint32_t resumedEip = 0U;
-            std::uint32_t resumedEflags = 0U;
-            if (!memory_->read32(packet.contextAddress + 184U, resumedEip) ||
-                !memory_->read32(packet.contextAddress + 192U, resumedEflags)) {
-                execution.state = invocation.state;
-                execution.reason = cpu::StopReason::apiDispatchFailed;
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "The child-thread SEH handler left unreadable CONTEXT control state";
-                static_cast<void>(releasePacket());
-                return false;
-            }
-
-            const auto resumedEsp = resumedState.registers[
-                static_cast<std::size_t>(cpu::Register32::esp)];
-            const bool executableResume = std::any_of(
-                codeRegions.begin(), codeRegions.end(),
-                [resumedEip](const GuestCodeRegion32& region) {
-                    const auto end =
-                        static_cast<std::uint64_t>(region.base) + region.size;
-                    return region.size != 0U && resumedEip >= region.base &&
-                        static_cast<std::uint64_t>(resumedEip) < end;
-                });
-            if (!executableResume || !memory_->canExecute(resumedEip, 1U) ||
-                resumedEsp < stack.base() || resumedEsp > stack.top() ||
-                (resumedEsp & 3U) != 0U ||
-                !stack.setStackPointer(resumedEsp)) {
-                execution.state = invocation.state;
-                execution.reason = cpu::StopReason::apiDispatchFailed;
-                execution.instructionsExecuted = totalInstructions;
-                execution.error =
-                    "The child-thread SEH handler supplied an invalid CONTEXT resume address or stack";
-                static_cast<void>(releasePacket());
-                return false;
-            }
-
-            constexpr std::uint32_t kRestorableEflags =
-                cpu::flags::carry | cpu::flags::parity |
-                cpu::flags::auxiliaryCarry | cpu::flags::zero |
-                cpu::flags::sign | cpu::flags::overflow;
-            resumedState.eip = resumedEip;
-            resumedState.eflags =
-                (resumedEflags & kRestorableEflags) | cpu::flags::reserved;
-            resumedState.fsBase = tebAddress;
-            resumed = true;
-            break;
-        }
-
+        const auto outcome = dispatchException(
+            dispatchException, packet, 0U, execution.state,
+            *execution.memoryFault, 1U);
         static_cast<void>(releasePacket());
-        if (!resumed) {
-            execution.reason = cpu::StopReason::memoryAccessViolation;
+        if (!outcome.resumed) {
+            execution.state = outcome.state;
+            execution.reason = outcome.reason;
+            execution.error = outcome.error;
+            if (outcome.hasMemoryFault) {
+                execution.memoryFault = outcome.memoryFault;
+            } else {
+                execution.memoryFault.reset();
+            }
             execution.instructionsExecuted = totalInstructions;
-            execution.error =
-                "Unhandled child-thread access violation: no SEH frame resumed execution";
-            return false;
-        }
-
-        if (totalInstructions >= instructionBudget) {
-            execution.state = resumedState;
-            execution.reason = cpu::StopReason::instructionLimit;
-            execution.instructionsExecuted = totalInstructions;
-            execution.memoryFault.reset();
-            execution.error.clear();
-            return true;
+            return outcome.reason == cpu::StopReason::instructionLimit;
         }
 
         execution = run32WithApiDispatch(
-            *memory_, stack, codeRegions, resumedState, dispatcher_,
+            *memory_, stack, codeRegions, outcome.state, dispatcher_,
             kGuestThreadReturnAddress,
-            instructionBudget - totalInstructions);
+            totalInstructions < instructionBudget
+                ? instructionBudget - totalInstructions : 1U);
         totalInstructions += execution.instructionsExecuted;
         execution.instructionsExecuted = totalInstructions;
     }
