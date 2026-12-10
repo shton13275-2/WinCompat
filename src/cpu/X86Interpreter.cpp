@@ -549,6 +549,61 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 state.registers[kEsp] = stack->stackPointer();
             }
             state.eip = codeBase + static_cast<std::uint32_t>(cursor);
+        } else if (opcode == 0x60U) {
+            if (stack == nullptr) {
+                return failure(state, StopReason::stackFault, executed,
+                               "PUSHAD requires a guest stack");
+            }
+            const auto originalEsp = state.registers[kEsp];
+            const std::array<std::size_t, 8U> registers{
+                kEax, kEcx, kEdx, kEbx, kEsp, kEbp, kEsi, kEdi
+            };
+            for (const auto registerIndex : registers) {
+                const auto value = registerIndex == kEsp
+                    ? originalEsp
+                    : state.registers[registerIndex];
+                if (!stack->push32(value)) {
+                    return failure(state, StopReason::stackFault, executed,
+                                   "PUSHAD overflowed the guest stack");
+                }
+                state.registers[kEsp] = stack->stackPointer();
+            }
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
+        } else if (opcode == 0x61U) {
+            if (stack == nullptr) {
+                return failure(state, StopReason::stackFault, executed,
+                               "POPAD requires a guest stack");
+            }
+            const std::array<std::size_t, 8U> registers{
+                kEdi, kEsi, kEbp, kEsp, kEbx, kEdx, kEcx, kEax
+            };
+            for (const auto registerIndex : registers) {
+                std::uint32_t value = 0U;
+                if (!stack->pop32(value)) {
+                    return failure(state, StopReason::stackFault, executed,
+                                   "POPAD underflowed the guest stack");
+                }
+                if (registerIndex != kEsp) {
+                    state.registers[registerIndex] = value;
+                }
+                state.registers[kEsp] = stack->stackPointer();
+            }
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
+        } else if (opcode == 0xC9U) {
+            if (stack == nullptr ||
+                !stack->setStackPointer(state.registers[kEbp])) {
+                return failure(state, StopReason::stackFault, executed,
+                               "LEAVE frame pointer is outside the guest stack");
+            }
+            state.registers[kEsp] = stack->stackPointer();
+            std::uint32_t savedFramePointer = 0U;
+            if (!stack->pop32(savedFramePointer)) {
+                return failure(state, StopReason::stackFault, executed,
+                               "LEAVE could not restore the saved frame pointer");
+            }
+            state.registers[kEbp] = savedFramePointer;
+            state.registers[kEsp] = stack->stackPointer();
+            state.eip = codeBase + static_cast<std::uint32_t>(cursor);
         } else if (opcode == 0x6AU) {
             if (!hasRange(code, cursor, 1U)) {
                 return failure(state, StopReason::truncatedInstruction,
