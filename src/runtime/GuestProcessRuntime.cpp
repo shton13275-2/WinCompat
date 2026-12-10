@@ -1350,8 +1350,12 @@ bool GuestProcessRuntime32::releaseMainExecutableDependencies(
         return false;
     }
     if (!mainTlsAttachedThreads_.empty()) {
-        error = kWin32ErrorBusy;
-        return false;
+        if (!dispatcher_.processTerminationRequested()) {
+            error = kWin32ErrorBusy;
+            return false;
+        }
+        // Process shutdown does not send per-thread detach notifications.
+        mainTlsAttachedThreads_.clear();
     }
     if (!runMainTlsCallbacks(
             addressSpace, kDllProcessDetach,
