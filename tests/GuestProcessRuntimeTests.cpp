@@ -598,6 +598,10 @@ int main() {
                 dllMainObservedCallbackMarker == 0xB002U,
             "runs DLL_THREAD_ATTACH callbacks before DllMain on the new thread");
 
+        ok &= expect(
+            runtime.threadScheduler().closeThread(
+                lateThreadHandle, lateThreadError),
+            "closes the late-created thread handle before execution completes");
         const auto lateThreadStep =
             runtime.threadScheduler().runNextQuantum(100U);
         ok &= expect(
@@ -605,7 +609,7 @@ int main() {
                 lateThreadStep.threadId == lateThreadHandle &&
                 lateThreadStep.state ==
                     wincompat::runtime::GuestThreadState32::terminated,
-            "runs the late-created thread to termination");
+            "runs the late-created thread to termination after its handle closes");
         ok &= expect(
             addressSpace.memory().read32(
                 dllModuleHandle + 0x3074U, dllMainReason) &&
