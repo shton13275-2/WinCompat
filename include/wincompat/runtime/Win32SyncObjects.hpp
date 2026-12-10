@@ -9,7 +9,9 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kSyncObjectWin32ApiCount = 7U;
+class GuestThreadScheduler32;
+
+inline constexpr std::size_t kSyncObjectWin32ApiCount = 13U;
 inline constexpr std::uint32_t kEventErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kEventErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kEventErrorNotEnoughMemory = 8U;
@@ -17,6 +19,7 @@ inline constexpr std::uint32_t kEventErrorNotSupported = 50U;
 inline constexpr std::uint32_t kMutexErrorNotOwner = 288U;
 inline constexpr std::uint32_t kMutexErrorTooManyPosts = 298U;
 inline constexpr std::uint32_t kSemaphoreErrorTooManyPosts = 298U;
+inline constexpr std::uint32_t kCriticalSectionErrorBusy = 170U;
 
 // Bounded in-process event and mutex objects. Names and security descriptors
 // are not modeled; handles occupy a range distinct from file handles and IDs.
@@ -108,6 +111,37 @@ public:
         std::uint32_t& error) noexcept;
 
     [[nodiscard]] std::size_t semaphoreCount() const noexcept;
+
+    // Models the 24-byte x86 CRITICAL_SECTION layout in guest memory.
+    [[nodiscard]] bool initializeCriticalSection(
+        cpu::Memory32& memory,
+        std::uint32_t guestAddress,
+        std::uint32_t spinCount,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool isCriticalSectionAvailable(
+        std::uint32_t guestAddress,
+        std::uint32_t threadId) const noexcept;
+
+    [[nodiscard]] bool tryEnterCriticalSection(
+        cpu::Memory32& memory,
+        std::uint32_t guestAddress,
+        std::uint32_t threadId,
+        bool& acquired,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool leaveCriticalSection(
+        cpu::Memory32& memory,
+        std::uint32_t guestAddress,
+        std::uint32_t threadId,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool deleteCriticalSection(
+        cpu::Memory32& memory,
+        std::uint32_t guestAddress,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] std::size_t criticalSectionCount() const noexcept;
     [[nodiscard]] bool closeHandle(
         std::uint32_t handle,
         std::uint32_t& error) noexcept;
@@ -129,6 +163,12 @@ private:
         std::uint32_t maximumCount{0U};
     };
 
+    struct CriticalSection {
+        std::uint32_t ownerThreadId{0U};
+        std::uint32_t recursionCount{0U};
+        std::uint32_t spinCount{0U};
+    };
+
     [[nodiscard]] std::uint32_t allocateHandle() noexcept;
 
     static constexpr std::uint32_t kFirstEventHandle = 0xF0000000U;
@@ -138,6 +178,7 @@ private:
     std::unordered_map<std::uint32_t, Event> events_;
     std::unordered_map<std::uint32_t, Mutex> mutexes_;
     std::unordered_map<std::uint32_t, Semaphore> semaphores_;
+    std::unordered_map<std::uint32_t, CriticalSection> criticalSections_;
 };
 
 [[nodiscard]] Win32ApiInstallResult registerSyncObjectWin32Apis(
@@ -146,6 +187,7 @@ private:
     cpu::Memory32& memory,
     Win32ApiEnvironment& environment,
     GuestSyncObjectManager& syncObjects,
-    std::uint32_t thunkBase);
+    std::uint32_t thunkBase,
+    GuestThreadScheduler32* threadScheduler = nullptr);
 
 } // namespace wincompat::runtime
