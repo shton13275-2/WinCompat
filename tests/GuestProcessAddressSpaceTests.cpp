@@ -1,6 +1,9 @@
 #include "wincompat/runtime/GuestProcessAddressSpace.hpp"
 #include "wincompat/runtime/ApiRegistry.hpp"
+#include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/Win32ModuleApi.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -123,6 +126,76 @@ std::vector<std::uint8_t> makePE32WithImports() {
         bytes[0x3A2U + index] =
             static_cast<std::uint8_t>(functionName[index]);
     }
+    return bytes;
+}
+
+
+std::vector<std::uint8_t> makeExportingDll() {
+    std::vector<std::uint8_t> bytes(0x600U, 0U);
+    bytes[0] = 'M';
+    bytes[1] = 'Z';
+    writeU32(bytes, 0x3CU, static_cast<std::uint32_t>(kPeOffset));
+    bytes[kPeOffset] = 'P';
+    bytes[kPeOffset + 1U] = 'E';
+    writeU16(bytes, kPeOffset + 4U, 0x014CU);
+    writeU16(bytes, kPeOffset + 6U, 2U);
+    writeU16(bytes, kPeOffset + 20U, 0x00E0U);
+    writeU16(bytes, kPeOffset + 22U, 0x210FU);
+    writeU16(bytes, kOptionalOffset, 0x010BU);
+    writeU32(bytes, kOptionalOffset + 28U, 0x00600000U);
+    writeU32(bytes, kOptionalOffset + 32U, 0x1000U);
+    writeU32(bytes, kOptionalOffset + 36U, 0x0200U);
+    writeU32(bytes, kOptionalOffset + 56U, 0x3000U);
+    writeU32(bytes, kOptionalOffset + 60U, 0x0200U);
+    writeU32(bytes, kOptionalOffset + 92U, 16U);
+    writeU32(bytes, kOptionalOffset + 96U, 0x2000U);
+    writeU32(bytes, kOptionalOffset + 100U, 0x100U);
+
+    const std::string textName = ".text";
+    for (std::size_t index = 0U; index < textName.size(); ++index) {
+        bytes[kSectionOffset + index] =
+            static_cast<std::uint8_t>(textName[index]);
+    }
+    writeU32(bytes, kSectionOffset + 8U, 0x0200U);
+    writeU32(bytes, kSectionOffset + 12U, 0x1000U);
+    writeU32(bytes, kSectionOffset + 16U, 0x0200U);
+    writeU32(bytes, kSectionOffset + 20U, 0x0200U);
+    writeU32(bytes, kSectionOffset + 36U, 0x60000020U);
+
+    const auto dataSection = kSectionOffset + 40U;
+    const std::string dataName = ".rdata";
+    for (std::size_t index = 0U; index < dataName.size(); ++index) {
+        bytes[dataSection + index] =
+            static_cast<std::uint8_t>(dataName[index]);
+    }
+    writeU32(bytes, dataSection + 8U, 0x0200U);
+    writeU32(bytes, dataSection + 12U, 0x2000U);
+    writeU32(bytes, dataSection + 16U, 0x0200U);
+    writeU32(bytes, dataSection + 20U, 0x0400U);
+    writeU32(bytes, dataSection + 36U, 0x40000040U);
+
+    writeU32(bytes, 0x40CU, 0x2080U);
+    writeU32(bytes, 0x410U, 1U);
+    writeU32(bytes, 0x414U, 1U);
+    writeU32(bytes, 0x418U, 1U);
+    writeU32(bytes, 0x41CU, 0x2040U);
+    writeU32(bytes, 0x420U, 0x2044U);
+    writeU32(bytes, 0x424U, 0x2048U);
+    writeU32(bytes, 0x440U, 0x1000U);
+    writeU32(bytes, 0x444U, 0x2090U);
+    writeU16(bytes, 0x448U, 0U);
+
+    const std::string moduleName = "sample.dll";
+    for (std::size_t index = 0U; index < moduleName.size(); ++index) {
+        bytes[0x480U + index] =
+            static_cast<std::uint8_t>(moduleName[index]);
+    }
+    const std::string functionName = "SampleFunction";
+    for (std::size_t index = 0U; index < functionName.size(); ++index) {
+        bytes[0x490U + index] =
+            static_cast<std::uint8_t>(functionName[index]);
+    }
+    bytes[0x200U] = 0x90U;
     return bytes;
 }
 
@@ -262,6 +335,117 @@ int main() {
         ok &= expect(repeatedBinding.valid &&
                          repeatedBinding.boundCount == 2U,
                      "makes successful import binding idempotent");
+    }
+
+
+    {
+        auto importedExecutable = makePE32WithImports();
+        std::fill(importedExecutable.begin() + 0x340,
+                  importedExecutable.begin() + 0x360, 0U);
+        const std::string importedDllName = "sample.dll";
+        for (std::size_t index = 0U; index < importedDllName.size(); ++index) {
+            importedExecutable[0x340U + index] =
+                static_cast<std::uint8_t>(importedDllName[index]);
+        }
+        writeU32(importedExecutable, 0x384U, 0U);
+        std::fill(importedExecutable.begin() + 0x3A2,
+                  importedExecutable.begin() + 0x3C0, 0U);
+        const std::string importedFunction = "SampleFunction";
+        for (std::size_t index = 0U; index < importedFunction.size(); ++index) {
+            importedExecutable[0x3A2U + index] =
+                static_cast<std::uint8_t>(importedFunction[index]);
+        }
+
+        wincompat::runtime::GuestProcessAddressSpace32 process(options);
+        ok &= expect(process.loadExecutable(importedExecutable),
+                     "maps a main executable with a third-party DLL import");
+
+        wincompat::runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        const auto dllBytes = makeExportingDll();
+        std::uint32_t fileHandle = 0U;
+        std::uint32_t fileError = 0U;
+        ok &= expect(fileSystem.createFile(
+                         "C:\\Apps\\sample.dll",
+                         wincompat::runtime::kGenericRead |
+                             wincompat::runtime::kGenericWrite,
+                         wincompat::runtime::kCreateAlways,
+                         fileHandle, fileError),
+                     "creates an imported DLL beside the executable");
+        std::uint32_t bytesWritten = 0U;
+        ok &= expect(fileSystem.writeFile(
+                         fileHandle, dllBytes, bytesWritten, fileError) &&
+                         bytesWritten == dllBytes.size(),
+                     "writes the imported DLL into the virtual filesystem");
+        ok &= expect(fileSystem.closeHandle(fileHandle, fileError),
+                     "closes the imported DLL setup handle");
+
+        wincompat::runtime::ApiRegistry registry;
+        wincompat::runtime::GuestModuleManager modules(
+            process.memory(), fileSystem, registry);
+        const auto binding = process.loadDependenciesAndBindImports(
+            fileSystem, modules, "C:\\Apps\\Demo.exe", registry);
+        std::uint32_t resolvedAddress = 0U;
+        ok &= expect(binding.valid && binding.boundCount == 1U &&
+                         process.executionReady() &&
+                         modules.loadedModuleCount() == 1U,
+                     "loads the imported DLL and binds the main executable IAT");
+        ok &= expect(process.memory().read32(
+                         process.mainImage().imageBase + 0x1160U,
+                         resolvedAddress) &&
+                         resolvedAddress == 0x00601000U,
+                     "binds the main EXE import to the loaded DLL export");
+
+        const auto repeated = process.loadDependenciesAndBindImports(
+            fileSystem, modules, "C:\\Apps\\Demo.exe", registry);
+        ok &= expect(repeated.valid && repeated.boundCount == 1U &&
+                         modules.loadedModuleCount() == 1U,
+                     "does not acquire duplicate DLL references on retry");
+
+        std::uint32_t releaseError = 0U;
+        ok &= expect(process.releaseImportedDependencies(
+                         modules, releaseError) &&
+                         modules.loadedModuleCount() == 0U &&
+                         !process.executionReady(),
+                     "releases imported DLL references during process teardown");
+    }
+
+    {
+        auto importedExecutable = makePE32WithImports();
+        std::fill(importedExecutable.begin() + 0x340,
+                  importedExecutable.begin() + 0x360, 0U);
+        const std::string missingDllName = "missing.dll";
+        for (std::size_t index = 0U; index < missingDllName.size(); ++index) {
+            importedExecutable[0x340U + index] =
+                static_cast<std::uint8_t>(missingDllName[index]);
+        }
+        writeU32(importedExecutable, 0x384U, 0U);
+        std::fill(importedExecutable.begin() + 0x3A2,
+                  importedExecutable.begin() + 0x3C0, 0U);
+        const std::string importedFunction = "SampleFunction";
+        for (std::size_t index = 0U; index < importedFunction.size(); ++index) {
+            importedExecutable[0x3A2U + index] =
+                static_cast<std::uint8_t>(importedFunction[index]);
+        }
+
+        wincompat::runtime::GuestProcessAddressSpace32 process(options);
+        ok &= expect(process.loadExecutable(importedExecutable),
+                     "maps an executable with a missing DLL dependency");
+        wincompat::runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        wincompat::runtime::ApiRegistry registry;
+        wincompat::runtime::GuestModuleManager modules(
+            process.memory(), fileSystem, registry);
+        const auto binding = process.loadDependenciesAndBindImports(
+            fileSystem, modules, "C:\\Apps\\Missing.exe", registry);
+        std::uint32_t originalIat = 1U;
+        ok &= expect(!binding.valid &&
+                         binding.error.find("missing.dll") != std::string::npos &&
+                         modules.loadedModuleCount() == 0U &&
+                         process.memory().read32(
+                             process.mainImage().imageBase + 0x1160U,
+                             originalIat) &&
+                         originalIat == 0U &&
+                         !process.executionReady(),
+                     "rejects a missing DLL without partially binding the IAT");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
