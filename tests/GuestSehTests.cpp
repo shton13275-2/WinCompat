@@ -332,7 +332,7 @@ int main() {
                              wincompat::cpu::Register32::ecx)]
                   << " edx=" << firstInvocation.state.registers[
                          static_cast<std::size_t>(
-                             wincompat::cpu::Register32::edx)] << '\\n';
+                             wincompat::cpu::Register32::edx)] << '\n';
         ok &= expect(
             firstInvocation.succeeded() &&
                 firstInvocation.disposition ==
@@ -383,7 +383,7 @@ int main() {
                   << " disposition=" << cdeclInvocation.rawDisposition
                   << " eip=" << cdeclInvocation.state.eip
                   << " instructions=" << cdeclInvocation.instructionsExecuted
-                  << " esp=" << handlerStack.stackPointer() << '\\n';
+                  << " esp=" << handlerStack.stackPointer() << '\n';
         ok &= expect(
             cdeclInvocation.succeeded() &&
                 cdeclInvocation.disposition ==
