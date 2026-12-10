@@ -86,6 +86,75 @@ int main() {
     ok &= expect(
         memory.write32(
             teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            firstFrame),
+        "restores the two-frame chain after the empty-chain test");
+
+    const auto unwindToOuter =
+        wincompat::runtime::prepareGuestSehUnwind32(
+            memory, teb, secondFrame);
+    ok &= expect(
+        unwindToOuter.valid() &&
+            unwindToOuter.originalHead == firstFrame &&
+            unwindToOuter.targetFrame == secondFrame &&
+            unwindToOuter.removedFrameCount == 1U &&
+            unwindToOuter.chainFrameCount == 2U &&
+            inspectGuestSehChain32(memory, teb).frameCount == 2U,
+        "prepares a one-frame unwind without mutating the active chain");
+
+    std::string unwindError;
+    ok &= expect(
+        wincompat::runtime::applyGuestSehUnwind32(
+            memory, unwindToOuter, unwindError) &&
+            unwindError.empty(),
+        "commits the planned unwind to the outer registration frame");
+    std::uint32_t activeExceptionList = 0U;
+    ok &= expect(
+        memory.read32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            activeExceptionList) &&
+            activeExceptionList == secondFrame &&
+            inspectGuestSehChain32(memory, teb).frameCount == 1U,
+        "updates TEB.ExceptionList while retaining the target frame");
+
+    ok &= expect(
+        !wincompat::runtime::applyGuestSehUnwind32(
+            memory, unwindToOuter, unwindError) &&
+            !unwindError.empty(),
+        "rejects replay of a stale unwind plan");
+
+    const auto missingTarget =
+        wincompat::runtime::prepareGuestSehUnwind32(
+            memory, teb, secondFrame + 0x20U);
+    ok &= expect(
+        missingTarget.status ==
+            wincompat::runtime::GuestSehUnwindPlanStatus32::targetNotFound &&
+            memory.read32(
+                teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                activeExceptionList) &&
+            activeExceptionList == secondFrame,
+        "rejects an unwind target that is not in the active chain");
+
+    ok &= expect(
+        memory.write32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            firstFrame),
+        "restores the two-frame chain for a full-unwind test");
+    const auto unwindAll =
+        wincompat::runtime::prepareGuestSehUnwind32(
+            memory, teb, kGuestSehNoExceptionList32);
+    ok &= expect(
+        unwindAll.valid() && unwindAll.removedFrameCount == 2U &&
+            wincompat::runtime::applyGuestSehUnwind32(
+                memory, unwindAll, unwindError) &&
+            memory.read32(
+                teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                activeExceptionList) &&
+            activeExceptionList == kGuestSehNoExceptionList32,
+        "supports an explicit bounded unwind of the complete chain");
+
+    ok &= expect(
+        memory.write32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
             stackBase) &&
             inspectGuestSehChain32(memory, teb).status ==
                 GuestSehChainStatus32::invalidFrame,
