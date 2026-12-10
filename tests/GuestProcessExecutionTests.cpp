@@ -191,6 +191,89 @@ int main() {
     }
 
     {
+        // Main code faults on a write, then its first SEH frame advances EIP
+        // in CONTEXT so the process can continue after the exception.
+        std::vector<std::uint8_t> code(0x120U, 0x90U);
+        const std::array<std::uint8_t, 18U> mainCode{
+            0xB8U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, 0xDEADBEEF
+            0xBBU, 0x01U, 0x00U, 0x00U, 0x00U, // mov ebx, 1
+            0x89U, 0x18U,                     // mov [eax], ebx (AV)
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // mov eax, 42
+            0xC3U                              // ret
+        };
+        std::copy(mainCode.begin(), mainCode.end(), code.begin());
+
+        constexpr std::uint32_t handlerAddress = 0x00401100U;
+        const std::array<std::uint8_t, 23U> handlerCode{
+            0x8BU, 0x44U, 0x24U, 0x0CU,       // mov eax, [esp+12] (CONTEXT*)
+            0xBBU, 0x0CU, 0x10U, 0x40U, 0x00U, // mov ebx, 0x0040100C
+            0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U, // mov [eax+184], ebx
+            0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, // ExceptionContinueExecution
+            0xC2U, 0x10U, 0x00U                // ret 16
+        };
+        std::copy(
+            handlerCode.begin(), handlerCode.end(),
+            code.begin() + 0x100);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x7FF00000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 addressSpace(
+            addressOptions);
+        const auto executable = makePE32(code);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "maps an executable with an SEH recovery handler");
+
+        std::vector<wincompat::runtime::GuestCodeRegion32> regions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back({section.base, section.mappedSize});
+            }
+        }
+        wincompat::runtime::VirtualFileSystem fileSystem;
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5150U;
+        runtimeOptions.primaryThreadId = 88U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            regions, runtimeOptions);
+        ok &= expect(initializeProcess(addressSpace, runtime),
+                     "initializes the process before SEH recovery");
+
+        const auto tebAddress =
+            runtime.processEnvironment().threadTebAddress(88U);
+        const auto frameAddress = addressSpace.primaryStack()->base() + 0x100U;
+        auto& memory = addressSpace.memory();
+        ok &= expect(
+            memory.write32(
+                tebAddress +
+                    wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                frameAddress) &&
+                memory.write32(
+                    frameAddress,
+                    wincompat::runtime::kGuestSehNoExceptionList32) &&
+                memory.write32(frameAddress + 4U, handlerAddress),
+            "registers the executable SEH handler in the primary TEB chain");
+
+        const auto execution = runtime.runMainExecutable(addressSpace, 100U);
+        ok &= expect(
+            execution.completed() &&
+                execution.state.eip ==
+                    wincompat::runtime::kGuestMainExecutableReturnAddress32,
+            "resumes the main executable after its SEH handler edits CONTEXT.Eip");
+        ok &= expect(
+            execution.state.registers[
+                static_cast<std::size_t>(wincompat::cpu::Register32::eax)] == 42U,
+            "continues at the handler-selected recovery instruction");
+        ok &= expect(
+            addressSpace.primaryStack()->stackPointer() ==
+                addressSpace.primaryStack()->top(),
+            "restores the primary stack after SEH handler execution");
+    }
+
+    {
         const std::array<std::uint8_t, 2> loop{0xEBU, 0xFEU};
         wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
         addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
