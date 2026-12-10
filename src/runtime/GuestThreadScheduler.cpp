@@ -1,7 +1,9 @@
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
+#include <thread>
 #include <utility>
 
 namespace wincompat::runtime {
@@ -274,6 +276,94 @@ void GuestThreadScheduler32::notifyThreadTerminated(
     } catch (...) {
         // A callback must never unwind guest execution.
     }
+}
+
+bool GuestThreadScheduler32::yieldCurrentThread(
+    std::uint64_t instructionBudget,
+    bool& anotherThreadRan) {
+    anotherThreadRan = false;
+    if (!valid_ || instructionBudget == 0U) {
+        return false;
+    }
+
+    const auto yieldingThreadId = currentThreadId_;
+    auto* yieldingThread = yieldingThreadId == primaryThreadId_
+        ? nullptr
+        : findThread(yieldingThreadId);
+    const auto previousState = yieldingThread != nullptr
+        ? yieldingThread->state
+        : GuestThreadState32::ready;
+    if (yieldingThread != nullptr &&
+        yieldingThread->state == GuestThreadState32::running) {
+        yieldingThread->state = GuestThreadState32::waiting;
+    }
+
+    const auto step = runNextQuantum(instructionBudget);
+    if (yieldingThread != nullptr &&
+        yieldingThread->state == GuestThreadState32::waiting) {
+        yieldingThread->state = previousState;
+    }
+
+    currentThreadId_ = yieldingThreadId;
+    notifyCurrentThreadChanged();
+    anotherThreadRan =
+        step.ranThread && step.threadId != yieldingThreadId;
+    return true;
+}
+
+bool GuestThreadScheduler32::sleepCurrentThread(
+    std::uint32_t milliseconds,
+    std::uint64_t totalInstructionBudget) {
+    if (!valid_ || milliseconds == kGuestInfiniteWait) {
+        return false;
+    }
+    if (milliseconds == 0U) {
+        bool anotherThreadRan = false;
+        return yieldCurrentThread(
+            std::max<std::uint64_t>(totalInstructionBudget, 1U),
+            anotherThreadRan);
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() +
+        std::chrono::milliseconds(milliseconds);
+    const auto sleepingThreadId = currentThreadId_;
+    auto* sleepingThread = sleepingThreadId == primaryThreadId_
+        ? nullptr
+        : findThread(sleepingThreadId);
+    const auto previousState = sleepingThread != nullptr
+        ? sleepingThread->state
+        : GuestThreadState32::ready;
+    if (sleepingThread != nullptr &&
+        sleepingThread->state == GuestThreadState32::running) {
+        sleepingThread->state = GuestThreadState32::waiting;
+    }
+
+    std::uint64_t executed = 0U;
+    while (Clock::now() < deadline) {
+        if (executed < totalInstructionBudget) {
+            const auto remaining = totalInstructionBudget - executed;
+            const auto step = runNextQuantum(
+                std::min<std::uint64_t>(remaining, 1000U));
+            if (step.ranThread) {
+                executed += std::max<std::uint64_t>(
+                    step.instructionsExecuted, 1U);
+                continue;
+            }
+        }
+
+        // There is no runnable guest work. Sleep until the requested deadline
+        // instead of busy-spinning on the host CPU.
+        std::this_thread::sleep_until(deadline);
+    }
+
+    if (sleepingThread != nullptr &&
+        sleepingThread->state == GuestThreadState32::waiting) {
+        sleepingThread->state = previousState;
+    }
+    currentThreadId_ = sleepingThreadId;
+    notifyCurrentThreadChanged();
+    return true;
 }
 
 GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
