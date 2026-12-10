@@ -132,7 +132,7 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
     // Convert the EXE fixture to a DLL with no DllMain entry point and a
     // distinct preferred image base so it can coexist with the test EXE.
     write16(0x96U, 0x210FU); // IMAGE_FILE_DLL
-    write32(0xA8U, 0U); // AddressOfEntryPoint
+    write32(0xA8U, 0x1080U); // DllMain entry point
     write32(0xB4U, imageBase); // ImageBase
     write32(0x400U, imageBase + 0x3040U);
     write32(0x404U, imageBase + 0x3044U);
@@ -140,6 +140,19 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
     write32(0x40CU, imageBase + 0x2060U);
     write32(0x460U, imageBase + 0x1010U);
     write32(0x464U, imageBase + 0x1020U);
+
+    // DllMain reads TEB.ThreadLocalStoragePointer[1] and writes the first
+    // initialized DWORD from the DLL's TLS block to a marker in its .data.
+    const std::array<std::uint8_t, 24U> dllMainCode{
+        0x64U, 0xA1U, 0x2CU, 0x00U, 0x00U, 0x00U, // mov eax, fs:[0x2C]
+        0x8BU, 0x40U, 0x04U,                     // mov eax, [eax + 4]
+        0x8BU, 0x00U,                            // mov eax, [eax]
+        0xA3U, 0x70U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3070], eax
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // mov eax, 1
+        0xC2U, 0x0CU, 0x00U                      // ret 12
+    };
+    std::copy(
+        dllMainCode.begin(), dllMainCode.end(), bytes.begin() + 0x280U);
     return bytes;
 }
 
@@ -454,6 +467,12 @@ int main() {
                     dllModuleHandle + 0x3050U, dllTlsIndex) &&
                 dllTlsIndex == 1U,
             "publishes a distinct static TLS index for the loaded DLL");
+        std::uint32_t dllMainTlsValue = 0U;
+        ok &= expect(
+            addressSpace.memory().read32(
+                dllModuleHandle + 0x3070U, dllMainTlsValue) &&
+                dllMainTlsValue == 0xD4C3B2A1U,
+            "runs DllMain with the active TEB and initialized DLL static TLS");
 
         std::uint32_t primaryDllBlock = 0U;
         std::uint32_t childDllBlock = 0U;
