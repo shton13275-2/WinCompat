@@ -15,6 +15,7 @@ inline constexpr std::uint32_t kWaitObject0 = 0x00000000U;
 inline constexpr std::uint32_t kWaitAbandoned0 = 0x00000080U;
 inline constexpr std::uint32_t kWaitTimeout = 0x00000102U;
 inline constexpr std::uint32_t kWaitFailed = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kWaitMaximumObjects = 64U;
 inline constexpr std::uint32_t kErrorNotSupported = 50U;
 inline constexpr std::uint32_t kThreadErrorNoAccess = 998U;
 
