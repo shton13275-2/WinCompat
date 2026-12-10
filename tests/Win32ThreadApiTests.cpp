@@ -20,6 +20,7 @@ using wincompat::runtime::ApiLookupStatus;
 using wincompat::runtime::ApiRegistry;
 using wincompat::runtime::GuestApiDispatcher;
 using wincompat::runtime::GuestCodeRegion32;
+using wincompat::runtime::GuestThreadInfo32;
 using wincompat::runtime::GuestThreadScheduler32;
 using wincompat::runtime::VirtualFileSystem;
 using wincompat::runtime::Win32ApiEnvironment;
@@ -261,12 +262,13 @@ int main() {
     const auto switchStep = scheduler.runNextQuantum(100U);
     GuestThreadInfo32 switcherInfo{};
     GuestThreadInfo32 yieldedWorkerInfo{};
+    std::uint32_t threadError = 0U;
     ok &= expect(switchStep.ranThread &&
                      switchStep.threadId == switcherHandle &&
-                     scheduler.getThreadInfo(switcherHandle, switcherInfo, error) &&
+                     scheduler.getThreadInfo(switcherHandle, switcherInfo, threadError) &&
                      switcherInfo.state == wincompat::runtime::GuestThreadState32::terminated &&
                      switcherInfo.exitCode == 123U &&
-                     scheduler.getThreadInfo(yieldedWorkerHandle, yieldedWorkerInfo, error) &&
+                     scheduler.getThreadInfo(yieldedWorkerHandle, yieldedWorkerInfo, threadError) &&
                      yieldedWorkerInfo.state == wincompat::runtime::GuestThreadState32::terminated,
                  "SwitchToThread runs another worker before the caller resumes");
 
@@ -279,7 +281,7 @@ int main() {
     result = invoke(memory, callerStack, dispatcher, sleep, {0U});
     GuestThreadInfo32 sleepWorkerInfo{};
     ok &= expect(result.completed() &&
-                     scheduler.getThreadInfo(sleepWorkerHandle, sleepWorkerInfo, error) &&
+                     scheduler.getThreadInfo(sleepWorkerHandle, sleepWorkerInfo, threadError) &&
                      sleepWorkerInfo.state == wincompat::runtime::GuestThreadState32::terminated,
                  "Sleep(0) yields to a ready guest thread");
 
