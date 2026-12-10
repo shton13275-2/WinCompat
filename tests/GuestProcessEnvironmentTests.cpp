@@ -211,7 +211,7 @@ int main() {
         std::uint32_t fullNameBuffer = 0U;
         std::uint32_t mappedImageBase = 0U;
         std::uint32_t mappedImageSize = 0U;
-        std::uint16_t mainLoadCount = 0U;
+        const auto mainLoadCount = readU16(memory, mainEntry + 0x38U);
         ok &= expect(
             environment.initializeLoaderData(loaderModules, error) &&
                 error == 0U && environment.loaderDataInitialized() &&
@@ -264,9 +264,7 @@ int main() {
                 mappedImageSize == 0x8000U &&
                 memory.read32(mainEntry + 0x2CU + 4U, fullNameBuffer) &&
                 readU16(memory, fullNameBuffer) == 'D' &&
-                memory.read8(mainEntry + 0x38U,
-                             firstImagePathCharacter) &&
-                firstImagePathCharacter == 0xFFU &&
+                mainLoadCount == 0xFFFFU &&
                 memory.regionCount() == initialRegionCount + 4U &&
                 !memory.canExecute(
                     ldrAddress, environment.loaderDataSize()),
