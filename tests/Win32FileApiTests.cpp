@@ -121,8 +121,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 26U,
-                 "installs file, attribute, directory, search and handle APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 30U,
+                 "installs file, attribute, directory, search, copy/move and handle APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -170,6 +170,10 @@ int main() {
         resolve(registry, "kernel32.dll", "GetFileType");
     const auto getFileInformationByHandle =
         resolve(registry, "kernel32.dll", "GetFileInformationByHandle");
+    const auto copyFileA = resolve(registry, "kernel32.dll", "CopyFileA");
+    const auto copyFileW = resolve(registry, "kernel32.dll", "CopyFileW");
+    const auto moveFileA = resolve(registry, "kernel32.dll", "MoveFileA");
+    const auto moveFileW = resolve(registry, "kernel32.dll", "MoveFileW");
     ok &= expect(createFile && createFileW && readFile && writeFile &&
                      closeHandle && getFileSize && setFilePointer &&
                      getFileAttributesA && getFileAttributesW &&
@@ -180,7 +184,8 @@ int main() {
                      findFirstFileA && findFirstFileW &&
                      findNextFileA && findNextFileW && findClose &&
                      setEndOfFile && flushFileBuffers && getFileType &&
-                     getFileInformationByHandle,
+                     getFileInformationByHandle &&
+                     copyFileA && copyFileW && moveFileA && moveFileW,
                  "registers file APIs in kernel32 and kernelbase");
 
     const char path[] = "C:\\Data\\Test.txt";
@@ -319,6 +324,65 @@ int main() {
                      reg(result.state, cpu::Register32::eax) == 0U &&
                      environment.lastError() == runtime::kErrorInvalidHandle,
                  "ReadFile rejects a closed handle");
+
+    // CopyFileA copies bytes and attributes; MoveFileA updates live handles.
+    const char copyPathA[] = "C:\\Copy.txt";
+    const char movePathA[] = "C:\\Moved.txt";
+    ok &= expect(memory.writeBytes(
+                     kDirectoryPath,
+                     std::span<const std::uint8_t>(
+                         reinterpret_cast<const std::uint8_t*>(copyPathA),
+                         sizeof(copyPathA))) &&
+                     memory.writeBytes(
+                         kSearchPattern,
+                         std::span<const std::uint8_t>(
+                             reinterpret_cast<const std::uint8_t*>(movePathA),
+                             sizeof(movePathA))),
+                 "writes ANSI copy and move destinations");
+    result = invoke(memory, stack, dispatcher, copyFileA,
+                    {kPath, kDirectoryPath, 1U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "CopyFileA creates a destination copy");
+    result = invoke(memory, stack, dispatcher, copyFileA,
+                    {kPath, kDirectoryPath, 1U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorFileExists,
+                 "CopyFileA honors fail-if-exists");
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kDirectoryPath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    const auto copyHandleA = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     copyHandleA != runtime::kInvalidFileHandle,
+                 "opens the copied ANSI file before moving it");
+    result = invoke(memory, stack, dispatcher, moveFileA,
+                    {kDirectoryPath, kSearchPattern});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "MoveFileA renames the copied file");
+    result = invoke(memory, stack, dispatcher, getFileSize, {copyHandleA, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == payload.size(),
+                 "an open handle remains valid after MoveFileA");
+    result = invoke(memory, stack, dispatcher, closeHandle, {copyHandleA});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes the handle after MoveFileA");
+    std::vector<std::uint8_t> movedAnsiBytes;
+    std::string movedAnsiPath;
+    ok &= expect(fileSystem.readWholeFile(
+                     "C:\\Moved.txt", movedAnsiBytes, movedAnsiPath) &&
+                     movedAnsiBytes ==
+                         std::vector<std::uint8_t>(payload.begin(), payload.end()) &&
+                     movedAnsiPath == "c:/moved.txt",
+                 "MoveFileA preserves copied contents at the new path");
+    result = invoke(memory, stack, dispatcher, deleteFileA, {kSearchPattern});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "DeleteFileA cleans up the moved ANSI copy");
 
     const char samePath[] = "c:/data/test.TXT";
     const auto samePathBytes = std::span<const std::uint8_t>(
@@ -596,6 +660,66 @@ int main() {
                          runtime::kWin32ErrorInvalidParameter,
                  "CreateFileW rejects an unpaired UTF-16 surrogate");
 
+
+    // The wide copy/move entry points preserve non-ASCII UTF-16 paths.
+    const std::u16string copyPathW = u"C:\\資料\\コピー.txt";
+    const std::u16string movePathW = u"C:\\資料\\移動.txt";
+    const auto encodeUtf16 = [](const std::u16string& value) {
+        std::vector<std::uint8_t> bytes;
+        bytes.reserve((value.size() + 1U) * 2U);
+        for (const char16_t unit : value) {
+            bytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+            bytes.push_back(static_cast<std::uint8_t>(
+                (static_cast<std::uint16_t>(unit) >> 8U) & 0xFFU));
+        }
+        bytes.push_back(0U);
+        bytes.push_back(0U);
+        return bytes;
+    };
+    const auto copyPathWBytes = encodeUtf16(copyPathW);
+    const auto movePathWBytes = encodeUtf16(movePathW);
+    ok &= expect(memory.writeBytes(kDirectoryPath, copyPathWBytes) &&
+                     memory.writeBytes(kSearchPattern, movePathWBytes),
+                 "writes Unicode copy and move destinations");
+    result = invoke(memory, stack, dispatcher, copyFileW,
+                    {kUnicodePath, kDirectoryPath, 1U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "CopyFileW copies a file with a non-ASCII path");
+    result = invoke(
+        memory, stack, dispatcher, createFileW,
+        {kDirectoryPath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    const auto copyHandleW = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     copyHandleW != runtime::kInvalidFileHandle,
+                 "opens the copied Unicode file before moving it");
+    result = invoke(memory, stack, dispatcher, moveFileW,
+                    {kDirectoryPath, kSearchPattern});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "MoveFileW renames a Unicode path");
+    result = invoke(memory, stack, dispatcher, getFileSize, {copyHandleW, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == payload.size(),
+                 "an open Unicode handle remains valid after MoveFileW");
+    result = invoke(memory, stack, dispatcher, closeHandle, {copyHandleW});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes the moved Unicode file handle");
+    std::vector<std::uint8_t> movedWideBytes;
+    std::string movedWidePath;
+    const std::string expectedMovedWidePath = "C:\\資料\\移動.txt";
+    ok &= expect(fileSystem.readWholeFile(
+                     expectedMovedWidePath, movedWideBytes, movedWidePath) &&
+                     movedWideBytes ==
+                         std::vector<std::uint8_t>(payload.begin(), payload.end()) &&
+                     movedWidePath == "c:/資料/移動.txt",
+                 "MoveFileW preserves Unicode path and file contents");
+    result = invoke(memory, stack, dispatcher, deleteFileW, {kSearchPattern});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "DeleteFileW cleans up the moved Unicode copy");
 
     // DeleteFileW removes a closed Unicode file and its saved attributes.
     ok &= expect(memory.writeBytes(kUnicodePath, unicodePathBytes),

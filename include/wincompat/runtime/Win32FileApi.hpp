@@ -52,7 +52,7 @@ inline constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
 inline constexpr std::uint32_t kFileTypeUnknown = 0U;
 inline constexpr std::uint32_t kFileTypeDisk = 1U;
-inline constexpr std::size_t kFileWin32ApiCount = 26U;
+inline constexpr std::size_t kFileWin32ApiCount = 30U;
 
 struct VirtualFileEntry {
     std::string name;
@@ -151,6 +151,17 @@ public:
 
     [[nodiscard]] bool deleteFile(
         std::string_view path,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool copyFile(
+        std::string_view sourcePath,
+        std::string_view destinationPath,
+        bool failIfExists,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool moveFile(
+        std::string_view sourcePath,
+        std::string_view destinationPath,
         std::uint32_t& error) noexcept;
 
     [[nodiscard]] bool findFirstFile(

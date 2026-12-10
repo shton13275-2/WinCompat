@@ -1048,6 +1048,198 @@ bool VirtualFileSystem::deleteFile(
 }
 
 
+bool VirtualFileSystem::copyFile(
+    std::string_view sourcePath,
+    std::string_view destinationPath,
+    bool failIfExists,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    std::string source;
+    std::string destination;
+    if (!normalizePath(sourcePath, source) ||
+        !normalizePath(destinationPath, destination) ||
+        source == destination) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    const auto sourceFile = files_.find(source);
+    if (sourceFile == files_.end()) {
+        error = directoryExistsNormalized(source)
+            ? kErrorAccessDenied
+            : kErrorFileNotFound;
+        return false;
+    }
+    if (directoryExistsNormalized(destination)) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+
+    const auto separator = destination.find_last_of('/');
+    if (separator != std::string::npos) {
+        const auto parent = destination.substr(0U, separator);
+        const bool rootParent = parent.empty() || parent == "/" ||
+            (parent.size() == 2U && parent[1] == ':');
+        if (!rootParent && !directoryExistsNormalized(parent)) {
+            error = kErrorPathNotFound;
+            return false;
+        }
+    }
+
+    const auto destinationFile = files_.find(destination);
+    if (destinationFile != files_.end()) {
+        if (failIfExists) {
+            error = kErrorFileExists;
+            return false;
+        }
+        const auto destinationAttributes = attributes_.find(destination);
+        if (destinationAttributes != attributes_.end() &&
+            (destinationAttributes->second & kFileAttributeReadOnly) != 0U) {
+            error = kErrorAccessDenied;
+            return false;
+        }
+    }
+
+    std::vector<std::uint8_t> copiedBytes;
+    try {
+        copiedBytes = sourceFile->second;
+    } catch (...) {
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+
+    const auto sourceAttributes = attributes_.find(source);
+    const bool hasSourceAttributes = sourceAttributes != attributes_.end();
+    const auto copiedAttributes = hasSourceAttributes
+        ? sourceAttributes->second
+        : kFileAttributeArchive;
+
+    const auto previousAttributes = attributes_.find(destination);
+    const bool hadPreviousAttributes = previousAttributes != attributes_.end();
+    const auto oldAttributes = hadPreviousAttributes
+        ? previousAttributes->second
+        : 0U;
+
+    try {
+        if (hasSourceAttributes) {
+            attributes_.insert_or_assign(destination, copiedAttributes);
+        } else {
+            attributes_.erase(destination);
+        }
+        files_.insert_or_assign(destination, std::move(copiedBytes));
+    } catch (...) {
+        if (hadPreviousAttributes) {
+            const auto restored = attributes_.find(destination);
+            if (restored != attributes_.end()) {
+                restored->second = oldAttributes;
+            } else {
+                try {
+                    attributes_.emplace(destination, oldAttributes);
+                } catch (...) {
+                    // Preserve the primary allocation failure.
+                }
+            }
+        } else {
+            attributes_.erase(destination);
+        }
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+    return true;
+}
+
+bool VirtualFileSystem::moveFile(
+    std::string_view sourcePath,
+    std::string_view destinationPath,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    std::string source;
+    std::string destination;
+    if (!normalizePath(sourcePath, source) ||
+        !normalizePath(destinationPath, destination)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (source == destination) {
+        return true;
+    }
+
+    const auto sourceFile = files_.find(source);
+    if (sourceFile == files_.end()) {
+        error = directoryExistsNormalized(source)
+            ? kErrorAccessDenied
+            : kErrorFileNotFound;
+        return false;
+    }
+    if (files_.find(destination) != files_.end()) {
+        error = kErrorFileExists;
+        return false;
+    }
+    if (directoryExistsNormalized(destination)) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+
+    const auto separator = destination.find_last_of('/');
+    if (separator != std::string::npos) {
+        const auto parent = destination.substr(0U, separator);
+        const bool rootParent = parent.empty() || parent == "/" ||
+            (parent.size() == 2U && parent[1] == ':');
+        if (!rootParent && !directoryExistsNormalized(parent)) {
+            error = kErrorPathNotFound;
+            return false;
+        }
+    }
+
+    // Reserve handle path capacity before modifying the namespace. This lets
+    // already-open handles continue to refer to the file after the rename.
+    try {
+        for (auto& handle : handles_) {
+            if (handle.second.path == source) {
+                handle.second.path.reserve(destination.size());
+            }
+        }
+    } catch (...) {
+        error = 8U;
+        return false;
+    }
+
+    const auto sourceAttributes = attributes_.find(source);
+    const bool hasSourceAttributes = sourceAttributes != attributes_.end();
+    const auto movedAttributes = hasSourceAttributes
+        ? sourceAttributes->second
+        : 0U;
+
+    try {
+        const auto inserted = files_.emplace(destination, sourceFile->second);
+        if (!inserted.second) {
+            error = kErrorFileExists;
+            return false;
+        }
+        if (hasSourceAttributes) {
+            try {
+                attributes_.emplace(destination, movedAttributes);
+            } catch (...) {
+                files_.erase(destination);
+                error = 8U;
+                return false;
+            }
+        }
+    } catch (...) {
+        error = 8U;
+        return false;
+    }
+
+    for (auto& handle : handles_) {
+        if (handle.second.path == source) {
+            handle.second.path.assign(destination);
+        }
+    }
+    files_.erase(source);
+    attributes_.erase(source);
+    return true;
+}
+
 bool VirtualFileSystem::findFirstFile(
     std::string_view pattern,
     std::uint32_t& searchHandle,
@@ -1267,7 +1459,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         "FindFirstFileA", "FindFirstFileW",
         "FindNextFileA", "FindNextFileW", "FindClose",
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
-        "GetFileInformationByHandle"
+        "GetFileInformationByHandle",
+        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -1508,6 +1701,54 @@ Win32ApiInstallResult registerFileWin32Apis(
     const auto deleteFileW =
         makeDirectoryOrFileRemoval(true, false);
 
+
+    const auto makeFileCopyOrMove =
+        [&fileSystem, &environment](bool wide, bool move) {
+            return [&fileSystem, &environment, wide, move](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t sourceAddress = 0U;
+                std::uint32_t destinationAddress = 0U;
+                std::uint32_t failIfExists = 0U;
+                if (!readArgument(guestMemory, stack, 0U, sourceAddress) ||
+                    !readArgument(guestMemory, stack, 1U, destinationAddress) ||
+                    (!move && !readArgument(guestMemory, stack, 2U, failIfExists))) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string source;
+                std::string destination;
+                const bool sourceRead = wide
+                    ? readGuestWideString(guestMemory, sourceAddress, source)
+                    : readGuestAnsiString(guestMemory, sourceAddress, source);
+                const bool destinationRead = wide
+                    ? readGuestWideString(guestMemory, destinationAddress, destination)
+                    : readGuestAnsiString(guestMemory, destinationAddress, destination);
+                if (!sourceRead || !destinationRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::uint32_t error = 0U;
+                const bool succeeded = move
+                    ? fileSystem.moveFile(source, destination, error)
+                    : fileSystem.copyFile(source, destination,
+                                          failIfExists != 0U, error);
+                if (!succeeded) {
+                    environment.setLastError(error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto copyFileA = makeFileCopyOrMove(false, false);
+    const auto copyFileW = makeFileCopyOrMove(true, false);
+    const auto moveFileA = makeFileCopyOrMove(false, true);
+    const auto moveFileW = makeFileCopyOrMove(true, true);
 
     const auto makeFindFirstFile = [&fileSystem, &environment](bool wide) {
         return [&fileSystem, &environment, wide](
@@ -1953,7 +2194,11 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"SetEndOfFile", 4U, setEndOfFile},
         {"FlushFileBuffers", 4U, flushFileBuffers},
         {"GetFileType", 4U, getFileType},
-        {"GetFileInformationByHandle", 8U, getFileInformationByHandle}
+        {"GetFileInformationByHandle", 8U, getFileInformationByHandle},
+        {"CopyFileA", 12U, copyFileA},
+        {"CopyFileW", 12U, copyFileW},
+        {"MoveFileA", 8U, moveFileA},
+        {"MoveFileW", 8U, moveFileW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
