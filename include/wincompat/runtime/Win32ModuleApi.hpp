@@ -21,6 +21,7 @@ inline constexpr std::uint32_t kErrorModuleNotFound = 126U;
 inline constexpr std::uint32_t kErrorProcedureNotFound = 127U;
 inline constexpr std::uint32_t kErrorBadExeFormat = 193U;
 inline constexpr std::uint32_t kErrorInsufficientBuffer = 122U;
+inline constexpr std::uint32_t kErrorDllInitFailed = 1114U;
 
 // Loads PE32 DLL images and recursively discovers dependencies in the
 // importing DLL's virtual folder, then the virtual filesystem root. DllMain
@@ -49,6 +50,10 @@ public:
         std::uint32_t& error) const noexcept;
 
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
+    [[nodiscard]] bool configureDllEntryExecution(
+        cpu::Stack32& stack,
+        const GuestApiDispatcher& dispatcher,
+        std::uint64_t instructionLimit = 10000U) noexcept;
 
 private:
     struct LoadedModule {
@@ -73,6 +78,11 @@ private:
         std::uint32_t& error,
         std::vector<std::string>& transactionModules);
     void rollbackLoadedModule(std::string_view moduleName) noexcept;
+    [[nodiscard]] bool runDllEntryPoint(
+        const LoadedModule& module,
+        std::uint32_t reason,
+        bool& accepted,
+        std::uint32_t& error) noexcept;
     [[nodiscard]] bool resolveExportAddress(
         std::string_view moduleName,
         const pe::ImportedSymbol& symbol,
@@ -90,6 +100,9 @@ private:
     cpu::Memory32* memory_{nullptr};
     VirtualFileSystem* fileSystem_{nullptr};
     ApiRegistry* registry_{nullptr};
+    cpu::Stack32* dllEntryStack_{nullptr};
+    const GuestApiDispatcher* dllEntryDispatcher_{nullptr};
+    std::uint64_t dllEntryInstructionLimit_{10000U};
     std::vector<LoadedModule> modules_;
 };
 

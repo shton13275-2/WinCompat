@@ -29,6 +29,10 @@ constexpr std::uint32_t kBuiltinKernel32Handle = 0x7FFB0000U;
 constexpr std::uint32_t kBuiltinKernelbaseHandle = 0x7FFC0000U;
 constexpr std::uint32_t kMaximumAnsiStringLength = 1024U;
 constexpr std::size_t kMaximumRegisteredModules = 128U;
+constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
+constexpr std::uint32_t kDllProcessDetach = 0U;
+constexpr std::uint32_t kDllProcessAttach = 1U;
+constexpr std::uint64_t kMaximumDllEntryInstructions = 1000000U;
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
     state.registers[static_cast<std::size_t>(Register32::eax)] = value;
@@ -283,6 +287,22 @@ bool GuestModuleManager::loadLibrary(
     moduleHandle = 0U;
     error = 0U;
     std::vector<std::string> transactionModules;
+    std::vector<std::string> attachedModules;
+    const auto detachAttachedModules = [this, &attachedModules]() {
+        for (auto attached = attachedModules.rbegin();
+             attached != attachedModules.rend(); ++attached) {
+            const auto* loaded = findByName(*attached);
+            if (loaded == nullptr) {
+                continue;
+            }
+            bool ignoredAccepted = true;
+            std::uint32_t ignoredError = 0U;
+            static_cast<void>(runDllEntryPoint(
+                *loaded, kDllProcessDetach,
+                ignoredAccepted, ignoredError));
+        }
+        attachedModules.clear();
+    };
 
     const auto rollbackTransaction = [this, &transactionModules]() {
         for (auto module = transactionModules.rbegin();
@@ -386,8 +406,39 @@ bool GuestModuleManager::loadLibrary(
                 return false;
             }
         }
+
+        // Dependencies are staged after their importer, so attach in
+        // reverse transaction order. A failed attach detaches modules that
+        // already accepted PROCESS_ATTACH before rolling the transaction back.
+        for (auto moduleName = transactionModules.rbegin();
+             moduleName != transactionModules.rend(); ++moduleName) {
+            const auto* loaded = findByName(*moduleName);
+            if (loaded == nullptr) {
+                error = kErrorModuleNotFound;
+                detachAttachedModules();
+                rollbackTransaction();
+                moduleHandle = 0U;
+                return false;
+            }
+            bool accepted = true;
+            if (!runDllEntryPoint(
+                    *loaded, kDllProcessAttach, accepted, error) ||
+                !accepted) {
+                if (error == 0U) {
+                    error = kErrorDllInitFailed;
+                }
+                detachAttachedModules();
+                rollbackTransaction();
+                moduleHandle = 0U;
+                return false;
+            }
+            if (loaded->image.hasEntryPoint) {
+                attachedModules.push_back(*moduleName);
+            }
+        }
     } catch (...) {
         error = 8U;
+        detachAttachedModules();
         rollbackTransaction();
         moduleHandle = 0U;
         return false;
@@ -650,6 +701,108 @@ void GuestModuleManager::rollbackLoadedModule(
         static_cast<void>(registry_->unregisterModule(found->name));
     }
     modules_.erase(found);
+}
+
+bool GuestModuleManager::configureDllEntryExecution(
+    cpu::Stack32& stack,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit) noexcept {
+    if (memory_ == nullptr || !stack.valid() ||
+        !stack.usesMemory(*memory_) || instructionLimit == 0U ||
+        instructionLimit > kMaximumDllEntryInstructions) {
+        return false;
+    }
+    dllEntryStack_ = &stack;
+    dllEntryDispatcher_ = &dispatcher;
+    dllEntryInstructionLimit_ = instructionLimit;
+    return true;
+}
+
+bool GuestModuleManager::runDllEntryPoint(
+    const LoadedModule& module,
+    std::uint32_t reason,
+    bool& accepted,
+    std::uint32_t& error) noexcept {
+    accepted = true;
+    error = 0U;
+    if (!module.image.hasEntryPoint) {
+        return true;
+    }
+    if (memory_ == nullptr || dllEntryStack_ == nullptr ||
+        dllEntryDispatcher_ == nullptr ||
+        !dllEntryStack_->valid() ||
+        !dllEntryStack_->usesMemory(*memory_)) {
+        error = kErrorDllInitFailed;
+        return false;
+    }
+
+    const pe::LoadedSection32* codeSection = nullptr;
+    for (const auto& section : module.image.sections) {
+        const auto sectionEnd =
+            static_cast<std::uint64_t>(section.base) + section.mappedSize;
+        if ((section.characteristics & kSectionMemExecute) != 0U &&
+            section.base <= module.image.entryPoint &&
+            static_cast<std::uint64_t>(module.image.entryPoint) < sectionEnd) {
+            codeSection = &section;
+            break;
+        }
+    }
+    if (codeSection == nullptr || codeSection->mappedSize == 0U) {
+        error = kErrorDllInitFailed;
+        return false;
+    }
+
+    const auto codeEnd =
+        static_cast<std::uint64_t>(codeSection->base) +
+        codeSection->mappedSize;
+    if (codeEnd > std::numeric_limits<std::uint32_t>::max() ||
+        codeEnd <= module.image.entryPoint) {
+        error = kErrorDllInitFailed;
+        return false;
+    }
+
+    const auto savedStackPointer = dllEntryStack_->stackPointer();
+    const auto restoreStack = [this, savedStackPointer]() {
+        return dllEntryStack_ != nullptr &&
+            dllEntryStack_->setStackPointer(savedStackPointer);
+    };
+
+    // DllMain(HINSTANCE, DWORD, LPVOID) uses stdcall: arguments are
+    // pushed right-to-left and the callee returns with RET 12.
+    if (!dllEntryStack_->push32(0U) ||
+        !dllEntryStack_->push32(reason) ||
+        !dllEntryStack_->push32(module.image.imageBase) ||
+        !dllEntryStack_->push32(static_cast<std::uint32_t>(codeEnd))) {
+        static_cast<void>(restoreStack());
+        error = kErrorDllInitFailed;
+        return false;
+    }
+
+    cpu::CpuState32 initialState{};
+    initialState.eip = module.image.entryPoint;
+    initialState.registers[
+        static_cast<std::size_t>(cpu::Register32::esp)] =
+        dllEntryStack_->stackPointer();
+
+    const auto execution = run32WithApiDispatch(
+        *memory_, *dllEntryStack_, codeSection->base,
+        codeSection->mappedSize, initialState,
+        *dllEntryDispatcher_, dllEntryInstructionLimit_);
+    const auto finalStackPointer = dllEntryStack_->stackPointer();
+    const bool stackRestored = restoreStack();
+
+    if (!execution.completed() || execution.state.eip != codeEnd ||
+        finalStackPointer != savedStackPointer || !stackRestored) {
+        error = kErrorDllInitFailed;
+        return false;
+    }
+    accepted = execution.state.registers[
+        static_cast<std::size_t>(cpu::Register32::eax)] != 0U;
+    if (!accepted) {
+        error = kErrorDllInitFailed;
+        return false;
+    }
+    return true;
 }
 
 bool GuestModuleManager::resolveExportAddress(

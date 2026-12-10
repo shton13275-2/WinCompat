@@ -101,6 +101,26 @@ std::vector<std::uint8_t> makeDll(
  b[0x200U]=0x90U;
  return b;
 }
+void setDllEntry(std::vector<std::uint8_t>& image,
+                  std::span<const std::uint8_t> code){
+ writeU32(image,kOptionalOffset+16U,0x1000U);
+ for(std::size_t i=0;i<code.size();++i)image[0x200U+i]=code[i];
+}
+std::vector<std::uint8_t> makeTelemetryDllMain(){
+ std::vector<std::uint8_t> code{
+  0x8BU,0x44U,0x24U,0x08U,       // mov eax,[esp+8] (reason)
+  0x3DU,0x01U,0x00U,0x00U,0x00U,// cmp eax,DLL_PROCESS_ATTACH
+  0x75U,0x0CU,                  // jnz detach block
+  0xB8U,0x01U,0x00U,0x00U,0x00U,// mov eax,1
+  0xA3U,0x00U,0x54U,0x00U,0x00U,// mov [attach flag],eax
+  0xEBU,0x0AU,                  // jmp return block
+  0xB8U,0x01U,0x00U,0x00U,0x00U,// mov eax,1
+  0xA3U,0x04U,0x54U,0x00U,0x00U,// mov [detach flag],eax
+  0xB8U,0x01U,0x00U,0x00U,0x00U,// mov eax,1
+  0xC2U,0x0CU,0x00U             // ret 12
+ };
+ return code;
+}
 bool expect(bool v,const char* label){
  if(!v)std::cerr<<"FAILED: "<<label<<'\n';
  return v;
@@ -395,6 +415,66 @@ int main(){
             forwardedIatAddress==forwardTargetBase+0x1000U,
             "binds an imported forwarded export to its final address");
 
+ // A nonzero PE entry point requires an explicit, bounded execution context.
+ const std::array<std::uint8_t,8> successEntry{
+  0xB8U,0x01U,0x00U,0x00U,0x00U,0xC2U,0x0CU,0x00U
+ };
+ auto noContextImage=makeDll("",0x01300000U);
+ setDllEntry(noContextImage,successEntry);
+ ok&=expect(addVirtualDll(
+                "C:\\Apps\\NoEntryContext.dll",noContextImage),
+            "stores a DLL with a DllMain entry point");
+ const char noContextPath[]="C:\\Apps\\NoEntryContext.dll";
+ const auto noContextPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(noContextPath),
+  sizeof(noContextPath));
+ ok&=expect(memory.writeBytes(kPath,noContextPathBytes),
+            "writes the DLL path without an entry execution context");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorDllInitFailed&&
+            modules.loadedModuleCount()==9U&&
+            !memory.canExecute(0x01301000U,1U),
+            "rejects DllMain without an execution context and rolls back");
+
+ ok&=expect(modules.configureDllEntryExecution(stack,dispatcher,50000U),
+            "configures bounded DllMain execution on the guest stack");
+
+ // A dependency accepts PROCESS_ATTACH, then its importer rejects it.
+ // The loader must send PROCESS_DETACH to the dependency before rollback.
+ auto telemetryDependency=makeDll("",0x01400000U);
+ const auto telemetryCode=makeTelemetryDllMain();
+ setDllEntry(telemetryDependency,telemetryCode);
+ auto rejectingParent=makeDll("AttachDependency.dll",0x01500000U);
+ const std::array<std::uint8_t,5> rejectEntry{
+  0x31U,0xC0U,0xC2U,0x0CU,0x00U // xor eax,eax; ret 12
+ };
+ setDllEntry(rejectingParent,rejectEntry);
+ ok&=expect(addVirtualDll(
+                "C:\\Apps\\AttachDependency.dll",telemetryDependency)&&
+            addVirtualDll(
+                "C:\\Apps\\AttachParent.dll",rejectingParent),
+            "stores a dependency with attach/detach tracking and a rejecting parent");
+ const char attachParentPath[]="C:\\Apps\\AttachParent.dll";
+ const auto attachParentPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(attachParentPath),
+  sizeof(attachParentPath));
+ ok&=expect(memory.writeBytes(kPath,attachParentPathBytes),
+            "writes the DllMain rollback test path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ std::uint32_t attachFlag=0U,detachFlag=0U;
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorDllInitFailed,
+            "fails LoadLibraryA when the parent DllMain rejects PROCESS_ATTACH");
+ ok&=expect(memory.read32(0x5400U,attachFlag)&&attachFlag==1U&&
+            memory.read32(0x5404U,detachFlag)&&detachFlag==1U,
+            "runs dependency PROCESS_ATTACH and compensating PROCESS_DETACH");
+ ok&=expect(modules.loadedModuleCount()==9U&&
+            !memory.canExecute(0x01401000U,1U)&&
+            !memory.canExecute(0x01501000U,1U)&&
+            stack.stackPointer()==kStackTop,
+            "rolls back both DLL mappings and restores the guest stack");
+
  // A forwarding cycle and a missing forwarder target must fail atomically.
  const auto cycleAImage=makeDll(
   "",0x01000000U,"CycleB.SampleFunction");
@@ -436,7 +516,7 @@ int main(){
             !memory.canExecute(0x01201000U,1U),
             "rolls back a DLL when its forwarded target is absent");
 
- ok&=expect(vfs.fileCount()==13U&&vfs.openHandleCount()==0U,
+ ok&=expect(vfs.fileCount()==16U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }
