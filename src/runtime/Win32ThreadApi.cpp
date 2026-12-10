@@ -270,7 +270,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                        syncObjects->isSemaphoreHandle(threadHandle)) {
                 kind = WaitObjectKind::semaphore;
             } else {
-                GuestThreadInfo info{};
+                GuestThreadInfo32 info{};
                 std::uint32_t error = 0U;
                 if (!scheduler.getThreadInfo(threadHandle, info, error)) {
                     environment.setLastError(error);
@@ -303,7 +303,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                     }
                     return syncObjects->isSemaphoreAvailable(threadHandle);
                 case WaitObjectKind::thread: {
-                    GuestThreadInfo info{};
+                    GuestThreadInfo32 info{};
                     std::uint32_t error = 0U;
                     if (!scheduler.getThreadInfo(threadHandle, info, error)) {
                         invalidHandle = true;
@@ -380,7 +380,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 return true;
             }
 
-            GuestThreadInfo info{};
+            GuestThreadInfo32 info{};
             if (!scheduler.getThreadInfo(threadHandle, info, error)) {
                 environment.setLastError(error);
                 setEax(state, kWaitFailed);
