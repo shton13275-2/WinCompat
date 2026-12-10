@@ -702,7 +702,7 @@ int main() {
                     dllMainObservedCallbackMarker) &&
                 dllMainObservedCallbackMarker == 0xB002U &&
                 !addressSpace.memory().canRead(lateThreadDllBlock, 1U),
-            "runs DllMain detach before reverse-order TLS callbacks and then frees the thread TLS block");
+            "runs DllMain detach before TLS callbacks in table order and then frees the thread TLS block");
         ok &= expect(
             addressSpace.memory().read32(
                 image.imageBase + 0x3070U, mainTlsCallbackA) &&
