@@ -736,26 +736,37 @@ int main() {
         const auto childStep = runtime.threadScheduler().runNextQuantum(100U);
         wincompat::runtime::GuestThreadInfo32 childThreadInfo{};
         std::uint32_t primaryTebLastError = 0U;
-        ok &= expect(
-            childStep.ranThread &&
-                childStep.threadId == childThreadHandle &&
-                childStep.state ==
-                    wincompat::runtime::GuestThreadState32::terminated &&
-                runtime.threadScheduler().getThreadInfo(
-                    childThreadHandle, childThreadInfo, childThreadError) &&
-                childThreadInfo.exitCode == 55U &&
-                runtime.environment().threadId() == 77U &&
-                runtime.environment().lastError() == 1234U &&
-                process.memory().read32(
-                    primaryTeb + wincompat::runtime::kGuestTeb32LastErrorValueOffset,
-                    primaryTebLastError) &&
-                primaryTebLastError == 1234U &&
-                runtime.processEnvironment().threadTebAddress(
-                    childThreadHandle) == 0U &&
-                !process.memory().canRead(
-                    childTebAddress,
-                    wincompat::runtime::kGuestEnvironmentPageSize32),
-            "isolates child LastErrorValue, restores the primary value and releases the child TEB");
+        const bool childWasScheduled =
+            childStep.ranThread && childStep.threadId == childThreadHandle;
+        const bool childTerminated =
+            childStep.state ==
+                wincompat::runtime::GuestThreadState32::terminated;
+        const bool childInfoAvailable =
+            runtime.threadScheduler().getThreadInfo(
+                childThreadHandle, childThreadInfo, childThreadError);
+        const bool childReturnedLastError =
+            childInfoAvailable && childThreadInfo.exitCode == 55U;
+        const bool primaryLastErrorRestored =
+            runtime.environment().threadId() == 77U &&
+            runtime.environment().lastError() == 1234U &&
+            process.memory().read32(
+                primaryTeb + wincompat::runtime::kGuestTeb32LastErrorValueOffset,
+                primaryTebLastError) &&
+            primaryTebLastError == 1234U;
+        const bool childTebReleased =
+            runtime.processEnvironment().threadTebAddress(
+                childThreadHandle) == 0U &&
+            !process.memory().canRead(
+                childTebAddress,
+                wincompat::runtime::kGuestEnvironmentPageSize32);
+        ok &= expect(childWasScheduled, "schedules the child thread");
+        ok &= expect(childTerminated, "terminates the child thread routine");
+        ok &= expect(childReturnedLastError,
+                     "returns the child thread's GetLastError value");
+        ok &= expect(primaryLastErrorRestored,
+                     "restores the primary thread's independent LastErrorValue");
+        ok &= expect(childTebReleased,
+                     "releases the child TEB when the thread terminates");
 
         const auto dynamicDll = makeExportingDll();
         std::uint32_t dynamicFileHandle = 0U;
