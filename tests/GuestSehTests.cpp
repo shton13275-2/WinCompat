@@ -34,10 +34,12 @@ int main() {
     constexpr std::uint32_t firstFrame = 0x7000F000U;
     constexpr std::uint32_t secondFrame = 0x7000F100U;
     constexpr std::uint32_t codeBase = 0x00400000U;
+    wincompat::cpu::Stack32 handlerStack(
+        memory, stackLimit, stackBase - stackLimit);
 
     ok &= expect(
-        memory.map(teb, 0x1000U, MemoryPermissions{true, true, false}) &&
-            memory.map(stackLimit, stackBase - stackLimit,
+        handlerStack.valid() &&
+            memory.map(teb, 0x1000U,
                        MemoryPermissions{true, true, false}) &&
             memory.map(codeBase, 0x1000U,
                        MemoryPermissions{true, false, true}),
@@ -266,8 +268,6 @@ int main() {
         activeChain.valid() && activeChain.frameCount == 1U,
         "prepares one active frame for handler invocation");
 
-    wincompat::cpu::Stack32 handlerStack(
-        memory, stackLimit, stackBase - stackLimit);
     wincompat::runtime::GuestApiDispatcher apiDispatcher;
     const std::array<wincompat::runtime::GuestCodeRegion32, 1U>
         handlerRegions{{{codeBase, 0x1000U}}};
