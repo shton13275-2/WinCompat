@@ -389,7 +389,8 @@ bool GuestMemoryManager::heapValidate(
     std::uint32_t heap,
     std::uint32_t flags,
     std::uint32_t address) const noexcept {
-    if (memory_ == nullptr || heap != kProcessHeap ||
+    if (memory_ == nullptr || heap == 0U ||
+        heap != processHeapHandle() ||
         (flags & ~kHeapNoSerialize) != 0U) {
         return false;
     }
