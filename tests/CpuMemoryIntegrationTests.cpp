@@ -287,6 +287,16 @@ int main() {
     {
         Memory32 memory(64U);
         Stack32 stack(memory, 0x8000U, 16U);
+        const std::vector<std::uint8_t> truncatedFsPrefix{0x64U};
+        const auto result =
+            wincompat::cpu::run32(truncatedFsPrefix, {}, memory, stack);
+        ok &= expect(result.reason == StopReason::truncatedInstruction,
+                     "rejects a truncated FS segment override prefix");
+    }
+
+    {
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 16U);
         const std::vector<std::uint8_t> loop{0xEB, 0xFE};
         const auto result =
             wincompat::cpu::run32(loop, {}, memory, stack, 4U);
