@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestApiDispatcher.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -193,6 +194,68 @@ int main() {
                      "reports an external CALL target to the runtime");
         ok &= expect(result.state.eip == 0x4005U,
                      "preserves the external guest CALL target");
+    }
+
+    {
+        Memory32 memory(0x10000U);
+        Stack32 stack(memory, 0x8000U, 128U);
+        const std::vector<std::uint8_t> caller{
+            0xE8U, 0xFBU, 0x1FU, 0x00U, 0x00U, // call 0x6000
+            0xBBU, 0x02U, 0x00U, 0x00U, 0x00U, // mov ebx,2
+            0xC3U                              // ret to sentinel
+        };
+        const std::vector<std::uint8_t> callee{
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // mov eax,42
+            0xC3U
+        };
+        ok &= expect(installCode(memory, 0x4000U, caller),
+                     "maps the caller executable region");
+        ok &= expect(installCode(memory, 0x6000U, callee),
+                     "maps the callee executable region");
+        ok &= expect(stack.push32(0x7000U),
+                     "prepares the cross-region return sentinel");
+        const std::array<wincompat::runtime::GuestCodeRegion32, 2> regions{{
+            {0x4000U, static_cast<std::uint32_t>(caller.size())},
+            {0x6000U, static_cast<std::uint32_t>(callee.size())}
+        }};
+        GuestApiDispatcher dispatcher;
+        const auto result = wincompat::runtime::run32WithApiDispatch(
+            memory, stack, regions, {}, dispatcher, 0x7000U);
+        ok &= expect(result.completed(),
+                     "routes a guest CALL into a second executable region and back");
+        ok &= expect(reg(result.state, Register32::eax) == 42U &&
+                         reg(result.state, Register32::ebx) == 2U,
+                     "preserves CPU state while switching executable regions");
+        ok &= expect(stack.stackPointer() == 0x8080U,
+                     "restores the stack after a cross-region CALL and RET");
+    }
+
+    {
+        Memory32 memory(0x10000U);
+        Stack32 stack(memory, 0x8000U, 128U);
+        const std::vector<std::uint8_t> jumpStub{
+            0xE9U, 0xFBU, 0x1FU, 0x00U, 0x00U // jmp 0x6000
+        };
+        const std::vector<std::uint8_t> target{
+            0xB8U, 0x63U, 0x00U, 0x00U, 0x00U, // mov eax,99
+            0xC3U
+        };
+        ok &= expect(installCode(memory, 0x4000U, jumpStub),
+                     "maps the cross-region jump stub");
+        ok &= expect(installCode(memory, 0x6000U, target),
+                     "maps the cross-region jump destination");
+        ok &= expect(stack.push32(0x7000U),
+                     "prepares the jump test return sentinel");
+        const std::array<wincompat::runtime::GuestCodeRegion32, 2> regions{{
+            {0x4000U, static_cast<std::uint32_t>(jumpStub.size())},
+            {0x6000U, static_cast<std::uint32_t>(target.size())}
+        }};
+        GuestApiDispatcher dispatcher;
+        const auto result = wincompat::runtime::run32WithApiDispatch(
+            memory, stack, regions, {}, dispatcher, 0x7000U);
+        ok &= expect(result.completed() &&
+                         reg(result.state, Register32::eax) == 99U,
+                     "routes a relative JMP into another registered executable region");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

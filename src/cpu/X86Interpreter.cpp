@@ -322,8 +322,28 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     std::uint64_t executed = 0;
     bool externalCallTransfer = false;
     bool externalBranchTransfer = false;
+    const auto setGuestBranchDestination =
+        [&state, codeBase, codeEnd, memory,
+         &externalBranchTransfer](std::size_t cursor,
+                                  std::int32_t displacement) {
+            const auto destination =
+                static_cast<std::int64_t>(codeBase) +
+                static_cast<std::int64_t>(cursor) + displacement;
+            if (destination < 0 ||
+                destination > std::numeric_limits<std::uint32_t>::max()) {
+                return false;
+            }
+            state.eip = static_cast<std::uint32_t>(destination);
+            if (memory != nullptr &&
+                (destination < codeBase ||
+                 static_cast<std::uint64_t>(destination) >= codeEnd)) {
+                externalBranchTransfer = true;
+            }
+            return true;
+        };
 
-    while (static_cast<std::uint64_t>(state.eip) < codeEnd) {
+    while (state.eip >= codeBase &&
+           static_cast<std::uint64_t>(state.eip) < codeEnd) {
         if (executed >= instructionLimit) {
             return failure(state, StopReason::instructionLimit, executed,
                            "Instruction budget exhausted");
@@ -661,11 +681,18 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                                 state.eflags);
             std::uint32_t target = 0;
             if (take) {
-                if (!branchTarget(cursor, displacement, code.size(), target)) {
-                    return failure(state, StopReason::invalidBranch, executed,
-                                   "Short branch target is outside the code buffer");
+                if (memory != nullptr) {
+                    if (!setGuestBranchDestination(cursor, displacement)) {
+                        return failure(state, StopReason::invalidBranch, executed,
+                                       "Short branch target exceeds the 32-bit address space");
+                    }
+                } else {
+                    if (!branchTarget(cursor, displacement, code.size(), target)) {
+                        return failure(state, StopReason::invalidBranch, executed,
+                                       "Short branch target is outside the code buffer");
+                    }
+                    state.eip = codeBase + target;
                 }
-                state.eip = codeBase + target;
             } else {
                 state.eip = codeBase + static_cast<std::uint32_t>(cursor);
             }
@@ -677,11 +704,18 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             const auto displacement = signedDisp32(readU32(code, cursor));
             cursor += 4U;
             std::uint32_t target = 0;
-            if (!branchTarget(cursor, displacement, code.size(), target)) {
-                return failure(state, StopReason::invalidBranch, executed,
-                               "Near JMP target is outside the code buffer");
+            if (memory != nullptr) {
+                if (!setGuestBranchDestination(cursor, displacement)) {
+                    return failure(state, StopReason::invalidBranch, executed,
+                                   "Near JMP target exceeds the 32-bit address space");
+                }
+            } else {
+                if (!branchTarget(cursor, displacement, code.size(), target)) {
+                    return failure(state, StopReason::invalidBranch, executed,
+                                   "Near JMP target is outside the code buffer");
+                }
+                state.eip = codeBase + target;
             }
-            state.eip = codeBase + target;
         } else if (opcode == 0x0FU) {
             if (!hasRange(code, cursor, 1U)) {
                 return failure(state, StopReason::truncatedInstruction,
@@ -702,11 +736,18 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     static_cast<std::uint8_t>(secondOpcode & 0x0FU),
                     state.eflags)) {
                 std::uint32_t target = 0;
-                if (!branchTarget(cursor, displacement, code.size(), target)) {
-                    return failure(state, StopReason::invalidBranch, executed,
-                                   "Near conditional branch target is outside the code buffer");
+                if (memory != nullptr) {
+                    if (!setGuestBranchDestination(cursor, displacement)) {
+                        return failure(state, StopReason::invalidBranch, executed,
+                                       "Near conditional branch target exceeds the 32-bit address space");
+                    }
+                } else {
+                    if (!branchTarget(cursor, displacement, code.size(), target)) {
+                        return failure(state, StopReason::invalidBranch, executed,
+                                       "Near conditional branch target is outside the code buffer");
+                    }
+                    state.eip = codeBase + target;
                 }
-                state.eip = codeBase + target;
             } else {
                 state.eip = codeBase + static_cast<std::uint32_t>(cursor);
             }

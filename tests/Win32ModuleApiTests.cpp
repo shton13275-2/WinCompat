@@ -595,7 +595,53 @@ int main(){
             !memory.canExecute(forwardTargetBase+0x1000U,1U),
             "unloads the final importer and its now-unreachable forwarder graph");
 
- ok&=expect(vfs.fileCount()==17U&&vfs.openHandleCount()==0U,
+ // A DllMain in one DLL can CALL a function in its imported dependency.
+ ok&=expect(memory.write32(0x5400U,0U)&&memory.write32(0x5404U,0U)&&
+            memory.write32(0x5500U,0U),
+            "clears flags before the cross-DLL execution test");
+ auto crossDependency=makeDll("",0x01700000U);
+ writeU32(crossDependency,0x440U,0x1020U); // Export SampleFunction at RVA 0x1020.
+ const std::array<std::uint8_t,11> dependencyFunction{
+  0xB8U,0x01U,0x00U,0x00U,0x00U, // mov eax,1
+  0xA3U,0x00U,0x55U,0x00U,0x00U, // mov [0x5500],eax
+  0xC3U
+ };
+ for(std::size_t i=0U;i<dependencyFunction.size();++i)
+  crossDependency[0x220U+i]=dependencyFunction[i];
+ setDllEntry(crossDependency,telemetryCode);
+ auto crossParent=makeDll("CrossDependency.dll",0x01800000U);
+ const std::array<std::uint8_t,9> crossParentEntry{
+  0xFFU,0x15U,0x80U,0x21U,0x80U,0x01U, // call dword ptr [0x01802180]
+  0xC2U,0x0CU,0x00U                    // ret 12, preserve dependency EAX
+ };
+ setDllEntry(crossParent,crossParentEntry);
+ ok&=expect(addVirtualDll(
+                "C:\\Apps\\CrossDependency.dll",crossDependency)&&
+            addVirtualDll(
+                "C:\\Apps\\CrossParent.dll",crossParent),
+            "stores a dependency function and its importing parent DLL");
+ const char crossParentPath[]="C:\\Apps\\CrossParent.dll";
+ const auto crossParentPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(crossParentPath),sizeof(crossParentPath));
+ ok&=expect(memory.writeBytes(kPath,crossParentPathBytes),
+            "writes the cross-DLL parent path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto crossParentBase=reg(result.state,cpu::Register32::eax);
+ std::uint32_t crossDependencyBase=0U,crossCallFlag=0U;
+ ok&=expect(result.completed()&&crossParentBase==0x01800000U&&
+            modules.getModuleHandle(
+                "CrossDependency.dll",crossDependencyBase,error)&&
+            crossDependencyBase==0x01700000U&&
+            memory.read32(0x5500U,crossCallFlag)&&crossCallFlag==1U,
+            "executes a dependency export called by the parent's DllMain");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{crossParentBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==0U&&
+            !memory.canExecute(crossParentBase+0x1000U,1U)&&
+            !memory.canExecute(crossDependencyBase+0x1020U,1U),
+            "detaches and unmaps both modules after releasing their root reference");
+
+ ok&=expect(vfs.fileCount()==19U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }

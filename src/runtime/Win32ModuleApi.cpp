@@ -921,6 +921,7 @@ bool GuestModuleManager::runDllEntryPoint(
     std::uint32_t reason,
     bool& accepted,
     std::uint32_t& error) noexcept {
+    constexpr std::uint32_t kDllEntryReturnAddress = 0xFFFFFFFEU;
     accepted = true;
     error = 0U;
     if (!module.image.hasEntryPoint) {
@@ -934,39 +935,39 @@ bool GuestModuleManager::runDllEntryPoint(
         return false;
     }
 
-    const pe::LoadedSection32* codeSection = nullptr;
+    const pe::LoadedSection32* entrySection = nullptr;
     for (const auto& section : module.image.sections) {
         const auto sectionEnd =
             static_cast<std::uint64_t>(section.base) + section.mappedSize;
         if ((section.characteristics & kSectionMemExecute) != 0U &&
             section.base <= module.image.entryPoint &&
             static_cast<std::uint64_t>(module.image.entryPoint) < sectionEnd) {
-            codeSection = &section;
+            entrySection = &section;
             break;
         }
     }
-    if (codeSection == nullptr || codeSection->mappedSize == 0U) {
-        error = kErrorDllInitFailed;
-        return false;
-    }
-
-    const auto codeEnd =
-        static_cast<std::uint64_t>(codeSection->base) +
-        codeSection->mappedSize;
-    if (codeEnd > std::numeric_limits<std::uint32_t>::max() ||
-        codeEnd <= module.image.entryPoint) {
+    if (entrySection == nullptr || entrySection->mappedSize == 0U) {
         error = kErrorDllInitFailed;
         return false;
     }
 
     const auto savedStackPointer = dllEntryStack_->stackPointer();
     try {
-        // DllMain(HINSTANCE, DWORD, LPVOID) uses stdcall: arguments are
-        // pushed right-to-left and the callee returns with RET 12.
-        if (!dllEntryStack_->push32(0U) ||
+        std::vector<GuestCodeRegion32> executableRegions;
+        for (const auto& loaded : modules_) {
+            for (const auto& section : loaded.image.sections) {
+                if ((section.characteristics & kSectionMemExecute) != 0U &&
+                    section.mappedSize != 0U) {
+                    executableRegions.push_back(
+                        GuestCodeRegion32{section.base, section.mappedSize});
+                }
+            }
+        }
+        if (executableRegions.empty() ||
+            !dllEntryStack_->push32(0U) ||
             !dllEntryStack_->push32(reason) ||
             !dllEntryStack_->push32(module.image.imageBase) ||
-            !dllEntryStack_->push32(static_cast<std::uint32_t>(codeEnd))) {
+            !dllEntryStack_->push32(kDllEntryReturnAddress)) {
             static_cast<void>(
                 dllEntryStack_->setStackPointer(savedStackPointer));
             error = kErrorDllInitFailed;
@@ -980,14 +981,15 @@ bool GuestModuleManager::runDllEntryPoint(
             dllEntryStack_->stackPointer();
 
         const auto execution = run32WithApiDispatch(
-            *memory_, *dllEntryStack_, codeSection->base,
-            codeSection->mappedSize, initialState,
-            *dllEntryDispatcher_, dllEntryInstructionLimit_);
+            *memory_, *dllEntryStack_, executableRegions, initialState,
+            *dllEntryDispatcher_, kDllEntryReturnAddress,
+            dllEntryInstructionLimit_);
         const auto finalStackPointer = dllEntryStack_->stackPointer();
         const bool stackRestored =
             dllEntryStack_->setStackPointer(savedStackPointer);
 
-        if (!execution.completed() || execution.state.eip != codeEnd ||
+        if (!execution.completed() ||
+            execution.state.eip != kDllEntryReturnAddress ||
             finalStackPointer != savedStackPointer || !stackRestored) {
             error = kErrorDllInitFailed;
             return false;

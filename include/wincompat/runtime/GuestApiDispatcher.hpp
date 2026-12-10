@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <unordered_map>
 
@@ -15,6 +16,11 @@ using GuestApiHandler = std::function<bool(
 struct ApiDispatchResult {
     bool success{false};
     std::string error;
+};
+
+struct GuestCodeRegion32 {
+    std::uint32_t base{0U};
+    std::uint32_t size{0U};
 };
 
 // Maps an executable guest thunk address to a trusted, explicit host-side
@@ -56,6 +62,18 @@ private:
     std::uint32_t codeSize,
     cpu::CpuState32 initialState,
     const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit = 100000);
+
+// Routes CALL/RET/JMP between a bounded set of executable guest regions.
+// Transfers outside these regions are accepted only for registered API thunks.
+// Execution ends only when control returns to exitAddress.
+[[nodiscard]] cpu::ExecutionResult run32WithApiDispatch(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    std::span<const GuestCodeRegion32> codeRegions,
+    cpu::CpuState32 initialState,
+    const GuestApiDispatcher& dispatcher,
+    std::uint32_t exitAddress,
     std::uint64_t instructionLimit = 100000);
 
 } // namespace wincompat::runtime
