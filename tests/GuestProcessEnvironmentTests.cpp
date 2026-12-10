@@ -364,7 +364,7 @@ int main() {
             "rejects reinitialization with a different image identity");
     }
     ok &= expect(memory.regionCount() == initialRegionCount,
-                 "unmaps the PEB, TEB and process-parameters pages when the owner is destroyed");
+                 "unmaps the PEB, TEB, process-parameters and loader-data pages on teardown");
 
     {
         GuestProcessEnvironment32 environment(memory);
