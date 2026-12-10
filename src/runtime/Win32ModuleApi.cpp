@@ -462,6 +462,14 @@ bool GuestModuleManager::loadLibrary(
                 return false;
             }
             bool accepted = true;
+            const bool needsDetach =
+                loaded->image.hasEntryPoint ||
+                !loaded->tlsDirectory.callbackRvas.empty();
+            // Copy the module name before callbacks run so allocation failure
+            // cannot strand a successfully attached module without rollback.
+            if (needsDetach) {
+                attachedModules.push_back(*moduleName);
+            }
             dllEntryCallbackActive_ = true;
             const bool tlsCallbacksSucceeded = runDllTlsCallbacks(
                 *loaded, kDllProcessAttach, false, error);
@@ -475,6 +483,9 @@ bool GuestModuleManager::loadLibrary(
                         *loaded, kDllProcessDetach, true, ignoredError));
                 }
                 dllEntryCallbackActive_ = false;
+                if (needsDetach && !attachedModules.empty()) {
+                    attachedModules.pop_back();
+                }
                 if (error == 0U) {
                     error = kErrorDllInitFailed;
                 }
@@ -484,10 +495,6 @@ bool GuestModuleManager::loadLibrary(
                 return false;
             }
             dllEntryCallbackActive_ = false;
-            if (loaded->image.hasEntryPoint ||
-                !loaded->tlsDirectory.callbackRvas.empty()) {
-                attachedModules.push_back(*moduleName);
-            }
         }
     } catch (...) {
         error = 8U;
