@@ -8,6 +8,8 @@
 
 namespace wincompat::runtime {
 
+class GuestEventManager;
+
 inline constexpr std::size_t kThreadWin32ApiCount = 4U;
 inline constexpr std::uint32_t kWaitObject0 = 0x00000000U;
 inline constexpr std::uint32_t kWaitTimeout = 0x00000102U;
@@ -24,6 +26,7 @@ inline constexpr std::uint32_t kThreadErrorNoAccess = 998U;
     cpu::Memory32& memory,
     Win32ApiEnvironment& environment,
     GuestThreadScheduler32& scheduler,
-    std::uint32_t thunkBase);
+    std::uint32_t thunkBase,
+    GuestEventManager* eventManager = nullptr);
 
 } // namespace wincompat::runtime
