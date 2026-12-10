@@ -12,6 +12,390 @@ constexpr std::uint32_t kWin32ErrorNotEnoughMemory = 8U;
 
 } // namespace
 
+
+GuestStaticTlsManager32::GuestStaticTlsManager32(
+    cpu::Memory32& memory,
+    GuestMemoryManager& memoryManager) noexcept
+    : memory_(&memory),
+      memoryManager_(&memoryManager),
+      heapHandle_(memoryManager.processHeapHandle()) {}
+
+GuestStaticTlsManager32::~GuestStaticTlsManager32() {
+    clear();
+}
+
+bool GuestStaticTlsManager32::allocateGuestBlock(
+    std::uint32_t size,
+    std::uint32_t& address) noexcept {
+    address = 0U;
+    if (memoryManager_ == nullptr || heapHandle_ == 0U) {
+        return false;
+    }
+    return memoryManager_->heapAlloc(
+        heapHandle_, kHeapZeroMemory, std::max(size, 1U), address);
+}
+
+void GuestStaticTlsManager32::releaseGuestBlock(
+    std::uint32_t address) noexcept {
+    if (memoryManager_ != nullptr && heapHandle_ != 0U && address != 0U) {
+        static_cast<void>(memoryManager_->heapFree(
+            heapHandle_, 0U, address));
+    }
+}
+
+bool GuestStaticTlsManager32::registerThread(
+    std::uint32_t threadId,
+    std::uint32_t tebAddress,
+    std::uint32_t& error) {
+    error = 0U;
+    if (memory_ == nullptr || threadId == 0U || tebAddress == 0U ||
+        !memory_->canWrite(
+            tebAddress + kGuestTeb32ThreadLocalStoragePointerOffset, 4U)) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+    const auto existing = threads_.find(threadId);
+    if (existing != threads_.end()) {
+        if (existing->second.tebAddress == tebAddress) {
+            return true;
+        }
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    Thread thread{};
+    thread.tebAddress = tebAddress;
+    bool hasModule = false;
+    for (const auto& module : modules_) {
+        hasModule = hasModule || module.active;
+    }
+    if (hasModule) {
+        if (!allocateGuestBlock(
+                static_cast<std::uint32_t>(
+                    kGuestStaticTlsMaximumModules32 * sizeof(std::uint32_t)),
+                thread.tlsArrayAddress)) {
+            error = kGuestErrorNotEnoughMemory;
+            return false;
+        }
+
+        for (std::size_t slot = 0U; slot < modules_.size(); ++slot) {
+            const auto& module = modules_[slot];
+            if (!module.active) {
+                continue;
+            }
+            std::uint32_t block = 0U;
+            if (!allocateGuestBlock(
+                    static_cast<std::uint32_t>(module.initialData.size()),
+                    block) ||
+                !memory_->writeBytes(block, module.initialData) ||
+                !memory_->write32(
+                    thread.tlsArrayAddress +
+                        static_cast<std::uint32_t>(slot * 4U),
+                    block)) {
+                releaseGuestBlock(block);
+                for (const auto allocated : thread.blocks) {
+                    releaseGuestBlock(allocated);
+                }
+                releaseGuestBlock(thread.tlsArrayAddress);
+                error = kGuestErrorNotEnoughMemory;
+                return false;
+            }
+            thread.blocks[slot] = block;
+        }
+    }
+
+    if (!memory_->write32(
+            tebAddress + kGuestTeb32ThreadLocalStoragePointerOffset,
+            thread.tlsArrayAddress)) {
+        for (const auto allocated : thread.blocks) {
+            releaseGuestBlock(allocated);
+        }
+        releaseGuestBlock(thread.tlsArrayAddress);
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+    try {
+        threads_.emplace(threadId, std::move(thread));
+    } catch (...) {
+        static_cast<void>(memory_->write32(
+            tebAddress + kGuestTeb32ThreadLocalStoragePointerOffset, 0U));
+        for (const auto allocated : thread.blocks) {
+            releaseGuestBlock(allocated);
+        }
+        releaseGuestBlock(thread.tlsArrayAddress);
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+    return true;
+}
+
+void GuestStaticTlsManager32::releaseThread(
+    std::uint32_t threadId) noexcept {
+    const auto found = threads_.find(threadId);
+    if (found == threads_.end()) {
+        return;
+    }
+    auto& thread = found->second;
+    if (memory_ != nullptr && thread.tebAddress != 0U) {
+        static_cast<void>(memory_->write32(
+            thread.tebAddress +
+                kGuestTeb32ThreadLocalStoragePointerOffset,
+            0U));
+    }
+    for (const auto block : thread.blocks) {
+        releaseGuestBlock(block);
+    }
+    releaseGuestBlock(thread.tlsArrayAddress);
+    threads_.erase(found);
+}
+
+bool GuestStaticTlsManager32::registerModule(
+    std::uint32_t imageBase,
+    const pe::TlsDirectory32& directory,
+    std::uint32_t& index,
+    std::uint32_t& error) {
+    index = 0xFFFFFFFFU;
+    error = 0U;
+    if (memory_ == nullptr || imageBase == 0U ||
+        directory.addressOfIndexRva == 0U) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+    for (const auto& module : modules_) {
+        if (module.active && module.imageBase == imageBase) {
+            index = module.index;
+            return true;
+        }
+    }
+
+    const auto totalSize64 =
+        static_cast<std::uint64_t>(directory.rawDataSize) +
+        directory.zeroFillSize;
+    const auto indexAddress64 =
+        static_cast<std::uint64_t>(imageBase) +
+        directory.addressOfIndexRva;
+    const auto rawAddress64 =
+        static_cast<std::uint64_t>(imageBase) +
+        directory.rawDataRva;
+    if (totalSize64 > kGuestStaticTlsMaximumBlockBytes32 ||
+        totalSize64 > std::numeric_limits<std::uint32_t>::max() ||
+        indexAddress64 > std::numeric_limits<std::uint32_t>::max() ||
+        (directory.rawDataSize != 0U &&
+         (rawAddress64 > std::numeric_limits<std::uint32_t>::max() ||
+          !memory_->canRead(
+              static_cast<std::uint32_t>(rawAddress64),
+              directory.rawDataSize))) ||
+        !memory_->canWrite(static_cast<std::uint32_t>(indexAddress64), 4U)) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    std::size_t freeSlot = modules_.size();
+    for (std::size_t slot = 0U; slot < modules_.size(); ++slot) {
+        if (!modules_[slot].active) {
+            freeSlot = slot;
+            break;
+        }
+    }
+    if (freeSlot == modules_.size()) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+
+    Module pending{};
+    pending.imageBase = imageBase;
+    pending.indexAddress = static_cast<std::uint32_t>(indexAddress64);
+    pending.index = static_cast<std::uint32_t>(freeSlot);
+    pending.active = true;
+    try {
+        pending.initialData.assign(
+            static_cast<std::size_t>(totalSize64), 0U);
+    } catch (...) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+    if (directory.rawDataSize != 0U) {
+        std::span<std::uint8_t> rawDestination(
+            pending.initialData.data(), directory.rawDataSize);
+        if (!memory_->readBytes(
+                static_cast<std::uint32_t>(rawAddress64), rawDestination)) {
+            error = kGuestErrorInvalidParameter;
+            return false;
+        }
+    }
+
+    std::vector<PendingThreadAllocation> allocations;
+    try {
+        allocations.reserve(threads_.size());
+    } catch (...) {
+        error = kGuestErrorNotEnoughMemory;
+        return false;
+    }
+
+    const auto rollback = [this, freeSlot, &allocations]() noexcept {
+        for (const auto& allocation : allocations) {
+            const auto thread = threads_.find(allocation.threadId);
+            if (thread != threads_.end()) {
+                if (memory_ != nullptr && allocation.tlsArrayAddress != 0U) {
+                    static_cast<void>(memory_->write32(
+                        allocation.tlsArrayAddress +
+                            static_cast<std::uint32_t>(freeSlot * 4U),
+                        0U));
+                }
+            }
+            releaseGuestBlock(allocation.blockAddress);
+            if (allocation.createdArray) {
+                if (thread != threads_.end()) {
+                    if (memory_ != nullptr) {
+                        static_cast<void>(memory_->write32(
+                            thread->second.tebAddress +
+                                kGuestTeb32ThreadLocalStoragePointerOffset,
+                            0U));
+                    }
+                }
+                releaseGuestBlock(allocation.tlsArrayAddress);
+            }
+        }
+    };
+
+    for (const auto& [threadId, thread] : threads_) {
+        std::uint32_t tlsArray = thread.tlsArrayAddress;
+        const bool createdArray = tlsArray == 0U;
+        if (createdArray &&
+            !allocateGuestBlock(
+                static_cast<std::uint32_t>(
+                    kGuestStaticTlsMaximumModules32 * sizeof(std::uint32_t)),
+                tlsArray)) {
+            rollback();
+            error = kGuestErrorNotEnoughMemory;
+            return false;
+        }
+        std::uint32_t block = 0U;
+        if (!allocateGuestBlock(
+                static_cast<std::uint32_t>(pending.initialData.size()), block) ||
+            !memory_->writeBytes(block, pending.initialData) ||
+            !memory_->write32(
+                tlsArray + static_cast<std::uint32_t>(freeSlot * 4U), block)) {
+            releaseGuestBlock(block);
+            if (createdArray) {
+                releaseGuestBlock(tlsArray);
+            }
+            rollback();
+            error = kGuestErrorNotEnoughMemory;
+            return false;
+        }
+        allocations.push_back(PendingThreadAllocation{
+            threadId, tlsArray, block, createdArray});
+    }
+
+    if (!memory_->write32(
+            pending.indexAddress, static_cast<std::uint32_t>(freeSlot))) {
+        rollback();
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    modules_[freeSlot] = std::move(pending);
+    for (const auto& allocation : allocations) {
+        auto thread = threads_.find(allocation.threadId);
+        if (thread == threads_.end()) {
+            continue;
+        }
+        thread->second.tlsArrayAddress = allocation.tlsArrayAddress;
+        thread->second.blocks[freeSlot] = allocation.blockAddress;
+        if (allocation.createdArray) {
+            static_cast<void>(memory_->write32(
+                thread->second.tebAddress +
+                    kGuestTeb32ThreadLocalStoragePointerOffset,
+                allocation.tlsArrayAddress));
+        }
+    }
+    index = static_cast<std::uint32_t>(freeSlot);
+    return true;
+}
+
+bool GuestStaticTlsManager32::unregisterModule(
+    std::uint32_t imageBase,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    auto module = std::find_if(
+        modules_.begin(), modules_.end(),
+        [imageBase](const Module& candidate) {
+            return candidate.active && candidate.imageBase == imageBase;
+        });
+    if (module == modules_.end()) {
+        return true;
+    }
+    if (memory_ != nullptr && module->indexAddress != 0U &&
+        !memory_->write32(module->indexAddress, 0U)) {
+        error = kGuestErrorInvalidParameter;
+        return false;
+    }
+
+    const auto slot = module->index;
+    for (auto& [threadId, thread] : threads_) {
+        static_cast<void>(threadId);
+        if (thread.tlsArrayAddress != 0U) {
+            static_cast<void>(memory_->write32(
+                thread.tlsArrayAddress + slot * 4U, 0U));
+        }
+        releaseGuestBlock(thread.blocks[slot]);
+        thread.blocks[slot] = 0U;
+    }
+    *module = Module{};
+    return true;
+}
+
+void GuestStaticTlsManager32::clear() noexcept {
+    for (auto thread = threads_.begin(); thread != threads_.end();) {
+        const auto id = thread->first;
+        ++thread;
+        releaseThread(id);
+    }
+    for (auto& module : modules_) {
+        if (module.active && memory_ != nullptr &&
+            module.indexAddress != 0U) {
+            static_cast<void>(memory_->write32(module.indexAddress, 0U));
+        }
+        module = Module{};
+    }
+}
+
+std::uint32_t GuestStaticTlsManager32::threadTlsArrayAddress(
+    std::uint32_t threadId) const noexcept {
+    const auto found = threads_.find(threadId);
+    return found == threads_.end() ? 0U : found->second.tlsArrayAddress;
+}
+
+std::uint32_t GuestStaticTlsManager32::threadTlsBlockAddress(
+    std::uint32_t threadId,
+    std::uint32_t moduleImageBase) const noexcept {
+    const auto thread = threads_.find(threadId);
+    if (thread == threads_.end()) {
+        return 0U;
+    }
+    const auto slot = std::find_if(
+        modules_.begin(), modules_.end(),
+        [moduleImageBase](const Module& module) {
+            return module.active && module.imageBase == moduleImageBase;
+        });
+    if (slot == modules_.end()) {
+        return 0U;
+    }
+    return thread->second.blocks[
+        static_cast<std::size_t>(slot - modules_.begin())];
+}
+
+std::uint32_t GuestStaticTlsManager32::moduleTlsIndex(
+    std::uint32_t moduleImageBase) const noexcept {
+    const auto module = std::find_if(
+        modules_.begin(), modules_.end(),
+        [moduleImageBase](const Module& candidate) {
+            return candidate.active && candidate.imageBase == moduleImageBase;
+        });
+    return module == modules_.end() ? 0xFFFFFFFFU : module->index;
+}
+
 GuestProcessRuntime32::GuestProcessRuntime32(
     cpu::Memory32& memory,
     cpu::Stack32& primaryStack,
@@ -25,6 +409,7 @@ GuestProcessRuntime32::GuestProcessRuntime32(
       environment_(options.processId, options.primaryThreadId),
       memoryManager_(memory, options.memoryAllocationBase,
                      options.processEnvironment.processHeapAddress),
+      staticTlsManager_(memory, memoryManager_),
       processManager_(options.processId),
       threadScheduler_(
           memory, dispatcher_, executableRegions, options.primaryThreadId,
@@ -62,6 +447,12 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                     environment_.releaseThreadContext(threadId);
                     return false;
                 }
+                if (!staticTlsManager_.registerThread(
+                        threadId, tebAddress, error)) {
+                    processEnvironment_.releaseThreadTeb(threadId);
+                    environment_.releaseThreadContext(threadId);
+                    return false;
+                }
                 if (!threadScheduler_.setThreadFsBase(threadId, tebAddress)) {
                     processEnvironment_.releaseThreadTeb(threadId);
                     environment_.releaseThreadContext(threadId);
@@ -78,6 +469,7 @@ GuestProcessRuntime32::GuestProcessRuntime32(
         });
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
+            staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
         });
@@ -95,6 +487,7 @@ GuestProcessRuntime32::~GuestProcessRuntime32() {
     threadScheduler_.setThreadTerminatedCallback({});
     threadScheduler_.setTlsValueChangedCallback({});
     environment_.setLastErrorChangedCallback({});
+    staticTlsManager_.clear();
 }
 
 bool GuestProcessRuntime32::fail(std::string message) {
@@ -219,6 +612,7 @@ bool GuestProcessRuntime32::initialize() {
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
             syncObjects_.abandonMutexesOwnedBy(threadId);
+            staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
         });
@@ -281,6 +675,18 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         result.error = "Could not initialize the guest process environment (Win32 error " +
             std::to_string(environmentError) + ")";
         return result;
+    }
+    if (addressSpace.mainTlsDirectory().present) {
+        std::uint32_t staticTlsIndex = 0xFFFFFFFFU;
+        if (!staticTlsManager_.registerModule(
+                addressSpace.mainImage().imageBase,
+                addressSpace.mainTlsDirectory().tls,
+                staticTlsIndex, environmentError)) {
+            result.error =
+                "Could not initialize the main executable static TLS (Win32 error " +
+                std::to_string(environmentError) + ")";
+            return result;
+        }
     }
     result = addressSpace.loadDependenciesAndBindImports(
         *fileSystem_, moduleManager_, executablePath, registry_);
@@ -501,8 +907,12 @@ bool GuestProcessRuntime32::initializeProcessEnvironment(
         processEnvironment_.threadTebAddress(threadScheduler_.primaryThreadId());
     if (primaryTeb == 0U ||
         !threadScheduler_.setThreadFsBase(
-            threadScheduler_.primaryThreadId(), primaryTeb)) {
-        error = kWin32ErrorInvalidParameter;
+            threadScheduler_.primaryThreadId(), primaryTeb) ||
+        !staticTlsManager_.registerThread(
+            threadScheduler_.primaryThreadId(), primaryTeb, error)) {
+        if (error == 0U) {
+            error = kWin32ErrorInvalidParameter;
+        }
         return false;
     }
     return true;
@@ -532,7 +942,15 @@ bool GuestProcessRuntime32::releaseMainExecutableDependencies(
         error = kWin32ErrorInvalidParameter;
         return false;
     }
-    return addressSpace.releaseImportedDependencies(moduleManager_, error);
+    if (!addressSpace.releaseImportedDependencies(
+            moduleManager_, error)) {
+        return false;
+    }
+    if (!staticTlsManager_.unregisterModule(
+            addressSpace.mainImage().imageBase, error)) {
+        return false;
+    }
+    return true;
 }
 
 bool GuestProcessRuntime32::initialized() const noexcept {
