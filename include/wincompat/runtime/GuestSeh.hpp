@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace wincompat::runtime {
@@ -147,6 +148,7 @@ enum class GuestSehHandlerInvokeStatus32 {
     invalidExceptionPacket,
     invalidCodeRegions,
     stackFault,
+    guestMemoryFault,
     executionFailed,
     instructionLimit,
     invalidDisposition
@@ -162,6 +164,7 @@ struct GuestSehHandlerInvokeResult32 {
     std::uint32_t dispatcherStateAddress{0U};
     cpu::CpuState32 state{};
     std::uint64_t instructionsExecuted{0U};
+    std::optional<cpu::MemoryAccessFault32> memoryFault;
     std::string error;
 
     [[nodiscard]] bool succeeded() const noexcept {

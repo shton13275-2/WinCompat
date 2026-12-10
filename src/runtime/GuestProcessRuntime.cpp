@@ -1400,9 +1400,19 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
 
                 if (!invocation.succeeded()) {
                     execution.state = invocation.state;
-                    execution.reason = cpu::StopReason::apiDispatchFailed;
-                    execution.error =
-                        "Guest SEH handler invocation failed: " + invocation.error;
+                    if (invocation.status ==
+                            GuestSehHandlerInvokeStatus32::guestMemoryFault &&
+                        invocation.memoryFault.has_value()) {
+                        execution.reason = cpu::StopReason::memoryAccessViolation;
+                        execution.memoryFault = invocation.memoryFault;
+                        execution.error =
+                            "Nested guest memory access violation inside an SEH handler: " +
+                            invocation.error;
+                    } else {
+                        execution.reason = cpu::StopReason::apiDispatchFailed;
+                        execution.error =
+                            "Guest SEH handler invocation failed: " + invocation.error;
+                    }
                     handlerFailed = true;
                     break;
                 }

@@ -484,6 +484,28 @@ int main() {
                 handlerStack.stackPointer() == handlerStack.top(),
             "bounds handler execution and restores the guest stack on exhaustion");
 
+        const std::array<std::uint8_t, 6U> faultingHandler{
+            0x8BU, 0x05U, 0xEFU, 0xBEU, 0xADU, 0xDEU // mov eax, [0xDEADBEEF]
+        };
+        ok &= expect(
+            installHandlerCode(faultingHandler.data(), faultingHandler.size()),
+            "installs a handler that faults on a guest memory read");
+        const auto faultingInvocation =
+            wincompat::runtime::invokeGuestSehHandler32(
+                memory, handlerStack, teb, activeChain.frames[0], packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 100U);
+        ok &= expect(
+            faultingInvocation.status ==
+                    wincompat::runtime::GuestSehHandlerInvokeStatus32::guestMemoryFault &&
+                faultingInvocation.memoryFault.has_value() &&
+                faultingInvocation.memoryFault->instructionAddress == codeBase + 0x10U &&
+                faultingInvocation.memoryFault->faultAddress == 0xDEADBEEFU &&
+                faultingInvocation.memoryFault->access ==
+                    wincompat::cpu::MemoryAccessKind32::read &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "preserves a handler-side access violation and restores its call stack");
+
         // Unwind from the inner frame to the outer frame. The inner handler
         // must see EXCEPTION_UNWINDING and return ContinueSearch.
         ok &= expect(
