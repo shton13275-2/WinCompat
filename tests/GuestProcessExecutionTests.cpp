@@ -370,7 +370,7 @@ int main() {
             0x8BU, 0x44U, 0x24U, 0x04U,             // mov eax, [esp+4] (EXCEPTION_RECORD*)
             0x8BU, 0x40U, 0x04U,                    // mov eax, [eax+4] (ExceptionFlags)
             0x85U, 0xC0U,                              // test eax, eax (any exception flags?)
-            0x74U, 0x18U,                            // jz original exception path
+            0x74U, 0x17U,                            // jz original exception path
             0x8BU, 0x44U, 0x24U, 0x0CU,             // mov eax, [esp+12] (CONTEXT*)
             0xBBU, 0x06U, 0x11U, 0x40U, 0x00U,     // mov ebx, firstHandlerAddress+6
             0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U, // mov [eax+184], ebx (resume first handler)
