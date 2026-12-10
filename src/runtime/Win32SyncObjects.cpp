@@ -628,9 +628,9 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
     }
 
     constexpr std::array<const char*, kSyncObjectWin32ApiCount> names{
-        "CreateEventA", "SetEvent", "ResetEvent",
-        "CreateMutexA", "ReleaseMutex",
-        "CreateSemaphoreA", "ReleaseSemaphore",
+        "CreateEventA", "CreateEventW", "SetEvent", "ResetEvent",
+        "CreateMutexA", "CreateMutexW", "ReleaseMutex",
+        "CreateSemaphoreA", "CreateSemaphoreW", "ReleaseSemaphore",
         "InitializeCriticalSection", "InitializeCriticalSectionAndSpinCount",
         "EnterCriticalSection", "TryEnterCriticalSection",
         "LeaveCriticalSection", "DeleteCriticalSection"
@@ -1003,11 +1003,14 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
 
     const std::array<Definition, kSyncObjectWin32ApiCount> definitions{{
         {"CreateEventA", 16U, createEvent},
+        {"CreateEventW", 16U, createEvent},
         {"SetEvent", 4U, setEvent},
         {"ResetEvent", 4U, resetEvent},
         {"CreateMutexA", 12U, createMutex},
+        {"CreateMutexW", 12U, createMutex},
         {"ReleaseMutex", 4U, releaseMutex},
         {"CreateSemaphoreA", 16U, createSemaphore},
+        {"CreateSemaphoreW", 16U, createSemaphore},
         {"ReleaseSemaphore", 12U, releaseSemaphore},
         {"InitializeCriticalSection", 4U, initializeCriticalSection},
         {"InitializeCriticalSectionAndSpinCount", 8U,

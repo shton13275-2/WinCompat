@@ -186,18 +186,21 @@ int main() {
     const auto events = wincompat::runtime::registerSyncObjectWin32Apis(
         registry, dispatcher, memory, environment, syncObjects,
         kEventThunkBase, &scheduler);
-    ok &= expect(events.success && events.apiCount == 13U,
+    ok &= expect(events.success && events.apiCount == 16U,
                  "registers event, mutex, semaphore and critical section APIs");
 
     const auto createEvent = resolveAddress(registry, "CreateEventA");
+    const auto createEventW = resolveAddress(registry, "CreateEventW");
     const auto setEvent = resolveAddress(registry, "SetEvent");
     const auto resetEvent = resolveAddress(registry, "ResetEvent");
     const auto waitForObject = resolveAddress(registry, "WaitForSingleObject");
     const auto createThread = resolveAddress(registry, "CreateThread");
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
     const auto createMutex = resolveAddress(registry, "CreateMutexA");
+    const auto createMutexW = resolveAddress(registry, "CreateMutexW");
     const auto releaseMutex = resolveAddress(registry, "ReleaseMutex");
     const auto createSemaphore = resolveAddress(registry, "CreateSemaphoreA");
+    const auto createSemaphoreW = resolveAddress(registry, "CreateSemaphoreW");
     const auto releaseSemaphore = resolveAddress(registry, "ReleaseSemaphore");
     const auto initializeCriticalSection =
         resolveAddress(registry, "InitializeCriticalSection");
@@ -211,10 +214,12 @@ int main() {
         resolveAddress(registry, "LeaveCriticalSection");
     const auto deleteCriticalSection =
         resolveAddress(registry, "DeleteCriticalSection");
-    ok &= expect(createEvent != 0U && setEvent != 0U && resetEvent != 0U &&
+    ok &= expect(createEvent != 0U && createEventW != 0U &&
+                     setEvent != 0U && resetEvent != 0U &&
                      waitForObject != 0U && createThread != 0U &&
                      closeHandle != 0U && createMutex != 0U &&
-                     releaseMutex != 0U && createSemaphore != 0U &&
+                     createMutexW != 0U && releaseMutex != 0U &&
+                     createSemaphore != 0U && createSemaphoreW != 0U &&
                      releaseSemaphore != 0U &&
                      initializeCriticalSection != 0U &&
                      initializeCriticalSectionAndSpinCount != 0U &&
@@ -727,6 +732,58 @@ int main() {
     result = invoke(memory, callerStack, dispatcher, closeHandle, {ownedMutex});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "CloseHandle closes mutex objects through shared routing");
+
+    // The Unicode creation APIs share the same handle semantics. Null names
+    // are supported; named objects and security attributes remain unsupported.
+    result = invoke(
+        memory, callerStack, dispatcher, createEventW, {0U, 1U, 1U, 0U});
+    const auto unicodeEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && unicodeEvent != 0U,
+                 "CreateEventW creates an initially signaled manual-reset event");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject, {unicodeEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "WaitForSingleObject waits on a CreateEventW handle");
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {unicodeEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "CloseHandle closes a CreateEventW handle");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createMutexW, {0U, 0U, 0U});
+    const auto unicodeMutex = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && unicodeMutex != 0U,
+                 "CreateMutexW creates an unowned mutex");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject, {unicodeMutex, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "WaitForSingleObject acquires a CreateMutexW handle");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseMutex, {unicodeMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "ReleaseMutex releases a CreateMutexW handle");
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {unicodeMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "CloseHandle closes a CreateMutexW handle");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createSemaphoreW, {0U, 1U, 2U, 0U});
+    const auto unicodeSemaphore = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && unicodeSemaphore != 0U,
+                 "CreateSemaphoreW creates a counting semaphore");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject, {unicodeSemaphore, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "WaitForSingleObject consumes a CreateSemaphoreW permit");
+    result = invoke(
+        memory, callerStack, dispatcher, closeHandle, {unicodeSemaphore});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "CloseHandle closes a CreateSemaphoreW handle");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

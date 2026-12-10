@@ -11,7 +11,7 @@ namespace wincompat::runtime {
 
 class GuestThreadScheduler32;
 
-inline constexpr std::size_t kSyncObjectWin32ApiCount = 13U;
+inline constexpr std::size_t kSyncObjectWin32ApiCount = 16U;
 inline constexpr std::uint32_t kEventErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kEventErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kEventErrorNotEnoughMemory = 8U;
