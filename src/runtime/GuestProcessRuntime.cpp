@@ -14,6 +14,8 @@ constexpr std::uint32_t kWin32ErrorDllInitFailed = 1114U;
 constexpr std::uint32_t kWin32ErrorBusy = 170U;
 constexpr std::uint32_t kDllProcessDetach = 0U;
 constexpr std::uint32_t kDllProcessAttach = 1U;
+constexpr std::uint32_t kDllThreadAttach = 2U;
+constexpr std::uint32_t kDllThreadDetach = 3U;
 constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 
 } // namespace
@@ -474,9 +476,21 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                 environmentThreadSwitched = true;
                 const bool dllAttachSucceeded =
                     moduleManager_.notifyThreadAttached(threadId, error);
+                const bool mainTlsAttachSucceeded =
+                    dllAttachSucceeded && mainExecutableAddressSpace_ != nullptr &&
+                            mainTlsCallbacksInitialized_
+                        ? runMainTlsCallbacks(
+                              *mainExecutableAddressSpace_,
+                              kDllThreadAttach, threadId, error)
+                        : dllAttachSucceeded;
+                if (dllAttachSucceeded && !mainTlsAttachSucceeded) {
+                    // The DLL notifications were delivered first. Undo them
+                    // if the main EXE's TLS callbacks could not complete.
+                    moduleManager_.notifyThreadDetached(threadId);
+                }
                 environment_.setThreadId(previousThreadId);
                 environmentThreadSwitched = false;
-                if (!dllAttachSucceeded) {
+                if (!dllAttachSucceeded || !mainTlsAttachSucceeded) {
                     staticTlsManager_.releaseThread(threadId);
                     processEnvironment_.releaseThreadTeb(threadId);
                     environment_.releaseThreadContext(threadId);
@@ -504,6 +518,15 @@ GuestProcessRuntime32::GuestProcessRuntime32(
             // Process termination uses DLL_PROCESS_DETACH rather than
             // per-thread DLL_THREAD_DETACH notifications.
             if (!dispatcher_.processTerminationRequested()) {
+                if (mainExecutableAddressSpace_ != nullptr &&
+                    mainTlsCallbacksInitialized_) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runMainTlsCallbacks(
+                        *mainExecutableAddressSpace_, kDllThreadDetach,
+                        threadId, ignoredError));
+                }
+                // Main EXE callbacks were attached after DLL callbacks, so
+                // detach the EXE first and DLLs second.
                 moduleManager_.notifyThreadDetached(threadId);
             }
             environment_.setThreadId(previousThreadId);
@@ -656,6 +679,15 @@ bool GuestProcessRuntime32::initialize() {
             // Process termination uses DLL_PROCESS_DETACH rather than
             // per-thread DLL_THREAD_DETACH notifications.
             if (!dispatcher_.processTerminationRequested()) {
+                if (mainExecutableAddressSpace_ != nullptr &&
+                    mainTlsCallbacksInitialized_) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runMainTlsCallbacks(
+                        *mainExecutableAddressSpace_, kDllThreadDetach,
+                        threadId, ignoredError));
+                }
+                // Main EXE callbacks were attached after DLL callbacks, so
+                // detach the EXE first and DLLs second.
                 moduleManager_.notifyThreadDetached(threadId);
             }
             environment_.setThreadId(previousThreadId);
@@ -716,7 +748,9 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
     if (memory_ == nullptr || primaryStack_ == nullptr ||
         fileSystem_ == nullptr ||
         &addressSpace.memory() != memory_ ||
-        addressSpace.primaryStack() != primaryStack_) {
+        addressSpace.primaryStack() != primaryStack_ ||
+        (mainExecutableAddressSpace_ != nullptr &&
+         mainExecutableAddressSpace_ != &addressSpace)) {
         result.error =
             "Main executable address space does not belong to this process runtime";
         return result;
@@ -751,6 +785,7 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         return result;
     }
     if (processEnvironment_.loaderDataInitialized()) {
+        mainExecutableAddressSpace_ = &addressSpace;
         return result;
     }
 
@@ -803,6 +838,7 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
         }
         mainExecutableLoaderModule_ = std::move(mainModule);
         mainExecutableLoaderModuleSet_ = true;
+        mainExecutableAddressSpace_ = &addressSpace;
         loaderDataRefreshError_ = 0U;
     } catch (...) {
         result.valid = false;
@@ -903,11 +939,33 @@ bool GuestProcessRuntime32::prepareCpuStateForCurrentThread(
 bool GuestProcessRuntime32::runMainTlsCallbacks(
     GuestProcessAddressSpace32& addressSpace,
     std::uint32_t reason,
+    std::uint32_t threadId,
     std::uint32_t& error) {
     error = 0U;
-    if (reason != kDllProcessAttach && reason != kDllProcessDetach) {
+    const bool processNotification =
+        reason == kDllProcessAttach || reason == kDllProcessDetach;
+    const bool threadAttach = reason == kDllThreadAttach;
+    const bool threadDetach = reason == kDllThreadDetach;
+    if (!processNotification && !threadAttach && !threadDetach) {
         error = kWin32ErrorInvalidParameter;
         return false;
+    }
+
+    const auto primaryThreadId = threadScheduler_.primaryThreadId();
+    if (threadId == 0U ||
+        (processNotification && threadId != primaryThreadId)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    // Windows does not send THREAD_ATTACH/THREAD_DETACH to the process's
+    // initial thread. Its TLS callbacks receive PROCESS_ATTACH/PROCESS_DETACH.
+    if ((threadAttach || threadDetach) && threadId == primaryThreadId) {
+        return true;
+    }
+    if (threadAttach && !mainTlsCallbacksInitialized_) {
+        // The main image has not completed PROCESS_ATTACH yet.
+        return true;
     }
 
     const auto& tlsDirectory = addressSpace.mainTlsDirectory();
@@ -918,7 +976,7 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
     if (!tlsDirectory.present || tlsDirectory.tls.callbackRvas.empty()) {
         if (reason == kDllProcessAttach) {
             mainTlsCallbacksInitialized_ = true;
-        } else {
+        } else if (reason == kDllProcessDetach) {
             mainTlsCallbacksInitialized_ = false;
             mainTlsAttachedCallbackCount_ = 0U;
             mainTlsDetachedCallbackCount_ = 0U;
@@ -927,12 +985,14 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
     }
 
     const auto& callbacks = tlsDirectory.tls.callbackRvas;
-    if (mainTlsAttachedCallbackCount_ > callbacks.size()) {
+    if (processNotification &&
+        mainTlsAttachedCallbackCount_ > callbacks.size()) {
         error = kWin32ErrorDllInitFailed;
         return false;
     }
     if (reason == kDllProcessAttach &&
-        (mainTlsCallbacksInitialized_ || mainTlsAttachedCallbackCount_ != 0U)) {
+        (mainTlsCallbacksInitialized_ ||
+         mainTlsAttachedCallbackCount_ != 0U)) {
         error = kWin32ErrorBusy;
         return false;
     }
@@ -942,8 +1002,23 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         mainTlsCallbacksInitialized_ = false;
         return true;
     }
-    if (memory_ == nullptr || primaryStack_ == nullptr ||
-        !primaryStack_->valid() || !processEnvironment_.initialized() ||
+    if (threadAttach && mainTlsAttachedThreads_.contains(threadId)) {
+        error = kWin32ErrorBusy;
+        return false;
+    }
+    if (threadDetach && !mainTlsAttachedThreads_.contains(threadId)) {
+        return true;
+    }
+
+    auto* callbackStack = threadId == primaryThreadId
+        ? primaryStack_
+        : threadScheduler_.threadStack(threadId);
+    const auto tebAddress =
+        processEnvironment_.threadTebAddress(threadId);
+    if (memory_ == nullptr || callbackStack == nullptr ||
+        !callbackStack->valid() ||
+        !callbackStack->usesMemory(*memory_) ||
+        tebAddress == 0U || !processEnvironment_.initialized() ||
         dispatcher_.processTerminationRequested()) {
         error = kWin32ErrorInvalidParameter;
         return false;
@@ -997,7 +1072,8 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         }
     }
 
-    const auto invokeCallback = [this, &addressSpace, &executableRegions](
+    const auto invokeCallback = [
+        this, &addressSpace, &executableRegions, callbackStack, tebAddress](
         std::uint32_t callbackRva,
         std::uint32_t callbackReason) {
         const auto callbackAddress64 =
@@ -1008,14 +1084,14 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         }
         const auto callbackAddress =
             static_cast<std::uint32_t>(callbackAddress64);
-        const auto savedStackPointer = primaryStack_->stackPointer();
+        const auto savedStackPointer = callbackStack->stackPointer();
         const auto imageBase = addressSpace.mainImage().imageBase;
-        if (!primaryStack_->push32(0U) ||
-            !primaryStack_->push32(callbackReason) ||
-            !primaryStack_->push32(imageBase) ||
-            !primaryStack_->push32(kGuestMainExecutableReturnAddress32)) {
+        if (!callbackStack->push32(0U) ||
+            !callbackStack->push32(callbackReason) ||
+            !callbackStack->push32(imageBase) ||
+            !callbackStack->push32(kGuestMainExecutableReturnAddress32)) {
             static_cast<void>(
-                primaryStack_->setStackPointer(savedStackPointer));
+                callbackStack->setStackPointer(savedStackPointer));
             return false;
         }
 
@@ -1023,31 +1099,24 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         callbackState.eip = callbackAddress;
         callbackState.registers[
             static_cast<std::size_t>(cpu::Register32::esp)] =
-            primaryStack_->stackPointer();
-        const auto tebAddress = processEnvironment_.threadTebAddress(
-            threadScheduler_.primaryThreadId());
-        if (tebAddress == 0U) {
-            static_cast<void>(
-                primaryStack_->setStackPointer(savedStackPointer));
-            return false;
-        }
+            callbackStack->stackPointer();
         callbackState.fsBase = tebAddress;
 
         cpu::ExecutionResult execution{};
         try {
             execution = run32WithApiDispatch(
-                *memory_, *primaryStack_, executableRegions, callbackState,
+                *memory_, *callbackStack, executableRegions, callbackState,
                 dispatcher_, kGuestMainExecutableReturnAddress32,
                 options_.dllEntryInstructionLimit);
         } catch (...) {
             static_cast<void>(
-                primaryStack_->setStackPointer(savedStackPointer));
+                callbackStack->setStackPointer(savedStackPointer));
             return false;
         }
 
-        const auto finalStackPointer = primaryStack_->stackPointer();
+        const auto finalStackPointer = callbackStack->stackPointer();
         const bool stackRestored =
-            primaryStack_->setStackPointer(savedStackPointer);
+            callbackStack->setStackPointer(savedStackPointer);
         return execution.completed() &&
             execution.state.eip == kGuestMainExecutableReturnAddress32 &&
             finalStackPointer == savedStackPointer && stackRestored &&
@@ -1059,20 +1128,24 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
              index < callbacks.size(); ++index) {
             if (!invokeCallback(callbacks[index], kDllProcessAttach)) {
                 error = kWin32ErrorDllInitFailed;
-                // Undo callbacks that already accepted PROCESS_ATTACH, in
-                // reverse order. Keep the count for any detach that fails.
-                while (mainTlsAttachedCallbackCount_ > 0U) {
-                    const auto rollbackIndex =
-                        mainTlsAttachedCallbackCount_ - 1U;
+                // TLS callbacks are invoked in callback-array order for every
+                // reason, including rollback after a failed PROCESS_ATTACH.
+                mainTlsDetachedCallbackCount_ = 0U;
+                while (mainTlsDetachedCallbackCount_ <
+                       mainTlsAttachedCallbackCount_) {
+                    const auto rollbackIndex = mainTlsDetachedCallbackCount_;
                     if (!invokeCallback(
                             callbacks[rollbackIndex], kDllProcessDetach)) {
                         break;
                     }
-                    --mainTlsAttachedCallbackCount_;
+                    ++mainTlsDetachedCallbackCount_;
                 }
-                mainTlsDetachedCallbackCount_ = 0U;
-                mainTlsCallbacksInitialized_ =
-                    mainTlsAttachedCallbackCount_ == callbacks.size();
+                if (mainTlsDetachedCallbackCount_ ==
+                    mainTlsAttachedCallbackCount_) {
+                    mainTlsAttachedCallbackCount_ = 0U;
+                    mainTlsDetachedCallbackCount_ = 0U;
+                }
+                mainTlsCallbacksInitialized_ = false;
                 return false;
             }
             ++mainTlsAttachedCallbackCount_;
@@ -1082,22 +1155,66 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         return true;
     }
 
-    // The PE TLS callback array defines callback order for every reason,
-    // including PROCESS_DETACH. Remember progress so a failed detach can resume
-    // at the first callback that has not yet received its notification.
-    while (mainTlsDetachedCallbackCount_ <
-           mainTlsAttachedCallbackCount_) {
-        const auto callbackIndex = mainTlsDetachedCallbackCount_;
-        if (!invokeCallback(
-                callbacks[callbackIndex], kDllProcessDetach)) {
-            error = kWin32ErrorDllInitFailed;
+    if (reason == kDllProcessDetach) {
+        // The PE callback array specifies invocation order for detach too.
+        while (mainTlsDetachedCallbackCount_ <
+               mainTlsAttachedCallbackCount_) {
+            const auto callbackIndex = mainTlsDetachedCallbackCount_;
+            if (!invokeCallback(
+                    callbacks[callbackIndex], kDllProcessDetach)) {
+                error = kWin32ErrorDllInitFailed;
+                return false;
+            }
+            ++mainTlsDetachedCallbackCount_;
+        }
+        mainTlsAttachedCallbackCount_ = 0U;
+        mainTlsDetachedCallbackCount_ = 0U;
+        mainTlsCallbacksInitialized_ = false;
+        return true;
+    }
+
+    if (threadAttach) {
+        std::size_t completedCallbacks = 0U;
+        for (; completedCallbacks < callbacks.size(); ++completedCallbacks) {
+            if (!invokeCallback(
+                    callbacks[completedCallbacks], kDllThreadAttach)) {
+                error = kWin32ErrorDllInitFailed;
+                break;
+            }
+        }
+        if (completedCallbacks != callbacks.size()) {
+            // Undo the callbacks that completed before the failed callback.
+            for (std::size_t index = 0U;
+                 index < completedCallbacks; ++index) {
+                static_cast<void>(
+                    invokeCallback(callbacks[index], kDllThreadDetach));
+            }
             return false;
         }
-        ++mainTlsDetachedCallbackCount_;
+        try {
+            mainTlsAttachedThreads_.insert(threadId);
+        } catch (...) {
+            for (const auto callbackRva : callbacks) {
+                static_cast<void>(
+                    invokeCallback(callbackRva, kDllThreadDetach));
+            }
+            error = kWin32ErrorNotEnoughMemory;
+            return false;
+        }
+        return true;
     }
-    mainTlsAttachedCallbackCount_ = 0U;
-    mainTlsDetachedCallbackCount_ = 0U;
-    mainTlsCallbacksInitialized_ = false;
+
+    bool detached = true;
+    for (const auto callbackRva : callbacks) {
+        if (!invokeCallback(callbackRva, kDllThreadDetach)) {
+            detached = false;
+        }
+    }
+    mainTlsAttachedThreads_.erase(threadId);
+    if (!detached) {
+        error = kWin32ErrorDllInitFailed;
+        return false;
+    }
     return true;
 }
 
@@ -1182,7 +1299,8 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
         mainExecutionAttempted_ = true;
         std::uint32_t tlsCallbackError = 0U;
         if (!runMainTlsCallbacks(
-                addressSpace, kDllProcessAttach, tlsCallbackError)) {
+                addressSpace, kDllProcessAttach,
+                threadScheduler_.primaryThreadId(), tlsCallbackError)) {
             return failure(
                 initialState, cpu::StopReason::apiDispatchFailed,
                 "Main EXE TLS process-attach callback failed (Win32 error " +
@@ -1240,16 +1358,31 @@ bool GuestProcessRuntime32::releaseMainExecutableDependencies(
         error = kWin32ErrorInvalidParameter;
         return false;
     }
+    if (!mainTlsAttachedThreads_.empty()) {
+        if (!dispatcher_.processTerminationRequested()) {
+            error = kWin32ErrorBusy;
+            return false;
+        }
+        // Process shutdown does not send per-thread detach notifications.
+        mainTlsAttachedThreads_.clear();
+    }
     if (!runMainTlsCallbacks(
-            addressSpace, kDllProcessDetach, error)) {
+            addressSpace, kDllProcessDetach,
+            threadScheduler_.primaryThreadId(), error)) {
         return false;
     }
     if (!addressSpace.releaseImportedDependencies(
             moduleManager_, error)) {
         return false;
     }
-    return staticTlsManager_.unregisterModule(
-        addressSpace.mainImage().imageBase, error);
+    if (!staticTlsManager_.unregisterModule(
+            addressSpace.mainImage().imageBase, error)) {
+        return false;
+    }
+    if (mainExecutableAddressSpace_ == &addressSpace) {
+        mainExecutableAddressSpace_ = nullptr;
+    }
+    return true;
 }
 
 bool GuestProcessRuntime32::initialized() const noexcept {
