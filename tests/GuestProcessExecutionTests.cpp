@@ -366,10 +366,10 @@ int main() {
             0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // mov eax, ExceptionContinueSearch
             0xC2U, 0x10U, 0x00U                       // ret 16
         };
-        const std::array<std::uint8_t, 47U> nestedHandler{
+        const std::array<std::uint8_t, 43U> nestedHandler{
             0x8BU, 0x44U, 0x24U, 0x04U,             // mov eax, [esp+4] (EXCEPTION_RECORD*)
             0x8BU, 0x40U, 0x04U,                    // mov eax, [eax+4] (ExceptionFlags)
-            0x85U, 0x05U, 0xF0U, 0x11U, 0x40U, 0x00U, // test eax, [0x004011F0] (nested-call mask)
+            0x85U, 0xC0U,                              // test eax, eax (any exception flags?)
             0x74U, 0x18U,                            // jz original exception path
             0x8BU, 0x44U, 0x24U, 0x0CU,             // mov eax, [esp+12] (CONTEXT*)
             0xBBU, 0x06U, 0x11U, 0x40U, 0x00U,     // mov ebx, firstHandlerAddress+6
@@ -389,7 +389,6 @@ int main() {
         std::copy(firstHandler.begin(), firstHandler.end(), code.begin() + 0x100);
         std::copy(nestedHandler.begin(), nestedHandler.end(), code.begin() + 0x120);
         std::copy(outerHandler.begin(), outerHandler.end(), code.begin() + 0x160);
-        writeU32(code, 0x1F0U, 0x10U); // EXCEPTION_NESTED_CALL mask
 
         wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
         addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
