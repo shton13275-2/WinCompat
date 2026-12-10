@@ -46,8 +46,17 @@ inline constexpr std::uint32_t kErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kErrorFileExists = 80U;
 inline constexpr std::uint32_t kErrorAlreadyExists = 183U;
 inline constexpr std::uint32_t kErrorDirectoryNotEmpty = 145U;
+inline constexpr std::uint32_t kErrorNoMoreFiles = 18U;
+inline constexpr std::uint32_t kErrorNoUnicodeTranslation = 1113U;
+inline constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
-inline constexpr std::size_t kFileWin32ApiCount = 17U;
+inline constexpr std::size_t kFileWin32ApiCount = 22U;
+
+struct VirtualFileEntry {
+    std::string name;
+    std::uint32_t attributes{0U};
+    std::uint64_t size{0U};
+};
 
 // A bounded, in-memory file namespace for guest processes. Paths are
 // case-insensitive and never resolve to host filesystem paths.
@@ -118,6 +127,21 @@ public:
         std::string_view path,
         std::uint32_t& error) noexcept;
 
+    [[nodiscard]] bool findFirstFile(
+        std::string_view pattern,
+        std::uint32_t& searchHandle,
+        VirtualFileEntry& firstEntry,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool findNextFile(
+        std::uint32_t searchHandle,
+        VirtualFileEntry& entry,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool closeFindHandle(
+        std::uint32_t searchHandle,
+        std::uint32_t& error) noexcept;
+
     [[nodiscard]] std::size_t fileCount() const noexcept;
     [[nodiscard]] std::size_t openHandleCount() const noexcept;
 
@@ -126,6 +150,11 @@ private:
         std::string path;
         std::uint32_t desiredAccess{0U};
         std::uint64_t position{0U};
+    };
+
+    struct FindState {
+        std::vector<VirtualFileEntry> entries;
+        std::size_t nextIndex{0U};
     };
 
     [[nodiscard]] static bool normalizePath(
@@ -144,6 +173,7 @@ private:
     std::unordered_map<std::string, std::uint32_t> attributes_;
     std::unordered_set<std::string> directories_;
     std::unordered_map<std::uint32_t, OpenFile> handles_;
+    std::unordered_map<std::uint32_t, FindState> findHandles_;
 };
 
 [[nodiscard]] Win32ApiInstallResult registerFileWin32Apis(

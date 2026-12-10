@@ -7,6 +7,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -18,6 +19,9 @@ constexpr std::uint32_t kData = 0x5000U;
 constexpr std::uint32_t kPath = 0x5100U;
 constexpr std::uint32_t kUnicodePath = 0x5600U;
 constexpr std::uint32_t kDirectoryPath = 0x5700U;
+constexpr std::uint32_t kSearchPattern = 0x5800U;
+constexpr std::uint32_t kFindDataA = 0x5900U;
+constexpr std::uint32_t kFindDataW = 0x5B00U;
 constexpr std::uint32_t kWriteBuffer = 0x5300U;
 constexpr std::uint32_t kReadBuffer = 0x5400U;
 constexpr std::uint32_t kBytesRead = 0x5500U;
@@ -117,8 +121,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 17U,
-                 "installs file, attribute, directory and deletion APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 22U,
+                 "installs file, attribute, directory, deletion and search APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -148,13 +152,25 @@ int main() {
         resolve(registry, "kernel32.dll", "DeleteFileA");
     const auto deleteFileW =
         resolve(registry, "kernel32.dll", "DeleteFileW");
+    const auto findFirstFileA =
+        resolve(registry, "kernel32.dll", "FindFirstFileA");
+    const auto findFirstFileW =
+        resolve(registry, "kernel32.dll", "FindFirstFileW");
+    const auto findNextFileA =
+        resolve(registry, "kernel32.dll", "FindNextFileA");
+    const auto findNextFileW =
+        resolve(registry, "kernel32.dll", "FindNextFileW");
+    const auto findClose =
+        resolve(registry, "kernel32.dll", "FindClose");
     ok &= expect(createFile && createFileW && readFile && writeFile &&
                      closeHandle && getFileSize && setFilePointer &&
                      getFileAttributesA && getFileAttributesW &&
                      setFileAttributesA && setFileAttributesW &&
                      createDirectoryA && createDirectoryW &&
                      removeDirectoryA && removeDirectoryW &&
-                     deleteFileA && deleteFileW,
+                     deleteFileA && deleteFileW &&
+                     findFirstFileA && findFirstFileW &&
+                     findNextFileA && findNextFileW && findClose,
                  "registers file APIs in kernel32 and kernelbase");
 
     const char path[] = "C:\\Data\\Test.txt";
@@ -311,6 +327,43 @@ int main() {
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
                  "closes the reopened file handle");
+
+
+    const char searchPatternA[] = "C:\\Data\\*.txt";
+    const auto searchPatternABytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(searchPatternA),
+        sizeof(searchPatternA));
+    ok &= expect(memory.writeBytes(kSearchPattern, searchPatternABytes),
+                 "writes an ANSI wildcard search pattern");
+    result = invoke(
+        memory, stack, dispatcher, findFirstFileA,
+        {kSearchPattern, kFindDataA});
+    const auto ansiSearchHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     ansiSearchHandle != runtime::kInvalidFileHandle,
+                 "FindFirstFileA finds a matching virtual file");
+    std::uint32_t findAttribute = 0U;
+    std::uint32_t findSize = 0U;
+    std::array<std::uint8_t, 8U> foundName{};
+    ok &= expect(memory.read32(kFindDataA, findAttribute) &&
+                     findAttribute == runtime::kFileAttributeArchive &&
+                     memory.read32(kFindDataA + 32U, findSize) &&
+                     findSize == payload.size() &&
+                     memory.readBytes(kFindDataA + 44U, foundName) &&
+                     std::string(foundName.begin(), foundName.begin() + 8) ==
+                         "test.txt",
+                 "FindFirstFileA fills WIN32_FIND_DATAA attributes, size and name");
+    result = invoke(
+        memory, stack, dispatcher, findNextFileA,
+        {ansiSearchHandle, kFindDataA});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorNoMoreFiles,
+                 "FindNextFileA reports end of a one-entry search");
+    result = invoke(memory, stack, dispatcher, findClose, {ansiSearchHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "FindClose releases a search handle");
 
     result = invoke(
         memory, stack, dispatcher, createFile,
@@ -527,6 +580,49 @@ int main() {
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
                  "CreateDirectoryW creates a Unicode child directory");
+
+
+    const std::u16string searchPatternW = u"C:\\Work\\資料\\*";
+    std::vector<std::uint8_t> searchPatternWBytes;
+    searchPatternWBytes.reserve((searchPatternW.size() + 1U) * 2U);
+    for (const char16_t unit : searchPatternW) {
+        searchPatternWBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+        searchPatternWBytes.push_back(static_cast<std::uint8_t>(
+            (static_cast<std::uint16_t>(unit) >> 8U) & 0xFFU));
+    }
+    searchPatternWBytes.push_back(0U);
+    searchPatternWBytes.push_back(0U);
+    ok &= expect(memory.writeBytes(kSearchPattern, searchPatternWBytes),
+                 "writes a Unicode wildcard search pattern");
+    result = invoke(
+        memory, stack, dispatcher, findFirstFileW,
+        {kSearchPattern, kFindDataW});
+    const auto unicodeSearchHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     unicodeSearchHandle != runtime::kInvalidFileHandle,
+                 "FindFirstFileW finds a Unicode directory child");
+    std::uint32_t wideFindAttributes = 0U;
+    std::array<std::uint8_t, 10U> wideFindName{};
+    ok &= expect(memory.read32(kFindDataW, wideFindAttributes) &&
+                     wideFindAttributes == runtime::kFileAttributeDirectory &&
+                     memory.readBytes(kFindDataW + 44U, wideFindName) &&
+                     wideFindName[0] == static_cast<std::uint8_t>('C') &&
+                     wideFindName[2] == static_cast<std::uint8_t>('h') &&
+                     wideFindName[4] == static_cast<std::uint8_t>('i') &&
+                     wideFindName[6] == static_cast<std::uint8_t>('l') &&
+                     wideFindName[8] == static_cast<std::uint8_t>('d'),
+                 "FindFirstFileW writes UTF-16 filename and directory attributes");
+    result = invoke(
+        memory, stack, dispatcher, findNextFileW,
+        {unicodeSearchHandle, kFindDataW});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorNoMoreFiles,
+                 "FindNextFileW reports the end of a Unicode directory search");
+    result = invoke(memory, stack, dispatcher, findClose, {unicodeSearchHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "FindClose releases a Unicode search handle");
 
     ok &= expect(memory.writeBytes(kUnicodePath, unicodeDirectoryBytes),
                  "restores the parent UTF-16LE directory path");

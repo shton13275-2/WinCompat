@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -173,6 +174,155 @@ bool isChildPath(std::string_view candidate,
     return candidate[parent.size()] == '/';
 }
 
+
+bool wildcardMatch(std::string_view pattern,
+                   std::string_view value) noexcept {
+    std::size_t patternIndex = 0U;
+    std::size_t valueIndex = 0U;
+    std::size_t lastStar = std::string_view::npos;
+    std::size_t retryValue = 0U;
+    while (valueIndex < value.size()) {
+        if (patternIndex < pattern.size() &&
+            (pattern[patternIndex] == '?' ||
+             pattern[patternIndex] == value[valueIndex])) {
+            ++patternIndex;
+            ++valueIndex;
+        } else if (patternIndex < pattern.size() &&
+                   pattern[patternIndex] == '*') {
+            lastStar = patternIndex++;
+            retryValue = valueIndex;
+        } else if (lastStar != std::string_view::npos) {
+            patternIndex = lastStar + 1U;
+            valueIndex = ++retryValue;
+        } else {
+            return false;
+        }
+    }
+    while (patternIndex < pattern.size() && pattern[patternIndex] == '*') {
+        ++patternIndex;
+    }
+    return patternIndex == pattern.size();
+}
+
+bool encodeFindData(Memory32& memory,
+                    std::uint32_t address,
+                    const VirtualFileEntry& entry,
+                    bool wide,
+                    std::uint32_t& error) {
+    error = 0U;
+    const std::size_t structureSize = wide ? 592U : 320U;
+    if (address == 0U || !memory.canWrite(address, structureSize)) {
+        error = kErrorNoAccess;
+        return false;
+    }
+    std::vector<std::uint8_t> data;
+    try {
+        data.assign(structureSize, 0U);
+    } catch (...) {
+        error = 8U;
+        return false;
+    }
+    const auto store32 = [&data](std::size_t offset, std::uint32_t value) {
+        for (std::size_t index = 0U; index < 4U; ++index) {
+            data[offset + index] = static_cast<std::uint8_t>(
+                (value >> (index * 8U)) & 0xFFU);
+        }
+    };
+    store32(0U, entry.attributes);
+    store32(28U, static_cast<std::uint32_t>(entry.size >> 32U));
+    store32(32U, static_cast<std::uint32_t>(entry.size & 0xFFFFFFFFULL));
+
+    constexpr std::size_t kFileNameOffset = 44U;
+    if (!wide) {
+        if (entry.name.size() >= 260U) {
+            error = kErrorFilenameExcedRange;
+            return false;
+        }
+        for (std::size_t index = 0U; index < entry.name.size(); ++index) {
+            const auto byte = static_cast<unsigned char>(entry.name[index]);
+            if (byte < 0x20U || byte > 0x7EU) {
+                error = kErrorNoUnicodeTranslation;
+                return false;
+            }
+            data[kFileNameOffset + index] = byte;
+        }
+    } else {
+        std::vector<std::uint16_t> units;
+        try {
+            units.reserve(entry.name.size());
+            for (std::size_t index = 0U; index < entry.name.size();) {
+                const auto lead = static_cast<unsigned char>(entry.name[index]);
+                std::uint32_t codePoint = 0U;
+                std::size_t continuationCount = 0U;
+                if (lead <= 0x7FU) {
+                    codePoint = lead;
+                } else if ((lead & 0xE0U) == 0xC0U) {
+                    codePoint = lead & 0x1FU;
+                    continuationCount = 1U;
+                } else if ((lead & 0xF0U) == 0xE0U) {
+                    codePoint = lead & 0x0FU;
+                    continuationCount = 2U;
+                } else if ((lead & 0xF8U) == 0xF0U) {
+                    codePoint = lead & 0x07U;
+                    continuationCount = 3U;
+                } else {
+                    error = kWin32ErrorInvalidParameter;
+                    return false;
+                }
+                if (index + continuationCount >= entry.name.size()) {
+                    error = kWin32ErrorInvalidParameter;
+                    return false;
+                }
+                for (std::size_t step = 1U; step <= continuationCount; ++step) {
+                    const auto byte = static_cast<unsigned char>(
+                        entry.name[index + step]);
+                    if ((byte & 0xC0U) != 0x80U) {
+                        error = kWin32ErrorInvalidParameter;
+                        return false;
+                    }
+                    codePoint = (codePoint << 6U) | (byte & 0x3FU);
+                }
+                if ((continuationCount == 1U && codePoint < 0x80U) ||
+                    (continuationCount == 2U && codePoint < 0x800U) ||
+                    (continuationCount == 3U && codePoint < 0x10000U) ||
+                    codePoint > 0x10FFFFU ||
+                    (codePoint >= 0xD800U && codePoint <= 0xDFFFU)) {
+                    error = kWin32ErrorInvalidParameter;
+                    return false;
+                }
+                if (codePoint <= 0xFFFFU) {
+                    units.push_back(static_cast<std::uint16_t>(codePoint));
+                } else {
+                    codePoint -= 0x10000U;
+                    units.push_back(static_cast<std::uint16_t>(
+                        0xD800U + (codePoint >> 10U)));
+                    units.push_back(static_cast<std::uint16_t>(
+                        0xDC00U + (codePoint & 0x3FFU)));
+                }
+                index += continuationCount + 1U;
+                if (units.size() >= 260U) {
+                    error = kErrorFilenameExcedRange;
+                    return false;
+                }
+            }
+        } catch (...) {
+            error = 8U;
+            return false;
+        }
+        for (std::size_t index = 0U; index < units.size(); ++index) {
+            data[kFileNameOffset + index * 2U] =
+                static_cast<std::uint8_t>(units[index] & 0xFFU);
+            data[kFileNameOffset + index * 2U + 1U] =
+                static_cast<std::uint8_t>((units[index] >> 8U) & 0xFFU);
+        }
+    }
+    if (!memory.writeBytes(address, data)) {
+        error = kErrorNoAccess;
+        return false;
+    }
+    return true;
+}
+
 struct Definition {
     const char* name;
     std::uint32_t cleanup;
@@ -306,7 +456,8 @@ std::uint32_t VirtualFileSystem::allocateHandle() noexcept {
             nextHandle_ = kFirstHandle;
         }
         if (candidate != 0U && candidate != kInvalidFileHandle &&
-            handles_.find(candidate) == handles_.end()) {
+            handles_.find(candidate) == handles_.end() &&
+            findHandles_.find(candidate) == findHandles_.end()) {
             return candidate;
         }
     }
@@ -785,6 +936,188 @@ bool VirtualFileSystem::deleteFile(
     return true;
 }
 
+
+bool VirtualFileSystem::findFirstFile(
+    std::string_view pattern,
+    std::uint32_t& searchHandle,
+    VirtualFileEntry& firstEntry,
+    std::uint32_t& error) noexcept {
+    searchHandle = kInvalidFileHandle;
+    firstEntry = {};
+    error = 0U;
+    if (pattern.empty() || pattern.size() > kMaximumUtf8PathBytes) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    try {
+        const auto separator = pattern.find_last_of("/\\");
+        const auto directoryPart = separator == std::string_view::npos
+            ? std::string_view{}
+            : pattern.substr(0U, separator);
+        auto leafPattern = separator == std::string_view::npos
+            ? pattern
+            : pattern.substr(separator + 1U);
+        if (leafPattern.empty() || leafPattern == "." ||
+            leafPattern == ".." ||
+            leafPattern.find_first_of("/\\:") != std::string_view::npos) {
+            error = kWin32ErrorInvalidParameter;
+            return false;
+        }
+
+        std::string normalizedPattern;
+        normalizedPattern.reserve(leafPattern.size());
+        for (const char raw : leafPattern) {
+            const auto byte = static_cast<unsigned char>(raw);
+            if (byte < 0x20U || byte == 0x7FU) {
+                error = kWin32ErrorInvalidParameter;
+                return false;
+            }
+            normalizedPattern.push_back(
+                byte < 0x80U ? static_cast<char>(std::tolower(byte)) : raw);
+        }
+
+        std::string parent;
+        std::string prefix;
+        bool rootDirectory = directoryPart.empty();
+        if (!directoryPart.empty()) {
+            if (directoryPart.size() == 2U &&
+                std::isalpha(static_cast<unsigned char>(directoryPart[0])) != 0 &&
+                directoryPart[1] == ':') {
+                parent.push_back(static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(directoryPart[0]))));
+                parent.push_back(':');
+                prefix = parent + "/";
+                rootDirectory = true;
+            } else if (directoryPart == "/" || directoryPart == "\\") {
+                parent = "/";
+                prefix = "/";
+                rootDirectory = true;
+            } else if (!normalizePath(directoryPart, parent)) {
+                error = kWin32ErrorInvalidParameter;
+                return false;
+            } else {
+                prefix = parent + "/";
+            }
+        }
+        if (!rootDirectory && !directoryExistsNormalized(parent)) {
+            error = kErrorPathNotFound;
+            return false;
+        }
+
+        std::map<std::string, VirtualFileEntry> children;
+        const auto addPath = [&children, &prefix, this](
+            const std::string& fullPath, bool isDirectory) {
+            std::string_view remainder;
+            if (prefix.empty()) {
+                remainder = fullPath;
+            } else {
+                if (fullPath.size() <= prefix.size() ||
+                    fullPath.compare(0U, prefix.size(), prefix) != 0) {
+                    return;
+                }
+                remainder = std::string_view(fullPath).substr(prefix.size());
+            }
+            if (remainder.empty()) {
+                return;
+            }
+            const auto childSeparator = remainder.find('/');
+            const bool childIsDirectory = isDirectory ||
+                childSeparator != std::string_view::npos;
+            const auto name = std::string(remainder.substr(
+                0U, childSeparator == std::string_view::npos
+                    ? remainder.size() : childSeparator));
+            if (name.empty()) {
+                return;
+            }
+            VirtualFileEntry entry{};
+            entry.name = name;
+            if (childIsDirectory) {
+                entry.attributes = kFileAttributeDirectory;
+            } else {
+                const auto attr = attributes_.find(fullPath);
+                entry.attributes = attr == attributes_.end()
+                    ? kFileAttributeArchive : attr->second;
+                const auto file = files_.find(fullPath);
+                entry.size = file == files_.end()
+                    ? 0U : static_cast<std::uint64_t>(file->second.size());
+            }
+            children.insert_or_assign(name, std::move(entry));
+        };
+
+        for (const auto& file : files_) {
+            addPath(file.first, false);
+        }
+        for (const auto& directory : directories_) {
+            addPath(directory, true);
+        }
+
+        FindState state{};
+        for (auto& child : children) {
+            if (wildcardMatch(normalizedPattern, child.first)) {
+                state.entries.push_back(child.second);
+            }
+        }
+        if (state.entries.empty()) {
+            error = kErrorFileNotFound;
+            return false;
+        }
+
+        const auto candidate = allocateHandle();
+        if (candidate == kInvalidFileHandle) {
+            error = kErrorAccessDenied;
+            return false;
+        }
+        firstEntry = state.entries.front();
+        state.nextIndex = 1U;
+        findHandles_.emplace(candidate, std::move(state));
+        searchHandle = candidate;
+        return true;
+    } catch (...) {
+        searchHandle = kInvalidFileHandle;
+        firstEntry = {};
+        error = 8U;
+        return false;
+    }
+}
+
+bool VirtualFileSystem::findNextFile(
+    std::uint32_t searchHandle,
+    VirtualFileEntry& entry,
+    std::uint32_t& error) noexcept {
+    entry = {};
+    error = 0U;
+    const auto found = findHandles_.find(searchHandle);
+    if (found == findHandles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if (found->second.nextIndex >= found->second.entries.size()) {
+        error = kErrorNoMoreFiles;
+        return false;
+    }
+    try {
+        entry = found->second.entries[found->second.nextIndex++];
+        return true;
+    } catch (...) {
+        error = 8U;
+        return false;
+    }
+}
+
+bool VirtualFileSystem::closeFindHandle(
+    std::uint32_t searchHandle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = findHandles_.find(searchHandle);
+    if (found == findHandles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    findHandles_.erase(found);
+    return true;
+}
+
 std::size_t VirtualFileSystem::fileCount() const noexcept {
     return files_.size();
 }
@@ -819,7 +1152,9 @@ Win32ApiInstallResult registerFileWin32Apis(
         "SetFileAttributesA", "SetFileAttributesW",
         "CreateDirectoryA", "CreateDirectoryW",
         "RemoveDirectoryA", "RemoveDirectoryW",
-        "DeleteFileA", "DeleteFileW"
+        "DeleteFileA", "DeleteFileW",
+        "FindFirstFileA", "FindFirstFileW",
+        "FindNextFileA", "FindNextFileW", "FindClose"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -1059,6 +1394,97 @@ Win32ApiInstallResult registerFileWin32Apis(
         makeDirectoryOrFileRemoval(false, false);
     const auto deleteFileW =
         makeDirectoryOrFileRemoval(true, false);
+
+
+    const auto makeFindFirstFile = [&fileSystem, &environment](bool wide) {
+        return [&fileSystem, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t patternAddress = 0U;
+            std::uint32_t findDataAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, patternAddress) ||
+                !readArgument(guestMemory, stack, 1U, findDataAddress)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, kInvalidFileHandle);
+                return true;
+            }
+            std::string pattern;
+            const bool read = wide
+                ? readGuestWideString(guestMemory, patternAddress, pattern)
+                : readGuestAnsiString(guestMemory, patternAddress, pattern);
+            if (!read) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, kInvalidFileHandle);
+                return true;
+            }
+            std::uint32_t searchHandle = kInvalidFileHandle;
+            std::uint32_t error = 0U;
+            VirtualFileEntry entry{};
+            if (!fileSystem.findFirstFile(
+                    pattern, searchHandle, entry, error)) {
+                environment.setLastError(error);
+                setEax(state, kInvalidFileHandle);
+                return true;
+            }
+            if (!encodeFindData(guestMemory, findDataAddress, entry, wide, error)) {
+                std::uint32_t ignored = 0U;
+                static_cast<void>(fileSystem.closeFindHandle(searchHandle, ignored));
+                environment.setLastError(error);
+                setEax(state, kInvalidFileHandle);
+                return true;
+            }
+            setEax(state, searchHandle);
+            return true;
+        };
+    };
+    const auto findFirstFileA = makeFindFirstFile(false);
+    const auto findFirstFileW = makeFindFirstFile(true);
+
+    const auto makeFindNextFile = [&fileSystem, &environment](bool wide) {
+        return [&fileSystem, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t searchHandle = 0U;
+            std::uint32_t findDataAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, searchHandle) ||
+                !readArgument(guestMemory, stack, 1U, findDataAddress)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            std::uint32_t error = 0U;
+            VirtualFileEntry entry{};
+            if (!fileSystem.findNextFile(searchHandle, entry, error)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            if (!encodeFindData(guestMemory, findDataAddress, entry, wide, error)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            setEax(state, 1U);
+            return true;
+        };
+    };
+    const auto findNextFileA = makeFindNextFile(false);
+    const auto findNextFileW = makeFindNextFile(true);
+
+    const auto findClose = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t searchHandle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, searchHandle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool closed = fileSystem.closeFindHandle(searchHandle, error);
+        if (!closed) {
+            environment.setLastError(error);
+        }
+        setEax(state, closed ? 1U : 0U);
+        return true;
+    };
 
     const auto readFile = [&fileSystem, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -1300,7 +1726,12 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"RemoveDirectoryA", 4U, removeDirectoryA},
         {"RemoveDirectoryW", 4U, removeDirectoryW},
         {"DeleteFileA", 4U, deleteFileA},
-        {"DeleteFileW", 4U, deleteFileW}
+        {"DeleteFileW", 4U, deleteFileW},
+        {"FindFirstFileA", 8U, findFirstFileA},
+        {"FindFirstFileW", 8U, findFirstFileW},
+        {"FindNextFileA", 8U, findNextFileA},
+        {"FindNextFileW", 8U, findNextFileW},
+        {"FindClose", 4U, findClose}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
