@@ -14,6 +14,7 @@ using wincompat::cpu::Memory32;
 using wincompat::cpu::MemoryPermissions;
 using wincompat::runtime::GuestSehChainStatus32;
 using wincompat::runtime::inspectGuestSehChain32;
+using wincompat::runtime::unwindGuestSehChainToStackPointer32;
 using wincompat::runtime::kGuestSehNoExceptionList32;
 
 bool expect(bool condition, const char* message) {
@@ -74,6 +75,40 @@ int main() {
             valid.frames[1].next == kGuestSehNoExceptionList32 &&
             valid.frames[1].handler == codeBase + 0x20U,
         "reads a valid chain in registration order");
+
+    std::size_t removedFrames = 0U;
+    std::string unwindError;
+    ok &= expect(
+        memory.write32(
+            teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+            firstFrame) &&
+            unwindGuestSehChainToStackPointer32(
+                memory, teb, firstFrame, removedFrames, unwindError) &&
+            removedFrames == 0U &&
+            inspectGuestSehChain32(memory, teb).frameCount == 2U,
+        "preserves SEH records still inside the restored stack");
+
+    ok &= expect(
+        unwindGuestSehChainToStackPointer32(
+            memory, teb, firstFrame + 0x80U, removedFrames, unwindError) &&
+            removedFrames == 1U &&
+            inspectGuestSehChain32(memory, teb).frameCount == 1U &&
+            inspectGuestSehChain32(memory, teb).frames[0].frameAddress ==
+                secondFrame,
+        "removes only the newest registration discarded by stack restoration");
+
+    ok &= expect(
+        unwindGuestSehChainToStackPointer32(
+            memory, teb, secondFrame + 0x100U, removedFrames, unwindError) &&
+            removedFrames == 1U &&
+            inspectGuestSehChain32(memory, teb).frameCount == 0U,
+        "removes all registrations discarded by a larger stack restoration");
+
+    ok &= expect(
+        !unwindGuestSehChainToStackPointer32(
+            memory, teb, stackBase + 4U, removedFrames, unwindError) &&
+            !unwindError.empty(),
+        "rejects a restored stack pointer outside TEB bounds");
 
     ok &= expect(
         memory.write32(
