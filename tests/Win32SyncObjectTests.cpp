@@ -386,6 +386,14 @@ int main() {
                  "releases the mutex acquired by wait-all");
 
     result = invoke(
+        memory, callerStack, dispatcher, createSemaphore, {0U, 0U, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorInvalidParameter,
+                 "CreateSemaphoreA rejects a zero maximum count");
+
+    result = invoke(
         memory, callerStack, dispatcher, createSemaphore, {0U, 1U, 3U, 0U});
     const auto semaphoreHandle = reg(result.state, Register32::eax);
     ok &= expect(result.completed() && semaphoreHandle != 0U,
@@ -438,6 +446,15 @@ int main() {
                      reg(result.state, Register32::eax) ==
                          wincompat::runtime::kWaitTimeout,
                  "semaphore waits time out after the count reaches zero");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseSemaphore,
+        {semaphoreHandle, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorInvalidParameter,
+                 "ReleaseSemaphore rejects a zero release count");
+
     result = invoke(
         memory, callerStack, dispatcher, releaseSemaphore,
         {semaphoreHandle, 4U, 0U});
