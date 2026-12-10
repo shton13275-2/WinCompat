@@ -192,7 +192,7 @@ int main() {
         GuestProcessEnvironment32 environment(memory);
         const std::string unicodeImagePath =
             std::string("C:\\Apps\\") +
-            "\\xE3\\x83\\x86\\xE3\\x82\\xB9\\xE3\\x83\\x88.exe";
+            "\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88.exe";
         std::uint32_t error = 0U;
         std::uint32_t imagePathBuffer = 0U;
         ok &= expect(environment.initialize(
@@ -212,7 +212,7 @@ int main() {
 
     {
         GuestProcessEnvironment32 environment(memory);
-        const std::string invalidUtf8("\\xC0\\xAF", 2U);
+        const std::string invalidUtf8("\xC0\xAF", 2U);
         std::uint32_t error = 0U;
         ok &= expect(!environment.initialize(
                          0x00400000U, 3U, 3U, stack,
