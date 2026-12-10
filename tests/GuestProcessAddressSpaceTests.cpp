@@ -509,7 +509,7 @@ int main() {
         constexpr std::array<std::uint8_t, 20U> threadRoutine{{
             0x68U, 0x37U, 0x00U, 0x00U, 0x00U,         // push 55
             0xFFU, 0x15U, 0x00U, 0x10U, 0x80U, 0x00U,  // call [SetLastError]
-            0xFFU, 0x15U, 0x04U, 0x10U, 0x80U, 0x00U,  // call [GetLastError]
+            0x64U, 0xA1U, 0x34U, 0x00U, 0x00U, 0x00U,  // mov eax, fs:[TEB.LastErrorValue]
             0xC2U, 0x04U, 0x00U                        // ret 4
         }};
         const std::array<wincompat::runtime::GuestCodeRegion32, 2U>
@@ -717,20 +717,13 @@ int main() {
 
         wincompat::pe::ImportedSymbol setLastErrorSymbol{};
         setLastErrorSymbol.name = "SetLastError";
-        wincompat::pe::ImportedSymbol getLastErrorSymbol{};
-        getLastErrorSymbol.name = "GetLastError";
         const auto setLastError = runtime.apiRegistry().resolve(
             "kernel32.dll", setLastErrorSymbol);
-        const auto getLastError = runtime.apiRegistry().resolve(
-            "kernel32.dll", getLastErrorSymbol);
         ok &= expect(
             setLastError.status == wincompat::runtime::ApiLookupStatus::found &&
-                getLastError.status == wincompat::runtime::ApiLookupStatus::found &&
                 process.memory().write32(
-                    threadApiIat, setLastError.guestAddress) &&
-                process.memory().write32(
-                    threadApiIat + 4U, getLastError.guestAddress),
-            "prepares a child routine that calls SetLastError and GetLastError");
+                    threadApiIat, setLastError.guestAddress),
+            "prepares a child routine that calls SetLastError then reads TEB LastErrorValue through FS");
 
         runtime.environment().setLastError(1234U);
         std::uint32_t childThreadHandle = 0U;
