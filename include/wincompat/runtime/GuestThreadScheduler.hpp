@@ -122,6 +122,18 @@ public:
         std::uint64_t totalInstructionBudget,
         bool& conditionSatisfied);
 
+    // Alertable wait used by WaitForSingleObjectEx/WaitForMultipleObjectsEx.
+    // A queued APC is dispatched on the waiting guest thread before the wait
+    // reports an object signal or timeout.
+    [[nodiscard]] bool runUntilConditionAlertableFor(
+        const std::function<bool()>& condition,
+        std::uint32_t timeoutMilliseconds,
+        std::uint64_t totalInstructionBudget,
+        cpu::CpuState32& state,
+        cpu::Stack32& stack,
+        bool& conditionSatisfied,
+        bool& ioCompletion);
+
     // INFINITE waits cooperatively schedule ready threads under an instruction
     // budget. Finite waits use a monotonic host-clock deadline.
     [[nodiscard]] bool waitForThread(
