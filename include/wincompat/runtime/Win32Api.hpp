@@ -14,8 +14,8 @@ namespace wincompat::runtime {
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter = 87U;
 inline constexpr std::size_t kCoreWin32ApiCount = 10U;
 
-// State shared by the currently supported single guest thread. Keep this
-// object alive for as long as the dispatcher may invoke its registered APIs.
+// Process-wide clock and error state exposed to registered Win32 APIs. Keep
+// this object alive for as long as the dispatcher may invoke its handlers.
 class Win32ApiEnvironment {
 public:
     explicit Win32ApiEnvironment(std::uint32_t processId = 1U,
@@ -25,6 +25,7 @@ public:
     void setLastError(std::uint32_t value) noexcept;
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
+    void setThreadId(std::uint32_t value) noexcept;
     [[nodiscard]] std::uint64_t elapsedMilliseconds() const noexcept;
     [[nodiscard]] std::uint64_t queryPerformanceTicks() const noexcept;
     [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
