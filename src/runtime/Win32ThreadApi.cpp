@@ -1,0 +1,273 @@
+#include "wincompat/runtime/Win32ThreadApi.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace wincompat::runtime {
+namespace {
+
+using cpu::CpuState32;
+using cpu::Memory32;
+using cpu::MemoryPermissions;
+using cpu::Register32;
+using cpu::Stack32;
+
+constexpr std::uint32_t kThunkStride = 16U;
+constexpr std::uint32_t kThunkBytes =
+    static_cast<std::uint32_t>(kThreadWin32ApiCount) * kThunkStride;
+constexpr std::uint64_t kWaitInstructionBudget = 1000000ULL;
+
+void setEax(CpuState32& state, std::uint32_t value) noexcept {
+    state.registers[static_cast<std::size_t>(Register32::eax)] = value;
+}
+
+bool readArgument(const Memory32& memory,
+                  const Stack32& stack,
+                  std::size_t index,
+                  std::uint32_t& value) noexcept {
+    const auto address = static_cast<std::uint64_t>(stack.stackPointer()) +
+        4ULL + (static_cast<std::uint64_t>(index) * 4ULL);
+    return address <= std::numeric_limits<std::uint32_t>::max() &&
+        memory.read32(static_cast<std::uint32_t>(address), value);
+}
+
+struct Definition {
+    const char* name;
+    std::uint32_t cleanup;
+    GuestApiHandler handler;
+    bool terminatesThread{false};
+};
+
+} // namespace
+
+Win32ApiInstallResult registerThreadWin32Apis(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    Memory32& memory,
+    Win32ApiEnvironment& environment,
+    GuestThreadScheduler32& scheduler,
+    std::uint32_t thunkBase) {
+    Win32ApiInstallResult result{};
+    result.thunkBase = thunkBase;
+
+    if (!scheduler.valid()) {
+        result.error = "Thread APIs require a valid guest thread scheduler";
+        return result;
+    }
+    if ((thunkBase % kThunkStride) != 0U ||
+        static_cast<std::uint64_t>(thunkBase) + kThunkBytes >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+        result.error = "Thread API thunk range is invalid or misaligned";
+        return result;
+    }
+
+    constexpr std::array<const char*, kThreadWin32ApiCount> names{
+        "CreateThread", "ExitThread", "GetExitCodeThread",
+        "WaitForSingleObject"
+    };
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        if (dispatcher.hasHandler(address)) {
+            result.error = "A thread API thunk address is already registered";
+            return result;
+        }
+        pe::ImportedSymbol symbol{};
+        symbol.name = names[index];
+        if (registry.resolve("kernel32.dll", symbol).status ==
+                ApiLookupStatus::found ||
+            registry.resolve("kernelbase.dll", symbol).status ==
+                ApiLookupStatus::found) {
+            result.error = "A thread API name is already registered";
+            return result;
+        }
+    }
+
+    if (!memory.map(
+            thunkBase, kThunkBytes,
+            MemoryPermissions{true, true, false})) {
+        result.error = "Could not map thread API thunk slots";
+        return result;
+    }
+
+    std::vector<std::uint8_t> thunkBytes(kThunkBytes, 0x90U);
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto offset = index * static_cast<std::size_t>(kThunkStride);
+        thunkBytes[offset] = 0x0FU;
+        thunkBytes[offset + 1U] = 0x0BU;
+    }
+    if (!memory.writeBytes(thunkBase, thunkBytes) ||
+        !memory.protect(
+            thunkBase, kThunkBytes, MemoryPermissions{true, false, true})) {
+        static_cast<void>(memory.unmap(thunkBase, kThunkBytes));
+        result.error = "Could not initialize thread API thunks";
+        return result;
+    }
+
+    const auto createThread = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t securityAttributes = 0U;
+        std::uint32_t stackSize = 0U;
+        std::uint32_t startAddress = 0U;
+        std::uint32_t parameter = 0U;
+        std::uint32_t creationFlags = 0U;
+        std::uint32_t threadIdAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+            !readArgument(guestMemory, stack, 1U, stackSize) ||
+            !readArgument(guestMemory, stack, 2U, startAddress) ||
+            !readArgument(guestMemory, stack, 3U, parameter) ||
+            !readArgument(guestMemory, stack, 4U, creationFlags) ||
+            !readArgument(guestMemory, stack, 5U, threadIdAddress)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+
+        // Security descriptors and CREATE_SUSPENDED are not modeled yet.
+        if (securityAttributes != 0U || creationFlags != 0U ||
+            (threadIdAddress != 0U &&
+             !guestMemory.canWrite(threadIdAddress, sizeof(std::uint32_t)))) {
+            environment.setLastError(
+                threadIdAddress != 0U &&
+                        !guestMemory.canWrite(
+                            threadIdAddress, sizeof(std::uint32_t))
+                    ? kErrorNoAccess
+                    : kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::uint32_t threadHandle = 0U;
+        std::uint32_t error = 0U;
+        if (!scheduler.createThread(
+                startAddress, parameter, threadHandle, error, stackSize)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        if (threadIdAddress != 0U &&
+            !guestMemory.write32(threadIdAddress, threadHandle)) {
+            static_cast<void>(scheduler.closeThread(threadHandle, error));
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, threadHandle);
+        return true;
+    };
+
+    const auto exitThread = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t exitCode = 0U;
+        if (!readArgument(guestMemory, stack, 0U, exitCode)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            return true;
+        }
+        // The primary thread is owned by the process runner, not this
+        // child-thread scheduler, so it cannot yet be terminated here.
+        if (scheduler.currentThreadId() == scheduler.primaryThreadId()) {
+            environment.setLastError(kErrorNotSupported);
+            return true;
+        }
+        setEax(state, exitCode);
+        state.eip = kGuestThreadReturnAddress;
+        return true;
+    };
+
+    const auto getExitCodeThread = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t threadHandle = 0U;
+        std::uint32_t exitCodeAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, threadHandle) ||
+            !readArgument(guestMemory, stack, 1U, exitCodeAddress)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (exitCodeAddress == 0U ||
+            !guestMemory.canWrite(exitCodeAddress, sizeof(std::uint32_t))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+
+        GuestThreadInfo32 info{};
+        std::uint32_t error = 0U;
+        if (!scheduler.getThreadInfo(threadHandle, info, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        if (!guestMemory.write32(exitCodeAddress, info.exitCode)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto waitForSingleObject = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t threadHandle = 0U;
+        std::uint32_t timeout = 0U;
+        if (!readArgument(guestMemory, stack, 0U, threadHandle) ||
+            !readArgument(guestMemory, stack, 1U, timeout)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kWaitFailed);
+            return true;
+        }
+
+        bool signaled = false;
+        std::uint32_t error = 0U;
+        if (!scheduler.waitForThread(
+                threadHandle, timeout, kWaitInstructionBudget,
+                signaled, error)) {
+            environment.setLastError(error);
+            setEax(state, kWaitFailed);
+            return true;
+        }
+        setEax(state, signaled ? kWaitObject0 : kWaitTimeout);
+        return true;
+    };
+
+    const std::array<Definition, kThreadWin32ApiCount> definitions{{
+        {"CreateThread", 24U, createThread},
+        {"ExitThread", 4U, exitThread, true},
+        {"GetExitCodeThread", 8U, getExitCodeThread},
+        {"WaitForSingleObject", 8U, waitForSingleObject}
+    }};
+
+    for (std::size_t index = 0U; index < definitions.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        const auto& definition = definitions[index];
+        if (!dispatcher.registerHandler(
+                address, definition.cleanup, definition.handler,
+                definition.terminatesThread) ||
+            !registry.registerFunction(
+                "kernel32.dll", definition.name, address) ||
+            !registry.registerFunction(
+                "kernelbase.dll", definition.name, address)) {
+            result.error = "Could not register a thread Win32 API handler";
+            return result;
+        }
+    }
+
+    scheduler.setCurrentThreadChangedCallback(
+        [&environment](std::uint32_t threadId) {
+            environment.setThreadId(threadId);
+        });
+
+    result.success = true;
+    result.apiCount = definitions.size();
+    return result;
+}
+
+} // namespace wincompat::runtime
