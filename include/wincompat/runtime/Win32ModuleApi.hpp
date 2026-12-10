@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -51,6 +52,12 @@ public:
                                    std::uint32_t& error);
     [[nodiscard]] bool freeLibrary(std::uint32_t moduleHandle,
                                    std::uint32_t& error);
+    // Delivers DLL_THREAD_ATTACH to modules loaded at thread creation time.
+    // A failed notification rolls back every notification already delivered.
+    [[nodiscard]] bool notifyThreadAttached(
+        std::uint32_t threadId, std::uint32_t& error);
+    // Delivers DLL_THREAD_DETACH before the thread's TEB and TLS blocks are freed.
+    void notifyThreadDetached(std::uint32_t threadId) noexcept;
     [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
                                        std::uint32_t& moduleHandle,
                                        std::uint32_t& error) const;
@@ -86,7 +93,8 @@ public:
         cpu::Stack32& stack,
         const GuestApiDispatcher& dispatcher,
         std::uint64_t instructionLimit = 10000U,
-        std::function<std::uint32_t()> fsBaseProvider = {}) noexcept;
+        std::function<std::uint32_t()> fsBaseProvider = {},
+        std::function<cpu::Stack32*()> stackProvider = {}) noexcept;
 
 private:
     struct LoadedModule {
@@ -122,6 +130,13 @@ private:
         std::uint32_t reason,
         bool& accepted,
         std::uint32_t& error) noexcept;
+    [[nodiscard]] bool runDllTlsCallbacks(
+        const LoadedModule& module,
+        std::uint32_t reason,
+        bool reverseOrder,
+        std::uint32_t& error) noexcept;
+    void detachThreadFromModule(
+        const LoadedModule& module, std::uint32_t threadId) noexcept;
     [[nodiscard]] bool resolveExportAddress(
         std::string_view moduleName,
         const pe::ImportedSymbol& symbol,
@@ -143,10 +158,13 @@ private:
     const GuestApiDispatcher* dllEntryDispatcher_{nullptr};
     std::uint64_t dllEntryInstructionLimit_{10000U};
     std::function<std::uint32_t()> dllEntryFsBaseProvider_;
+    std::function<cpu::Stack32*()> dllEntryStackProvider_;
     bool dllEntryCallbackActive_{false};
     bool unloading_{false};
     std::vector<LoadedModule> modules_;
     std::function<void()> moduleListChangedCallback_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>
+        threadAttachedModuleBases_;
     RegisterModuleStaticTlsCallback32 registerModuleStaticTlsCallback_;
     UnregisterModuleStaticTlsCallback32 unregisterModuleStaticTlsCallback_;
 };

@@ -129,7 +129,7 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
         }
     };
 
-    // Convert the EXE fixture to a DLL with no DllMain entry point and a
+    // Convert the EXE fixture to a DLL with a DllMain entry point and a
     // distinct preferred image base so it can coexist with the test EXE.
     write16(0x96U, 0x210FU); // IMAGE_FILE_DLL
     write32(0xA8U, 0x1080U); // DllMain entry point
@@ -139,16 +139,42 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
     write32(0x408U, imageBase + 0x3050U);
     write32(0x40CU, imageBase + 0x2060U);
     write32(0x460U, imageBase + 0x1010U);
-    write32(0x464U, imageBase + 0x1020U);
+    write32(0x464U, imageBase + 0x1030U);
 
-    // DllMain reads TEB.ThreadLocalStoragePointer[1] and writes the first
-    // initialized DWORD from the DLL's TLS block to a marker in its .data.
-    const std::array<std::uint8_t, 24U> dllMainCode{
+    // TLS callback A and B store distinct values so the test can verify
+    // attach order (A then B) and detach order (B then A).
+    const std::array<std::uint8_t, 17U> tlsCallbackA{
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8] (reason)
+        0x05U, 0x00U, 0xA0U, 0x00U, 0x00U,     // add eax, 0xA000
+        0xA3U, 0x78U, 0x30U, 0x60U, 0x00U,     // mov [imageBase+0x3078], eax
+        0xC2U, 0x0CU, 0x00U                    // ret 12
+    };
+    const std::array<std::uint8_t, 17U> tlsCallbackB{
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8] (reason)
+        0x05U, 0x00U, 0xB0U, 0x00U, 0x00U,     // add eax, 0xB000
+        0xA3U, 0x78U, 0x30U, 0x60U, 0x00U,     // mov [imageBase+0x3078], eax
+        0xC2U, 0x0CU, 0x00U                    // ret 12
+    };
+    std::copy(
+        tlsCallbackA.begin(), tlsCallbackA.end(), bytes.begin() + 0x210U);
+    std::copy(
+        tlsCallbackB.begin(), tlsCallbackB.end(), bytes.begin() + 0x230U);
+
+    // DllMain reads TEB.ThreadLocalStoragePointer[1], records the notification
+    // reason, and snapshots the last TLS callback value to verify ordering.
+    const std::array<std::uint8_t, 51U> dllMainCode{
         0x64U, 0xA1U, 0x2CU, 0x00U, 0x00U, 0x00U, // mov eax, fs:[0x2C]
         0x8BU, 0x40U, 0x04U,                     // mov eax, [eax + 4]
         0x8BU, 0x00U,                            // mov eax, [eax]
         0xA3U, 0x70U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3070], eax
-        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // mov eax, 1
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8]
+        0xA3U, 0x74U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3074], eax
+        0xA1U, 0x78U, 0x30U, 0x60U, 0x00U,       // mov eax, [imageBase+0x3078]
+        0xA3U, 0x7CU, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x307C], eax
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8]
+        0x3DU, 0x02U, 0x00U, 0x00U, 0x00U,       // cmp eax, DLL_THREAD_ATTACH
+        0x75U, 0x02U,                            // jne return
+        0x31U, 0xC0U,                            // xor eax, eax (FALSE for thread attach)
         0xC2U, 0x0CU, 0x00U                      // ret 12
     };
     std::copy(
@@ -468,11 +494,26 @@ int main() {
                 dllTlsIndex == 1U,
             "publishes a distinct static TLS index for the loaded DLL");
         std::uint32_t dllMainTlsValue = 0U;
+        std::uint32_t dllMainReason = 0xFFFFFFFFU;
+        std::uint32_t dllCallbackMarker = 0U;
+        std::uint32_t dllMainObservedCallbackMarker = 0U;
         ok &= expect(
             addressSpace.memory().read32(
                 dllModuleHandle + 0x3070U, dllMainTlsValue) &&
-                dllMainTlsValue == 0xD4C3B2A1U,
-            "runs DllMain with the active TEB and initialized DLL static TLS");
+                dllMainTlsValue == 0xD4C3B2A1U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x3074U, dllMainReason) &&
+                dllMainReason == 1U,
+            "runs DllMain process attach with the active TEB and initialized DLL static TLS");
+        ok &= expect(
+            addressSpace.memory().read32(
+                dllModuleHandle + 0x3078U, dllCallbackMarker) &&
+                dllCallbackMarker == 0xB001U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x307CU,
+                    dllMainObservedCallbackMarker) &&
+                dllMainObservedCallbackMarker == 0xB001U,
+            "runs DLL TLS process-attach callbacks in array order before DllMain");
 
         std::uint32_t primaryDllBlock = 0U;
         std::uint32_t childDllBlock = 0U;
@@ -510,6 +551,85 @@ int main() {
                 !addressSpace.memory().canRead(childBlock, 1U) &&
                 !addressSpace.memory().canRead(childDllBlock, 1U),
             "releases the child TEB and all main/DLL static TLS blocks on thread exit");
+        ok &= expect(
+            addressSpace.memory().read32(
+                dllModuleHandle + 0x3074U, dllMainReason) &&
+                dllMainReason == 3U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x3078U, dllCallbackMarker) &&
+                dllCallbackMarker == 0xB003U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x307CU,
+                    dllMainObservedCallbackMarker) &&
+                dllMainObservedCallbackMarker == 0xB001U,
+            "sends DLL_THREAD_DETACH to a pre-existing thread without a retroactive THREAD_ATTACH");
+
+        std::uint32_t lateThreadHandle = 0U;
+        std::uint32_t lateThreadError = 0U;
+        ok &= expect(runtime.threadScheduler().createThread(
+                         image.entryPoint, 0U,
+                         lateThreadHandle, lateThreadError),
+                     "creates a new thread after the TLS DLL is loaded");
+        std::uint32_t lateThreadTeb =
+            runtime.processEnvironment().threadTebAddress(lateThreadHandle);
+        std::uint32_t lateThreadTlsArray = 0U;
+        std::uint32_t lateThreadDllBlock = 0U;
+        ok &= expect(
+            lateThreadTeb != 0U &&
+                addressSpace.memory().read32(
+                    lateThreadTeb +
+                        wincompat::runtime::kGuestTeb32ThreadLocalStoragePointerOffset,
+                    lateThreadTlsArray) &&
+                lateThreadTlsArray != 0U &&
+                addressSpace.memory().read32(
+                    lateThreadTlsArray + dllTlsIndex * 4U,
+                    lateThreadDllBlock) &&
+                lateThreadDllBlock != 0U,
+            "creates a new thread with the already-loaded DLL TLS block");
+        std::array<std::uint8_t, 8U> lateThreadDllBytes{};
+        ok &= expect(
+            addressSpace.memory().readBytes(
+                lateThreadDllBlock, lateThreadDllBytes) &&
+                lateThreadDllBytes == expectedDllBytes,
+            "initializes a late-created thread's DLL TLS template and zero-fill");
+        ok &= expect(
+            addressSpace.memory().read32(
+                dllModuleHandle + 0x3074U, dllMainReason) &&
+                dllMainReason == 2U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x3078U, dllCallbackMarker) &&
+                dllCallbackMarker == 0xB002U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x307CU,
+                    dllMainObservedCallbackMarker) &&
+                dllMainObservedCallbackMarker == 0xB002U,
+            "runs DLL_THREAD_ATTACH callbacks before DllMain on the new thread");
+
+        ok &= expect(
+            runtime.threadScheduler().closeThread(
+                lateThreadHandle, lateThreadError),
+            "closes the late-created thread handle before execution completes");
+        const auto lateThreadStep =
+            runtime.threadScheduler().runNextQuantum(100U);
+        ok &= expect(
+            lateThreadStep.ranThread &&
+                lateThreadStep.threadId == lateThreadHandle &&
+                lateThreadStep.state ==
+                    wincompat::runtime::GuestThreadState32::terminated,
+            "runs the late-created thread to termination after its handle closes");
+        ok &= expect(
+            addressSpace.memory().read32(
+                dllModuleHandle + 0x3074U, dllMainReason) &&
+                dllMainReason == 3U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x3078U, dllCallbackMarker) &&
+                dllCallbackMarker == 0xB003U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x307CU,
+                    dllMainObservedCallbackMarker) &&
+                dllMainObservedCallbackMarker == 0xB002U &&
+                !addressSpace.memory().canRead(lateThreadDllBlock, 1U),
+            "runs DllMain detach before reverse-order TLS callbacks and then frees the thread TLS block");
 
         std::uint32_t dllSlotAfterUnload = 0xFFFFFFFFU;
         ok &= expect(
@@ -526,8 +646,8 @@ int main() {
             runtime.releaseMainExecutableDependencies(
                 addressSpace, releaseError) &&
                 releaseError == 0U &&
-                runtime.environment().lastError() == 0x1111U,
-            "runs TLS process-detach callbacks in reverse order before unload");
+                runtime.environment().lastError() == 0x2222U,
+            "runs TLS process-detach callbacks in table order before unload");
         std::uint32_t releasedTlsIndex = 0xFFFFFFFFU;
         ok &= expect(
             addressSpace.memory().read32(indexAddress, releasedTlsIndex) &&

@@ -447,6 +447,8 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                 return false;
             }
 
+            const auto previousThreadId = environment_.threadId();
+            bool environmentThreadSwitched = false;
             try {
                 std::uint32_t tebAddress = 0U;
                 if (!processEnvironment_.createThreadTeb(
@@ -461,13 +463,34 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                     return false;
                 }
                 if (!threadScheduler_.setThreadFsBase(threadId, tebAddress)) {
+                    staticTlsManager_.releaseThread(threadId);
                     processEnvironment_.releaseThreadTeb(threadId);
                     environment_.releaseThreadContext(threadId);
                     error = kGuestErrorInvalidParameter;
                     return false;
                 }
+
+                environment_.setThreadId(threadId);
+                environmentThreadSwitched = true;
+                const bool dllAttachSucceeded =
+                    moduleManager_.notifyThreadAttached(threadId, error);
+                environment_.setThreadId(previousThreadId);
+                environmentThreadSwitched = false;
+                if (!dllAttachSucceeded) {
+                    staticTlsManager_.releaseThread(threadId);
+                    processEnvironment_.releaseThreadTeb(threadId);
+                    environment_.releaseThreadContext(threadId);
+                    if (error == 0U) {
+                        error = kErrorDllInitFailed;
+                    }
+                    return false;
+                }
                 return true;
             } catch (...) {
+                if (environmentThreadSwitched) {
+                    environment_.setThreadId(previousThreadId);
+                }
+                staticTlsManager_.releaseThread(threadId);
                 processEnvironment_.releaseThreadTeb(threadId);
                 environment_.releaseThreadContext(threadId);
                 error = kGuestErrorNotEnoughMemory;
@@ -476,6 +499,14 @@ GuestProcessRuntime32::GuestProcessRuntime32(
         });
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
+            const auto previousThreadId = environment_.threadId();
+            environment_.setThreadId(threadId);
+            // Process termination uses DLL_PROCESS_DETACH rather than
+            // per-thread DLL_THREAD_DETACH notifications.
+            if (!dispatcher_.processTerminationRequested()) {
+                moduleManager_.notifyThreadDetached(threadId);
+            }
+            environment_.setThreadId(previousThreadId);
             staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
@@ -620,6 +651,14 @@ bool GuestProcessRuntime32::initialize() {
     threadScheduler_.setThreadTerminatedCallback(
         [this](std::uint32_t threadId) {
             syncObjects_.abandonMutexesOwnedBy(threadId);
+            const auto previousThreadId = environment_.threadId();
+            environment_.setThreadId(threadId);
+            // Process termination uses DLL_PROCESS_DETACH rather than
+            // per-thread DLL_THREAD_DETACH notifications.
+            if (!dispatcher_.processTerminationRequested()) {
+                moduleManager_.notifyThreadDetached(threadId);
+            }
+            environment_.setThreadId(previousThreadId);
             staticTlsManager_.releaseThread(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
@@ -648,7 +687,13 @@ bool GuestProcessRuntime32::initialize() {
             options_.dllEntryInstructionLimit,
             [this]() {
                 return processEnvironment_.threadTebAddress(
-                    threadScheduler_.currentThreadId());
+                    environment_.threadId());
+            },
+            [this]() -> cpu::Stack32* {
+                const auto threadId = environment_.threadId();
+                return threadId == threadScheduler_.primaryThreadId()
+                    ? primaryStack_
+                    : threadScheduler_.threadStack(threadId);
             })) {
         return fail("Could not configure bounded DLL entry-point execution");
     }
@@ -876,6 +921,7 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         } else {
             mainTlsCallbacksInitialized_ = false;
             mainTlsAttachedCallbackCount_ = 0U;
+            mainTlsDetachedCallbackCount_ = 0U;
         }
         return true;
     }
@@ -892,6 +938,7 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
     }
     if (reason == kDllProcessDetach &&
         mainTlsAttachedCallbackCount_ == 0U) {
+        mainTlsDetachedCallbackCount_ = 0U;
         mainTlsCallbacksInitialized_ = false;
         return true;
     }
@@ -1023,25 +1070,33 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
                     }
                     --mainTlsAttachedCallbackCount_;
                 }
+                mainTlsDetachedCallbackCount_ = 0U;
                 mainTlsCallbacksInitialized_ =
                     mainTlsAttachedCallbackCount_ == callbacks.size();
                 return false;
             }
             ++mainTlsAttachedCallbackCount_;
         }
+        mainTlsDetachedCallbackCount_ = 0U;
         mainTlsCallbacksInitialized_ = true;
         return true;
     }
 
-    while (mainTlsAttachedCallbackCount_ > 0U) {
-        const auto callbackIndex = mainTlsAttachedCallbackCount_ - 1U;
+    // The PE TLS callback array defines callback order for every reason,
+    // including PROCESS_DETACH. Remember progress so a failed detach can resume
+    // at the first callback that has not yet received its notification.
+    while (mainTlsDetachedCallbackCount_ <
+           mainTlsAttachedCallbackCount_) {
+        const auto callbackIndex = mainTlsDetachedCallbackCount_;
         if (!invokeCallback(
                 callbacks[callbackIndex], kDllProcessDetach)) {
             error = kWin32ErrorDllInitFailed;
             return false;
         }
-        --mainTlsAttachedCallbackCount_;
+        ++mainTlsDetachedCallbackCount_;
     }
+    mainTlsAttachedCallbackCount_ = 0U;
+    mainTlsDetachedCallbackCount_ = 0U;
     mainTlsCallbacksInitialized_ = false;
     return true;
 }
