@@ -4,6 +4,7 @@
 #include "wincompat/cpu/X86Interpreter.hpp"
 #include "wincompat/runtime/GuestApiDispatcher.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -23,6 +25,8 @@ inline constexpr std::uint32_t kGuestErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kGuestErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kGuestErrorNotEnoughMemory = 8U;
 inline constexpr std::uint32_t kGuestApcReturnAddress = 0xFFFFFFF8U;
+inline constexpr std::uint32_t kGuestTlsOutOfIndexes = 0xFFFFFFFFU;
+inline constexpr std::size_t kGuestTlsMaximumSlots = 64U;
 
 enum class GuestThreadState32 {
     ready,
@@ -157,6 +161,18 @@ public:
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
+
+    // TLS indexes are process-wide while each guest thread owns independent
+    // values. New threads observe zero until a value is assigned.
+    [[nodiscard]] bool allocateTlsIndex(std::uint32_t& index) noexcept;
+    [[nodiscard]] bool freeTlsIndex(std::uint32_t index) noexcept;
+    [[nodiscard]] bool getTlsValue(
+        std::uint32_t index, std::uint32_t& value) const noexcept;
+    [[nodiscard]] bool setTlsValue(
+        std::uint32_t index, std::uint32_t value) noexcept;
+    void setTlsValueChangedCallback(
+        std::function<void(std::uint32_t, std::uint32_t, std::uint32_t)> callback);
+
     void setCurrentThreadChangedCallback(
         std::function<void(std::uint32_t)> callback);
     void setThreadCreatedCallback(
@@ -211,6 +227,12 @@ private:
         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t&)>
         threadCreatedCallback_;
     std::function<void(std::uint32_t)> threadTerminatedCallback_;
+    std::function<void(std::uint32_t, std::uint32_t, std::uint32_t)>
+        tlsValueChangedCallback_;
+    std::array<bool, kGuestTlsMaximumSlots> tlsIndexAllocated_{};
+    std::unordered_map<
+        std::uint32_t, std::unordered_map<std::uint32_t, std::uint32_t>>
+        tlsValuesByThread_;
     std::string initializationError_;
     bool valid_{false};
 };
