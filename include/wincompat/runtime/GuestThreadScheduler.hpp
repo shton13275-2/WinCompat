@@ -224,6 +224,7 @@ private:
     std::uint32_t defaultStackSize_{64U * 1024U};
     std::uint32_t currentThreadId_{1U};
     std::uint32_t primaryThreadId_{1U};
+    std::uint32_t primaryFsBase_{0U};
     std::function<void(std::uint32_t)> currentThreadChangedCallback_;
     std::function<bool(
         std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t&)>
