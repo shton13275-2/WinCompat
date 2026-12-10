@@ -71,7 +71,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
 
     constexpr std::array<const char*, kThreadWin32ApiCount> names{
         "CreateThread", "ExitThread", "GetExitCodeThread",
-        "WaitForSingleObject", "WaitForMultipleObjects"
+        "WaitForSingleObject", "WaitForMultipleObjects",
+        "SwitchToThread", "Sleep"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -589,12 +590,41 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
+    const auto switchToThread = [&scheduler, &environment](
+        CpuState32& state, Memory32&, const Stack32&) {
+        bool anotherThreadRan = false;
+        if (!scheduler.yieldCurrentThread(
+                kWaitInstructionBudget, anotherThreadRan)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, anotherThreadRan ? 1U : 0U);
+        return true;
+    };
+
+    const auto sleep = [&scheduler, &environment](
+        CpuState32&, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t milliseconds = 0U;
+        if (!readArgument(guestMemory, stack, 0U, milliseconds)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            return true;
+        }
+        if (!scheduler.sleepCurrentThread(
+                milliseconds, kWaitInstructionBudget)) {
+            environment.setLastError(kErrorNotSupported);
+        }
+        return true;
+    };
+
     const std::array<Definition, kThreadWin32ApiCount> definitions{{
         {"CreateThread", 24U, createThread},
         {"ExitThread", 4U, exitThread, true},
         {"GetExitCodeThread", 8U, getExitCodeThread},
         {"WaitForSingleObject", 8U, waitForSingleObject},
-        {"WaitForMultipleObjects", 16U, waitForMultipleObjects}
+        {"WaitForMultipleObjects", 16U, waitForMultipleObjects},
+        {"SwitchToThread", 0U, switchToThread},
+        {"Sleep", 4U, sleep}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
