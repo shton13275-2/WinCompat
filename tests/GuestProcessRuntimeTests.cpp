@@ -551,11 +551,15 @@ int main() {
         ok &= expect(
             addressSpace.memory().read32(
                 dllModuleHandle + 0x3074U, dllMainReason) &&
-                dllMainReason == 1U &&
+                dllMainReason == 3U &&
                 addressSpace.memory().read32(
                     dllModuleHandle + 0x3078U, dllCallbackMarker) &&
-                dllCallbackMarker == 0xB001U,
-            "does not send thread notifications to a thread that predates DLL loading");
+                dllCallbackMarker == 0xB003U &&
+                addressSpace.memory().read32(
+                    dllModuleHandle + 0x307CU,
+                    dllMainObservedCallbackMarker) &&
+                dllMainObservedCallbackMarker == 0xB001U,
+            "sends DLL_THREAD_DETACH to a pre-existing thread without a retroactive THREAD_ATTACH");
 
         std::uint32_t lateThreadHandle = 0U;
         std::uint32_t lateThreadError = 0U;
@@ -616,7 +620,7 @@ int main() {
                 dllMainReason == 3U &&
                 addressSpace.memory().read32(
                     dllModuleHandle + 0x3078U, dllCallbackMarker) &&
-                dllCallbackMarker == 0xA003U &&
+                dllCallbackMarker == 0xB003U &&
                 addressSpace.memory().read32(
                     dllModuleHandle + 0x307CU,
                     dllMainObservedCallbackMarker) &&
