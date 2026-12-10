@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
+#include "wincompat/runtime/GuestProcessAddressSpace.hpp"
 #include "wincompat/runtime/Win32Api.hpp"
 #include "wincompat/runtime/Win32FileApi.hpp"
 #include "wincompat/runtime/Win32MemoryApi.hpp"
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace wincompat::runtime {
 
@@ -60,6 +62,19 @@ public:
     // is one-shot because an individual API registrar may already have mapped
     // thunks before a later family reports an error.
     [[nodiscard]] bool initialize();
+
+    // Loads the main executable's imported DLLs and binds its IAT using this
+    // runtime's own registry and module manager. The address space must use
+    // the same guest memory and primary stack supplied to this runtime.
+    [[nodiscard]] ImportBindResult loadMainExecutableDependencies(
+        GuestProcessAddressSpace32& addressSpace,
+        std::string_view executablePath);
+
+    // Releases the main executable's imported DLL references before this
+    // runtime is destroyed.
+    [[nodiscard]] bool releaseMainExecutableDependencies(
+        GuestProcessAddressSpace32& addressSpace,
+        std::uint32_t& error) noexcept;
 
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] const std::string& initializationError() const noexcept;
