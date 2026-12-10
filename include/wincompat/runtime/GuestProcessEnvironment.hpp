@@ -74,8 +74,9 @@ struct GuestProcessEnvironmentOptions32 {
 };
 
 // Minimal x86 process environment: a PEB, primary-thread TEB, normalized
-// RTL_USER_PROCESS_PARAMETERS prefix, and a snapshot of the initial module
-// loader lists. Heap, custom environment variables, TLS, child-thread TEBs,
+// RTL_USER_PROCESS_PARAMETERS prefix, and guest-visible module loader lists.
+// The lists are refreshed after successful dynamic DLL load/unload. Heap,
+// custom environment variables, TLS, child-thread TEBs,
 // and per-thread last-error synchronization remain out of scope.
 class GuestProcessEnvironment32 {
 public:
