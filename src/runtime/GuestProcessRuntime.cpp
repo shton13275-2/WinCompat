@@ -62,6 +62,12 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                     environment_.releaseThreadContext(threadId);
                     return false;
                 }
+                if (!threadScheduler_.setThreadFsBase(threadId, tebAddress)) {
+                    processEnvironment_.releaseThreadTeb(threadId);
+                    environment_.releaseThreadContext(threadId);
+                    error = kGuestErrorInvalidParameter;
+                    return false;
+                }
                 return true;
             } catch (...) {
                 processEnvironment_.releaseThreadTeb(threadId);
@@ -402,6 +408,28 @@ bool GuestProcessRuntime32::initializeProcessEnvironment(
     }
     static_cast<void>(processEnvironment_.setThreadLastError(
         threadScheduler_.primaryThreadId(), environment_.lastError()));
+    const auto primaryTeb =
+        processEnvironment_.threadTebAddress(threadScheduler_.primaryThreadId());
+    if (primaryTeb == 0U ||
+        !threadScheduler_.setThreadFsBase(
+            threadScheduler_.primaryThreadId(), primaryTeb)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    return true;
+}
+
+bool GuestProcessRuntime32::prepareCpuStateForCurrentThread(
+    cpu::CpuState32& state) const noexcept {
+    if (!processEnvironment_.initialized()) {
+        return false;
+    }
+    const auto tebAddress =
+        processEnvironment_.threadTebAddress(environment_.threadId());
+    if (tebAddress == 0U) {
+        return false;
+    }
+    state.fsBase = tebAddress;
     return true;
 }
 

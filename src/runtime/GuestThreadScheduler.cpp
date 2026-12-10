@@ -1139,6 +1139,32 @@ std::size_t GuestThreadScheduler32::threadCount() const noexcept {
         [](const Thread& thread) { return thread.handleOpen; }));
 }
 
+bool GuestThreadScheduler32::setThreadFsBase(
+    std::uint32_t threadId, std::uint32_t fsBase) noexcept {
+    if (threadId == 0U) {
+        return false;
+    }
+    if (threadId == primaryThreadId_) {
+        primaryFsBase_ = fsBase;
+        return true;
+    }
+    auto* thread = findThread(threadId);
+    if (thread == nullptr || isFinished(thread->state)) {
+        return false;
+    }
+    thread->cpuState.fsBase = fsBase;
+    return true;
+}
+
+std::uint32_t GuestThreadScheduler32::threadFsBase(
+    std::uint32_t threadId) const noexcept {
+    if (threadId == primaryThreadId_) {
+        return primaryFsBase_;
+    }
+    const auto* thread = findThread(threadId);
+    return thread == nullptr ? 0U : thread->cpuState.fsBase;
+}
+
 void GuestThreadScheduler32::setCurrentThreadChangedCallback(
     std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);

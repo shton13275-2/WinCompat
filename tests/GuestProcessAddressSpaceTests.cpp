@@ -509,7 +509,7 @@ int main() {
         constexpr std::array<std::uint8_t, 20U> threadRoutine{{
             0x68U, 0x37U, 0x00U, 0x00U, 0x00U,         // push 55
             0xFFU, 0x15U, 0x00U, 0x10U, 0x80U, 0x00U,  // call [SetLastError]
-            0xFFU, 0x15U, 0x04U, 0x10U, 0x80U, 0x00U,  // call [GetLastError]
+            0x64U, 0xA1U, 0x34U, 0x00U, 0x00U, 0x00U,  // mov eax, fs:[TEB.LastErrorValue]
             0xC2U, 0x04U, 0x00U                        // ret 4
         }};
         const std::array<wincompat::runtime::GuestCodeRegion32, 2U>
@@ -548,6 +548,12 @@ int main() {
         const auto bindingPeb = runtime.processEnvironment().pebAddress();
         const auto primaryTeb =
             runtime.processEnvironment().primaryTebAddress();
+        wincompat::cpu::CpuState32 primaryCpuState{};
+        ok &= expect(
+            runtime.prepareCpuStateForCurrentThread(primaryCpuState) &&
+                primaryCpuState.fsBase == primaryTeb &&
+                runtime.threadScheduler().threadFsBase(77U) == primaryTeb,
+            "prepares the primary CPU state with its mapped TEB as the FS base");
         const auto processParameters =
             runtime.processEnvironment().processParametersAddress();
         std::uint32_t pebImageBase = 0U;
@@ -717,20 +723,13 @@ int main() {
 
         wincompat::pe::ImportedSymbol setLastErrorSymbol{};
         setLastErrorSymbol.name = "SetLastError";
-        wincompat::pe::ImportedSymbol getLastErrorSymbol{};
-        getLastErrorSymbol.name = "GetLastError";
         const auto setLastError = runtime.apiRegistry().resolve(
             "kernel32.dll", setLastErrorSymbol);
-        const auto getLastError = runtime.apiRegistry().resolve(
-            "kernel32.dll", getLastErrorSymbol);
         ok &= expect(
             setLastError.status == wincompat::runtime::ApiLookupStatus::found &&
-                getLastError.status == wincompat::runtime::ApiLookupStatus::found &&
                 process.memory().write32(
-                    threadApiIat, setLastError.guestAddress) &&
-                process.memory().write32(
-                    threadApiIat + 4U, getLastError.guestAddress),
-            "prepares a child routine that calls SetLastError and GetLastError");
+                    threadApiIat, setLastError.guestAddress),
+            "prepares a child routine that calls SetLastError then reads TEB LastErrorValue through FS");
 
         runtime.environment().setLastError(1234U);
         std::uint32_t childThreadHandle = 0U;
@@ -758,8 +757,10 @@ int main() {
                 process.memory().read32(
                     childTebAddress + wincompat::runtime::kGuestTeb32StackLimitOffset,
                     childTebStackLimit) &&
-                childTebStackBase > childTebStackLimit,
-            "records the child's unique ID and private stack bounds in its TEB");
+                childTebStackBase > childTebStackLimit &&
+                runtime.threadScheduler().threadFsBase(childThreadHandle) ==
+                    childTebAddress,
+            "records the child's unique ID, stack bounds, and TEB-based FS register");
 
         const auto childStep = runtime.threadScheduler().runNextQuantum(100U);
         wincompat::runtime::GuestThreadInfo32 childThreadInfo{};

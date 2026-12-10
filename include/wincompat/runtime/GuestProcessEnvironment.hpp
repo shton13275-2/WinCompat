@@ -80,8 +80,8 @@ struct GuestProcessEnvironmentOptions32 {
 // RTL_USER_PROCESS_PARAMETERS prefix, and guest-visible module loader lists.
 // The lists are refreshed after successful dynamic DLL load/unload. PEB.ProcessHeap
 // points to the runtime's opaque guest heap anchor, not a full RTL_HEAP layout.
-// Custom environment variables, TLS slots, and FS-segment-based TEB access
-// remain out of scope.
+// Custom environment variables and TLS expansion slots remain out of scope.
+// The CPU runtime supplies this environment's TEB address as the x86 FS base.
 class GuestProcessEnvironment32 {
 public:
     explicit GuestProcessEnvironment32(
