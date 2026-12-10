@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -190,6 +191,86 @@ int main() {
                     readU16(memory, processParameters +
                         wincompat::runtime::kGuestProcessParameters32CommandLineOffset)) == 0U,
             "stores normalized process parameters and absolute UTF-16 string pointers");
+
+        const std::array<wincompat::runtime::GuestLoaderModule32, 2U>
+            loaderModules{{
+                {"Demo.exe", "C:\\Apps\\Demo.exe",
+                 0x00400000U, 0x00401000U, 0x8000U, true},
+                {"sample.dll", "C:\\Apps\\sample.dll",
+                 0x10000000U, 0x10001000U, 0x5000U, false}
+            }};
+        std::uint32_t ldrAddress = 0U;
+        std::uint32_t loadHeadForward = 0U;
+        std::uint32_t loadHeadBackward = 0U;
+        std::uint32_t mainForward = 0U;
+        std::uint32_t mainBackward = 0U;
+        std::uint32_t dllForward = 0U;
+        std::uint32_t dllBackward = 0U;
+        std::uint32_t initHeadForward = 0U;
+        std::uint32_t initHeadBackward = 0U;
+        std::uint32_t fullNameBuffer = 0U;
+        std::uint32_t mappedImageBase = 0U;
+        std::uint32_t mappedImageSize = 0U;
+        std::uint16_t mainLoadCount = 0U;
+        ok &= expect(
+            environment.initializeLoaderData(loaderModules, error) &&
+                error == 0U && environment.loaderDataInitialized() &&
+                environment.loaderDataSize() == 0x1000U &&
+                memory.read32(
+                    environment.pebAddress() +
+                        wincompat::runtime::kGuestPeb32LoaderDataOffset,
+                    ldrAddress) &&
+                ldrAddress == environment.loaderDataAddress() &&
+                memory.read32(ldrAddress, processParameterMaximumLength) &&
+                processParameterMaximumLength ==
+                    wincompat::runtime::kGuestPebLdrData32Length &&
+                memory.read8(ldrAddress + 4U, firstCurrentDirectoryCharacter) &&
+                firstCurrentDirectoryCharacter == 1U,
+            "attaches a non-executable PEB_LDR_DATA snapshot to the PEB");
+        constexpr std::uint32_t ldrLoadHeadOffset = 0x0CU;
+        constexpr std::uint32_t ldrInitHeadOffset = 0x1CU;
+        constexpr std::uint32_t ldrEntrySize = 0x3CU;
+        const auto mainEntry = ldrAddress +
+            wincompat::runtime::kGuestPebLdrData32Length;
+        const auto dllEntry = mainEntry + ldrEntrySize;
+        const auto loadHead = ldrAddress + ldrLoadHeadOffset;
+        const auto initHead = ldrAddress + ldrInitHeadOffset;
+        ok &= expect(
+            memory.read32(loadHead, loadHeadForward) &&
+                memory.read32(loadHead + 4U, loadHeadBackward) &&
+                loadHeadForward == mainEntry &&
+                loadHeadBackward == dllEntry &&
+                memory.read32(mainEntry, mainForward) &&
+                memory.read32(mainEntry + 4U, mainBackward) &&
+                mainForward == dllEntry && mainBackward == loadHead &&
+                memory.read32(dllEntry, dllForward) &&
+                memory.read32(dllEntry + 4U, dllBackward) &&
+                dllForward == loadHead && dllBackward == mainEntry,
+            "links EXE and DLL entries into a circular load-order list");
+        ok &= expect(
+            memory.read32(initHead, initHeadForward) &&
+                memory.read32(initHead + 4U, initHeadBackward) &&
+                initHeadForward == dllEntry + 0x10U &&
+                initHeadBackward == dllEntry + 0x10U &&
+                memory.read32(dllEntry + 0x10U, dllForward) &&
+                dllForward == initHead &&
+                memory.read32(dllEntry + 0x14U, dllBackward) &&
+                dllBackward == initHead,
+            "builds the initialization-order list without the main EXE");
+        ok &= expect(
+            memory.read32(mainEntry + 0x18U, mappedImageBase) &&
+                mappedImageBase == 0x00400000U &&
+                memory.read32(mainEntry + 0x20U, mappedImageSize) &&
+                mappedImageSize == 0x8000U &&
+                memory.read32(mainEntry + 0x2CU + 4U, fullNameBuffer) &&
+                readU16(memory, fullNameBuffer) == 'D' &&
+                memory.read8(mainEntry + 0x38U,
+                             firstImagePathCharacter) &&
+                firstImagePathCharacter == 0xFFU &&
+                memory.regionCount() == initialRegionCount + 4U &&
+                !memory.canExecute(
+                    ldrAddress, environment.loaderDataSize()),
+            "stores module image metadata, UTF-16 names and a pinned EXE load count");
 
         ok &= expect(
             environment.initialize(
