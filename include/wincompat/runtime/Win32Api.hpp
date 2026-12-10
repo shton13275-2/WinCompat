@@ -7,7 +7,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <unordered_map>
 
 namespace wincompat::runtime {
 
@@ -26,6 +28,12 @@ public:
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
     void setThreadId(std::uint32_t value) noexcept;
+    [[nodiscard]] bool registerThreadContext(std::uint32_t threadId) noexcept;
+    void releaseThreadContext(std::uint32_t threadId) noexcept;
+    [[nodiscard]] std::uint32_t lastErrorForThread(
+        std::uint32_t threadId) const noexcept;
+    void setLastErrorChangedCallback(
+        std::function<void(std::uint32_t, std::uint32_t)> callback);
     [[nodiscard]] std::uint64_t elapsedMilliseconds() const noexcept;
     [[nodiscard]] std::uint64_t queryPerformanceTicks() const noexcept;
     [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
@@ -34,6 +42,8 @@ private:
     std::uint32_t lastError_{0U};
     std::uint32_t processId_{1U};
     std::uint32_t threadId_{1U};
+    std::unordered_map<std::uint32_t, std::uint32_t> threadLastErrors_;
+    std::function<void(std::uint32_t, std::uint32_t)> lastErrorChangedCallback_;
     std::chrono::steady_clock::time_point startTime_;
 };
 
