@@ -244,6 +244,47 @@ int main() {
     }
 
     {
+        constexpr std::uint32_t tebAddress = 0x6000U;
+        Memory32 memory(8192U);
+        ok &= expect(memory.map(
+                         tebAddress, 0x1000U,
+                         MemoryPermissions{true, true, false}),
+                     "maps a non-executable guest TEB page");
+        constexpr std::uint32_t lastErrorValue = 0x12345678U;
+        ok &= expect(memory.write32(
+                         tebAddress + 0x34U, lastErrorValue),
+                     "writes a LastErrorValue field into the guest TEB");
+        Stack32 stack(memory, 0x8000U, 32U);
+        CpuState32 initial{};
+        initial.fsBase = tebAddress;
+        const std::vector<std::uint8_t> code{
+            0x64U, 0xA1U, 0x34U, 0x00U, 0x00U, 0x00U, // mov eax, fs:[0x34]
+            0x64U, 0x8BU, 0x0DU, 0x34U, 0x00U, 0x00U, 0x00U // mov ecx, fs:[0x34]
+        };
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.completed(),
+                     "supports FS-prefixed absolute and ModRM memory operands");
+        ok &= expect(reg(result.state, Register32::eax) == lastErrorValue &&
+                         reg(result.state, Register32::ecx) == lastErrorValue,
+                     "reads the guest TEB LastErrorValue through FS:[0x34]");
+    }
+
+    {
+        Memory32 memory(8192U);
+        Stack32 stack(memory, 0x8000U, 32U);
+        CpuState32 initial{};
+        initial.fsBase = 0xFFFFFFF0U;
+        const std::vector<std::uint8_t> code{
+            0x64U, 0xA1U, 0x34U, 0x00U, 0x00U, 0x00U
+        };
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.reason == StopReason::memoryAccessViolation,
+                     "rejects FS-relative addresses that overflow 32 bits");
+    }
+
+    {
         Memory32 memory(64U);
         Stack32 stack(memory, 0x8000U, 16U);
         const std::vector<std::uint8_t> loop{0xEB, 0xFE};
