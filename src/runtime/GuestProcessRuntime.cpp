@@ -412,6 +412,20 @@ GuestProcessRuntime32::GuestProcessRuntime32(
       processEnvironment_(memory, options.processEnvironment) {
     moduleManager_.setModuleListChangedCallback(
         [this]() { refreshProcessLoaderData(); });
+    moduleManager_.setModuleStaticTlsCallbacks(
+        [this](
+            std::uint32_t imageBase,
+            const pe::TlsDirectory32& tlsDirectory,
+            std::uint32_t& index,
+            std::uint32_t& error) {
+            return staticTlsManager_.registerModule(
+                imageBase, tlsDirectory, index, error);
+        },
+        [this](std::uint32_t imageBase) {
+            std::uint32_t error = 0U;
+            static_cast<void>(
+                staticTlsManager_.unregisterModule(imageBase, error));
+        });
     threadScheduler_.setCurrentThreadChangedCallback(
         [this](std::uint32_t threadId) {
             environment_.setThreadId(threadId);
@@ -475,6 +489,7 @@ GuestProcessRuntime32::GuestProcessRuntime32(
 
 GuestProcessRuntime32::~GuestProcessRuntime32() {
     moduleManager_.setModuleListChangedCallback({});
+    moduleManager_.setModuleStaticTlsCallbacks({}, {});
     threadScheduler_.setCurrentThreadChangedCallback({});
     threadScheduler_.setThreadCreatedCallback({});
     threadScheduler_.setThreadTerminatedCallback({});
