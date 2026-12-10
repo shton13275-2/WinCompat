@@ -314,6 +314,25 @@ int main() {
                 memory, handlerStack, teb, activeChain.frames[0], packet,
                 handlerRegions, wincompat::cpu::CpuState32{},
                 apiDispatcher, 100U);
+        std::cerr << "DEBUG first: status="
+                  << static_cast<int>(firstInvocation.status)
+                  << " error=" << firstInvocation.error
+                  << " disposition=" << firstInvocation.rawDisposition
+                  << " eip=" << firstInvocation.state.eip
+                  << " instructions=" << firstInvocation.instructionsExecuted
+                  << " esp=" << handlerStack.stackPointer()
+                  << " esi=" << firstInvocation.state.registers[
+                         static_cast<std::size_t>(
+                             wincompat::cpu::Register32::esi)]
+                  << " edi=" << firstInvocation.state.registers[
+                         static_cast<std::size_t>(
+                             wincompat::cpu::Register32::edi)]
+                  << " ecx=" << firstInvocation.state.registers[
+                         static_cast<std::size_t>(
+                             wincompat::cpu::Register32::ecx)]
+                  << " edx=" << firstInvocation.state.registers[
+                         static_cast<std::size_t>(
+                             wincompat::cpu::Register32::edx)] << '\\n';
         ok &= expect(
             firstInvocation.succeeded() &&
                 firstInvocation.disposition ==
@@ -358,6 +377,13 @@ int main() {
                 memory, handlerStack, teb, activeChain.frames[0], packet,
                 handlerRegions, wincompat::cpu::CpuState32{},
                 apiDispatcher, 100U);
+        std::cerr << "DEBUG cdecl: status="
+                  << static_cast<int>(cdeclInvocation.status)
+                  << " error=" << cdeclInvocation.error
+                  << " disposition=" << cdeclInvocation.rawDisposition
+                  << " eip=" << cdeclInvocation.state.eip
+                  << " instructions=" << cdeclInvocation.instructionsExecuted
+                  << " esp=" << handlerStack.stackPointer() << '\\n';
         ok &= expect(
             cdeclInvocation.succeeded() &&
                 cdeclInvocation.disposition ==
