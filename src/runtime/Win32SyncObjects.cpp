@@ -482,6 +482,10 @@ bool GuestSyncObjectManager::tryEnterCriticalSection(
         error = kEventErrorInvalidParameter;
         return false;
     }
+    if (!memory.canWrite(guestAddress, 24U)) {
+        error = 998U;
+        return false;
+    }
 
     auto& section = found->second;
     if (section.ownerThreadId != 0U &&
@@ -521,6 +525,10 @@ bool GuestSyncObjectManager::leaveCriticalSection(
     const auto found = criticalSections_.find(guestAddress);
     if (found == criticalSections_.end()) {
         error = kEventErrorInvalidParameter;
+        return false;
+    }
+    if (!memory.canWrite(guestAddress, 24U)) {
+        error = 998U;
         return false;
     }
     auto& section = found->second;
@@ -861,7 +869,7 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
     };
 
     const auto initializeCriticalSection = [&syncObjects, &environment](
-        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        CpuState32&, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t criticalSectionAddress = 0U;
         if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress)) {
             environment.setLastError(kEventErrorInvalidParameter);
