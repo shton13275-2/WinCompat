@@ -84,14 +84,33 @@ std::vector<std::uint8_t> makeStaticTlsPE32() {
     write32(0x400U, imageBase + 0x3040U);
     write32(0x404U, imageBase + 0x3044U);
     write32(0x408U, imageBase + 0x3050U);
-    write32(0x40CU, 0U);
+    write32(0x40CU, imageBase + 0x2060U);
     write32(0x410U, 4U);
     write32(0x414U, 0U);
+    // Two TLS callbacks in table order, followed by the required null entry.
+    write32(0x460U, imageBase + 0x1010U);
+    write32(0x464U, imageBase + 0x1020U);
+
     bytes[0x640U] = 0xA1U;
     bytes[0x641U] = 0xB2U;
     bytes[0x642U] = 0xC3U;
     bytes[0x643U] = 0xD4U;
     bytes[0x200U] = 0xC3U;
+
+    const auto writeCallback = [&bytes, &write32](
+        std::size_t offset, std::uint32_t lastErrorValue) {
+        // push value; call dword ptr [imageBase + 0x3060]; ret 12
+        bytes[offset] = 0x68U;
+        write32(offset + 1U, lastErrorValue);
+        bytes[offset + 5U] = 0xFFU;
+        bytes[offset + 6U] = 0x15U;
+        write32(offset + 7U, imageBase + 0x3060U);
+        bytes[offset + 11U] = 0xC2U;
+        bytes[offset + 12U] = 0x0CU;
+        bytes[offset + 13U] = 0x00U;
+    };
+    writeCallback(0x210U, 0x1111U);
+    writeCallback(0x220U, 0x2222U);
     return bytes;
 }
 
@@ -305,6 +324,25 @@ int main() {
                      "initializes the process environment and main EXE static TLS");
 
         const auto& image = addressSpace.mainImage();
+        wincompat::pe::ImportedSymbol setLastErrorSymbol{};
+        setLastErrorSymbol.name = "SetLastError";
+        const auto setLastError = runtime.apiRegistry().resolve(
+            "kernel32.dll", setLastErrorSymbol);
+        ok &= expect(
+            setLastError.status == ApiLookupStatus::found &&
+                runtime.dispatcher().hasHandler(setLastError.guestAddress) &&
+                addressSpace.memory().write32(
+                    image.imageBase + 0x3060U, setLastError.guestAddress),
+            "prepares a SetLastError import target for TLS callback execution");
+        ok &= expect(
+            addressSpace.mainTlsDirectory().tls.callbackRvas.size() == 2U,
+            "parses the main EXE TLS callback array in table order");
+        const auto mainExecution = runtime.runMainExecutable(addressSpace, 1000U);
+        ok &= expect(
+            mainExecution.completed() &&
+                runtime.environment().lastError() == 0x2222U,
+            "runs TLS process-attach callbacks before the main entry point");
+
         const auto indexAddress =
             image.imageBase +
             addressSpace.mainTlsDirectory().tls.addressOfIndexRva;
@@ -371,6 +409,19 @@ int main() {
             runtime.processEnvironment().threadTebAddress(childHandle) == 0U &&
                 !addressSpace.memory().canRead(childBlock, 1U),
             "releases the child TEB and static TLS block on thread exit");
+
+        std::uint32_t releaseError = 0U;
+        ok &= expect(
+            runtime.releaseMainExecutableDependencies(
+                addressSpace, releaseError) &&
+                releaseError == 0U &&
+                runtime.environment().lastError() == 0x1111U,
+            "runs TLS process-detach callbacks in reverse order before unload");
+        std::uint32_t releasedTlsIndex = 0xFFFFFFFFU;
+        ok &= expect(
+            addressSpace.memory().read32(indexAddress, releasedTlsIndex) &&
+                releasedTlsIndex == 0U,
+            "clears the main EXE static TLS index after process detach");
     }
 
     if (!ok) {
