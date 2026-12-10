@@ -200,6 +200,11 @@ private:
         std::uint32_t reason,
         std::uint32_t threadId,
         std::uint32_t& error);
+    [[nodiscard]] bool dispatchChildThreadAccessViolation(
+        std::uint32_t threadId,
+        cpu::ExecutionResult& execution,
+        cpu::Stack32& stack,
+        std::uint64_t instructionBudget);
 
     GuestProcessRuntimeOptions32 options_;
     cpu::Memory32* memory_{nullptr};

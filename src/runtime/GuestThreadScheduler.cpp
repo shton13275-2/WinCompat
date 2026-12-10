@@ -619,6 +619,17 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
         execution.error = "Guest thread execution raised an exception";
     }
 
+    if (execution.reason == cpu::StopReason::memoryAccessViolation &&
+        execution.memoryFault.has_value() && threadFaultHandler_) {
+        try {
+            static_cast<void>(threadFaultHandler_(
+                thread.id, execution, *thread.stack, instructionBudget));
+        } catch (...) {
+            execution.reason = cpu::StopReason::invalidState;
+            execution.error = "Child-thread exception dispatch raised an exception";
+        }
+    }
+
     thread.cpuState = execution.state;
     thread.instructionsExecuted += execution.instructionsExecuted;
     step.ranThread = true;
@@ -1169,6 +1180,17 @@ cpu::Stack32* GuestThreadScheduler32::threadStack(
     std::uint32_t threadId) noexcept {
     auto* thread = findThread(threadId);
     return thread == nullptr ? nullptr : thread->stack.get();
+}
+
+std::span<const GuestCodeRegion32>
+GuestThreadScheduler32::executableRegions() const noexcept {
+    return codeRegions_;
+}
+
+void GuestThreadScheduler32::setThreadFaultHandler(
+    std::function<bool(
+        std::uint32_t, cpu::ExecutionResult&, cpu::Stack32&, std::uint64_t)> callback) {
+    threadFaultHandler_ = std::move(callback);
 }
 
 void GuestThreadScheduler32::setCurrentThreadChangedCallback(
