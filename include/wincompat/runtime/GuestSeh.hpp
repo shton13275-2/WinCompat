@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wincompat/cpu/Memory32.hpp"
+#include "wincompat/cpu/X86Interpreter.hpp"
 
 #include <array>
 #include <cstddef>
@@ -11,6 +12,20 @@ namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kGuestSehNoExceptionList32 = 0xFFFFFFFFU;
 inline constexpr std::size_t kGuestSehMaximumFrames32 = 64U;
+
+inline constexpr std::uint32_t kGuestExceptionAccessViolation32 = 0xC0000005U;
+inline constexpr std::uint32_t kGuestContextI386Integer32 = 0x00010002U;
+inline constexpr std::size_t kGuestExceptionRecord32Size = 80U;
+inline constexpr std::size_t kGuestContext32Size = 716U;
+
+struct GuestExceptionPacket32 {
+    std::uint32_t exceptionRecordAddress{0U};
+    std::uint32_t contextAddress{0U};
+    std::uint32_t exceptionCode{0U};
+    std::uint32_t exceptionAddress{0U};
+    std::uint32_t accessType{0U};
+    std::uint32_t faultAddress{0U};
+};
 
 struct GuestSehRegistrationRecord32 {
     std::uint32_t frameAddress{0U};
@@ -51,5 +66,16 @@ struct GuestSehChainResult32 {
     const cpu::Memory32& memory,
     std::uint32_t tebAddress,
     std::size_t maximumFrames = kGuestSehMaximumFrames32);
+
+// Serializes an x86 EXCEPTION_RECORD and CONTEXT into caller-reserved
+// writable guest memory. AccessViolation parameters are: 0=read, 1=write,
+// 8=execute, followed by the faulting guest address. No handler is invoked.
+[[nodiscard]] bool buildGuestAccessViolationPacket32(
+    const cpu::ExecutionResult& execution,
+    cpu::Memory32& memory,
+    std::uint32_t exceptionRecordAddress,
+    std::uint32_t contextAddress,
+    GuestExceptionPacket32& packet,
+    std::string& error);
 
 } // namespace wincompat::runtime
