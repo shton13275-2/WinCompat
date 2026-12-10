@@ -106,10 +106,6 @@ int main() {
         std::uint32_t currentDirectoryBuffer = 0U;
         std::uint32_t imagePathBuffer = 0U;
         std::uint32_t commandLineBuffer = 0U;
-        std::uint16_t imagePathLength = 0U;
-        std::uint16_t imagePathMaximumLength = 0U;
-        std::uint16_t commandLineLength = 0U;
-        std::uint16_t commandLineMaximumLength = 0U;
         std::uint32_t environmentBuffer = 0U;
         std::uint32_t emptyEnvironment = 1U;
         std::uint8_t firstImagePathCharacter = 0U;
@@ -169,18 +165,6 @@ int main() {
                 firstImagePathCharacter == 'C' &&
                 memory.read8(commandLineBuffer, firstCommandLineCharacter) &&
                 firstCommandLineCharacter == '"' &&
-                memory.read8(
-                    processParameters +
-                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset,
-                    reinterpret_cast<std::uint8_t&>(imagePathLength)) &&
-                memory.read8(
-                    processParameters +
-                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset + 1U,
-                    reinterpret_cast<std::uint8_t&>(imagePathLength)) &&
-                memory.read8(
-                    processParameters +
-                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset,
-                    reinterpret_cast<std::uint8_t&>(commandLineLength)) &&
                 readU16(memory,
                     processParameters +
                         wincompat::runtime::kGuestProcessParameters32ImagePathOffset) == 32U &&
@@ -190,6 +174,12 @@ int main() {
                 readU16(memory,
                     processParameters +
                         wincompat::runtime::kGuestProcessParameters32CommandLineOffset) != 0U &&
+                readU16(memory,
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset + 2U) ==
+                    readU16(memory,
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset) + 2U &&
                 readU16(memory, imagePathBuffer + 32U) == 0U &&
                 readU16(memory, commandLineBuffer +
                     readU16(memory, processParameters +
