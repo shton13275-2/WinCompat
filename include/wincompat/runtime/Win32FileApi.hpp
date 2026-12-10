@@ -87,6 +87,18 @@ public:
         std::uint32_t& handle,
         std::uint32_t& error) noexcept;
 
+    // Preserve the original VFS call shape for existing runtime components.
+    // The legacy overload uses an exclusive (share mode zero) open.
+    [[nodiscard]] bool createFile(
+        std::string_view path,
+        std::uint32_t desiredAccess,
+        std::uint32_t creationDisposition,
+        std::uint32_t& handle,
+        std::uint32_t& error) noexcept {
+        return createFile(
+            path, desiredAccess, 0U, creationDisposition, handle, error);
+    }
+
     [[nodiscard]] bool readFile(
         std::uint32_t handle,
         std::span<std::uint8_t> destination,
