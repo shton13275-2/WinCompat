@@ -531,7 +531,7 @@ int main(){
             "writes the normal unload test path");
  result=invoke(memory,stack,dispatcher,load,{kPath});
  const auto detachBase=reg(result.state,cpu::Register32::eax);
- std::uint32_t attachFlag=0U,detachFlag=0U;
+
  ok&=expect(result.completed()&&detachBase==0x01600000U&&
             memory.read32(0x5400U,attachFlag)&&attachFlag==1U&&
             memory.read32(0x5404U,detachFlag)&&detachFlag==0U,
