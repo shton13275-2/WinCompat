@@ -264,6 +264,18 @@ void GuestThreadScheduler32::notifyCurrentThreadChanged() noexcept {
     }
 }
 
+void GuestThreadScheduler32::notifyThreadTerminated(
+    std::uint32_t threadId) noexcept {
+    if (!threadTerminatedCallback_) {
+        return;
+    }
+    try {
+        threadTerminatedCallback_(threadId);
+    } catch (...) {
+        // A callback must never unwind guest execution.
+    }
+}
+
 GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
     std::uint64_t instructionBudget) {
     GuestThreadStep32 step{};
@@ -314,6 +326,7 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
         if (!thread.handleOpen) {
             releaseStack(thread);
         }
+        notifyThreadTerminated(thread.id);
     } else if (execution.reason == cpu::StopReason::instructionLimit) {
         thread.state = GuestThreadState32::ready;
     } else {
@@ -325,6 +338,7 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
         if (!thread.handleOpen) {
             releaseStack(thread);
         }
+        notifyThreadTerminated(thread.id);
     }
 
     step.state = thread.state;
@@ -519,6 +533,11 @@ void GuestThreadScheduler32::setCurrentThreadChangedCallback(
     std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
     notifyCurrentThreadChanged();
+}
+
+void GuestThreadScheduler32::setThreadTerminatedCallback(
+    std::function<void(std::uint32_t)> callback) {
+    threadTerminatedCallback_ = std::move(callback);
 }
 
 } // namespace wincompat::runtime
