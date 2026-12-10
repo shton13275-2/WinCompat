@@ -129,7 +129,7 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
         }
     };
 
-    // Convert the EXE fixture to a DLL with no DllMain entry point and a
+    // Convert the EXE fixture to a DLL with a DllMain entry point and a
     // distinct preferred image base so it can coexist with the test EXE.
     write16(0x96U, 0x210FU); // IMAGE_FILE_DLL
     write32(0xA8U, 0x1080U); // DllMain entry point
@@ -139,15 +139,38 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
     write32(0x408U, imageBase + 0x3050U);
     write32(0x40CU, imageBase + 0x2060U);
     write32(0x460U, imageBase + 0x1010U);
-    write32(0x464U, imageBase + 0x1020U);
+    write32(0x464U, imageBase + 0x1030U);
 
-    // DllMain reads TEB.ThreadLocalStoragePointer[1] and writes the first
-    // initialized DWORD from the DLL's TLS block to a marker in its .data.
-    const std::array<std::uint8_t, 24U> dllMainCode{
+    // TLS callback A and B store distinct values so the test can verify
+    // attach order (A then B) and detach order (B then A).
+    const std::array<std::uint8_t, 17U> tlsCallbackA{
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8] (reason)
+        0x05U, 0x00U, 0xA0U, 0x00U, 0x00U,     // add eax, 0xA000
+        0xA3U, 0x78U, 0x30U, 0x60U, 0x00U,     // mov [imageBase+0x3078], eax
+        0xC2U, 0x0CU, 0x00U                    // ret 12
+    };
+    const std::array<std::uint8_t, 17U> tlsCallbackB{
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8] (reason)
+        0x05U, 0x00U, 0xB0U, 0x00U, 0x00U,     // add eax, 0xB000
+        0xA3U, 0x78U, 0x30U, 0x60U, 0x00U,     // mov [imageBase+0x3078], eax
+        0xC2U, 0x0CU, 0x00U                    // ret 12
+    };
+    std::copy(
+        tlsCallbackA.begin(), tlsCallbackA.end(), bytes.begin() + 0x210U);
+    std::copy(
+        tlsCallbackB.begin(), tlsCallbackB.end(), bytes.begin() + 0x230U);
+
+    // DllMain reads TEB.ThreadLocalStoragePointer[1], records the notification
+    // reason, and snapshots the last TLS callback value to verify ordering.
+    const std::array<std::uint8_t, 43U> dllMainCode{
         0x64U, 0xA1U, 0x2CU, 0x00U, 0x00U, 0x00U, // mov eax, fs:[0x2C]
         0x8BU, 0x40U, 0x04U,                     // mov eax, [eax + 4]
         0x8BU, 0x00U,                            // mov eax, [eax]
         0xA3U, 0x70U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3070], eax
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8]
+        0xA3U, 0x74U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3074], eax
+        0xA1U, 0x78U, 0x30U, 0x60U, 0x00U,       // mov eax, [imageBase+0x3078]
+        0xA3U, 0x7CU, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x307C], eax
         0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // mov eax, 1
         0xC2U, 0x0CU, 0x00U                      // ret 12
     };
