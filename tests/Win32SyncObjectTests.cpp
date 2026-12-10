@@ -168,7 +168,7 @@ int main() {
     const auto events = wincompat::runtime::registerSyncObjectWin32Apis(
         registry, dispatcher, memory, environment, syncObjects,
         kEventThunkBase);
-    ok &= expect(events.success && events.apiCount == 5U,
+    ok &= expect(events.success && events.apiCount == 7U,
                  "registers event and mutex APIs");
 
     const auto createEvent = resolveAddress(registry, "CreateEventA");
@@ -179,10 +179,13 @@ int main() {
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
     const auto createMutex = resolveAddress(registry, "CreateMutexA");
     const auto releaseMutex = resolveAddress(registry, "ReleaseMutex");
+    const auto createSemaphore = resolveAddress(registry, "CreateSemaphoreA");
+    const auto releaseSemaphore = resolveAddress(registry, "ReleaseSemaphore");
     ok &= expect(createEvent != 0U && setEvent != 0U && resetEvent != 0U &&
                      waitForObject != 0U && createThread != 0U &&
                      closeHandle != 0U && createMutex != 0U &&
-                     releaseMutex != 0U,
+                     releaseMutex != 0U && createSemaphore != 0U &&
+                     releaseSemaphore != 0U,
                  "resolves event, wait, thread and handle APIs");
 
     auto result = invoke(
@@ -382,6 +385,68 @@ int main() {
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
                  "releases the mutex acquired by wait-all");
 
+    result = invoke(
+        memory, callerStack, dispatcher, createSemaphore, {0U, 1U, 3U, 0U});
+    const auto semaphoreHandle = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && semaphoreHandle != 0U,
+                 "creates a counting semaphore with one available permit");
+    ok &= expect(memory.write32(kOutputAddress, multipleWaitEvent) &&
+                     memory.write32(kOutputAddress + 4U, semaphoreHandle),
+                 "writes event and semaphore handles to a wait-all array");
+    result = invoke(
+        memory, callerStack, dispatcher, multipleWait,
+        {2U, kOutputAddress, 1U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "wait-all acquires an available semaphore permit");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {semaphoreHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "wait-all consumes the semaphore count");
+
+    result = invoke(
+        memory, callerStack, dispatcher, releaseSemaphore,
+        {semaphoreHandle, 2U, kOutputAddress});
+    std::uint32_t previousSemaphoreCount = 99U;
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 1U &&
+                     memory.read32(kOutputAddress, previousSemaphoreCount) &&
+                     previousSemaphoreCount == 0U,
+                 "ReleaseSemaphore adds permits and returns the previous count");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {semaphoreHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "the first semaphore permit can be acquired");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {semaphoreHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "the second semaphore permit can be acquired");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {semaphoreHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "semaphore waits time out after the count reaches zero");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseSemaphore,
+        {semaphoreHandle, 4U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kSemaphoreErrorTooManyPosts,
+                 "ReleaseSemaphore rejects counts above the configured maximum");
+
     ok &= expect(memory.write32(kOutputAddress, multipleWaitEvent) &&
                      memory.write32(kOutputAddress + 4U, multipleWaitEvent),
                  "prepares a duplicate-handle wait array");
@@ -394,6 +459,10 @@ int main() {
                      environment.lastError() ==
                          wincompat::runtime::kEventErrorInvalidParameter,
                  "rejects duplicate handles in WaitForMultipleObjects");
+
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {semaphoreHandle});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "CloseHandle closes semaphore objects through shared routing");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle, {ownedMutex});
     ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
