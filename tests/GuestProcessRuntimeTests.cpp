@@ -357,6 +357,20 @@ int main() {
                              primaryBlock, primaryFirstByte) &&
                          primaryFirstByte == 0xA1U,
                      "isolates static TLS writes between guest threads");
+
+        ok &= expect(
+            runtime.processEnvironment().threadTebAddress(childHandle) != 0U,
+            "keeps the child TEB alive while its thread is running");
+        const auto childStep = runtime.threadScheduler().runNextQuantum(100U);
+        ok &= expect(
+            childStep.ranThread && childStep.threadId == childHandle &&
+                childStep.state ==
+                    wincompat::runtime::GuestThreadState32::terminated,
+            "runs the child thread to termination");
+        ok &= expect(
+            runtime.processEnvironment().threadTebAddress(childHandle) == 0U &&
+                !addressSpace.memory().canRead(childBlock, 1U),
+            "releases the child TEB and static TLS block on thread exit");
     }
 
     if (!ok) {
