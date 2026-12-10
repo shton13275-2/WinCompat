@@ -9,14 +9,16 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kSyncObjectWin32ApiCount = 3U;
+inline constexpr std::size_t kSyncObjectWin32ApiCount = 5U;
 inline constexpr std::uint32_t kEventErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kEventErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kEventErrorNotEnoughMemory = 8U;
 inline constexpr std::uint32_t kEventErrorNotSupported = 50U;
+inline constexpr std::uint32_t kMutexErrorNotOwner = 288U;
+inline constexpr std::uint32_t kMutexErrorTooManyPosts = 298U;
 
-// Bounded in-process event objects. Names and security descriptors are not
-// modeled; handles occupy a range distinct from file handles and thread IDs.
+// Bounded in-process event and mutex objects. Names and security descriptors
+// are not modeled; handles occupy a range distinct from file handles and IDs.
 class GuestSyncObjectManager {
 public:
     [[nodiscard]] bool createEvent(
@@ -52,19 +54,58 @@ public:
 
     [[nodiscard]] std::size_t eventCount() const noexcept;
 
+    [[nodiscard]] bool createMutex(
+        bool initialOwner,
+        std::uint32_t ownerThreadId,
+        std::uint32_t& mutexHandle,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool isMutexHandle(
+        std::uint32_t mutexHandle) const noexcept;
+
+    [[nodiscard]] bool isMutexAvailable(
+        std::uint32_t mutexHandle,
+        std::uint32_t threadId) const noexcept;
+
+    [[nodiscard]] bool acquireMutex(
+        std::uint32_t mutexHandle,
+        std::uint32_t threadId,
+        bool& acquired,
+        bool& abandoned,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool releaseMutex(
+        std::uint32_t mutexHandle,
+        std::uint32_t threadId,
+        std::uint32_t& error) noexcept;
+
+    void abandonMutexesOwnedBy(std::uint32_t threadId) noexcept;
+
+    [[nodiscard]] std::size_t mutexCount() const noexcept;
+    [[nodiscard]] bool closeHandle(
+        std::uint32_t handle,
+        std::uint32_t& error) noexcept;
+
 private:
     struct Event {
         bool manualReset{false};
         bool signaled{false};
     };
 
+    struct Mutex {
+        std::uint32_t ownerThreadId{0U};
+        std::uint32_t recursionCount{0U};
+        bool abandoned{false};
+    };
+
     [[nodiscard]] std::uint32_t allocateHandle() noexcept;
 
     static constexpr std::uint32_t kFirstEventHandle = 0xF0000000U;
-    static constexpr std::size_t kMaximumEvents = 256U;
+    static constexpr std::size_t kMaximumSyncObjects = 256U;
 
     std::uint32_t nextHandle_{kFirstEventHandle};
     std::unordered_map<std::uint32_t, Event> events_;
+    std::unordered_map<std::uint32_t, Mutex> mutexes_;
 };
 
 [[nodiscard]] Win32ApiInstallResult registerSyncObjectWin32Apis(
