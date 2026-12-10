@@ -10,6 +10,11 @@ namespace wincompat::runtime {
 namespace {
 
 constexpr std::uint32_t kWin32ErrorNotEnoughMemory = 8U;
+constexpr std::uint32_t kWin32ErrorDllInitFailed = 1114U;
+constexpr std::uint32_t kWin32ErrorBusy = 170U;
+constexpr std::uint32_t kDllProcessDetach = 0U;
+constexpr std::uint32_t kDllProcessAttach = 1U;
+constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 
 } // namespace
 
@@ -828,6 +833,197 @@ bool GuestProcessRuntime32::prepareCpuStateForCurrentThread(
         return false;
     }
     state.fsBase = tebAddress;
+    return true;
+}
+
+bool GuestProcessRuntime32::runMainTlsCallbacks(
+    GuestProcessAddressSpace32& addressSpace,
+    std::uint32_t reason,
+    std::uint32_t& error) {
+    error = 0U;
+    if (reason != kDllProcessAttach && reason != kDllProcessDetach) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    const auto& tlsDirectory = addressSpace.mainTlsDirectory();
+    if (!tlsDirectory.valid) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (!tlsDirectory.present || tlsDirectory.tls.callbackRvas.empty()) {
+        if (reason == kDllProcessAttach) {
+            mainTlsCallbacksInitialized_ = true;
+        } else {
+            mainTlsCallbacksInitialized_ = false;
+            mainTlsAttachedCallbackCount_ = 0U;
+        }
+        return true;
+    }
+
+    const auto& callbacks = tlsDirectory.tls.callbackRvas;
+    if (mainTlsAttachedCallbackCount_ > callbacks.size()) {
+        error = kWin32ErrorDllInitFailed;
+        return false;
+    }
+    if (reason == kDllProcessAttach &&
+        (mainTlsCallbacksInitialized_ || mainTlsAttachedCallbackCount_ != 0U)) {
+        error = kWin32ErrorBusy;
+        return false;
+    }
+    if (reason == kDllProcessDetach &&
+        mainTlsAttachedCallbackCount_ == 0U) {
+        mainTlsCallbacksInitialized_ = false;
+        return true;
+    }
+    if (memory_ == nullptr || primaryStack_ == nullptr ||
+        !primaryStack_->valid() || !processEnvironment_.initialized() ||
+        dispatcher_.processTerminationRequested()) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    std::vector<GuestCodeRegion32> executableRegions;
+    try {
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & kSectionMemExecute) != 0U &&
+                section.mappedSize != 0U) {
+                executableRegions.push_back(
+                    GuestCodeRegion32{section.base, section.mappedSize});
+            }
+        }
+        const auto dllRegions = moduleManager_.snapshotExecutableCodeRegions();
+        executableRegions.insert(
+            executableRegions.end(), dllRegions.begin(), dllRegions.end());
+        std::sort(
+            executableRegions.begin(), executableRegions.end(),
+            [](const GuestCodeRegion32& left,
+               const GuestCodeRegion32& right) {
+                return left.base < right.base;
+            });
+    } catch (...) {
+        error = kWin32ErrorNotEnoughMemory;
+        return false;
+    }
+
+    const auto containsAddress = [&executableRegions](std::uint32_t address) {
+        return std::any_of(
+            executableRegions.begin(), executableRegions.end(),
+            [address](const GuestCodeRegion32& region) {
+                const auto end =
+                    static_cast<std::uint64_t>(region.base) + region.size;
+                return address >= region.base &&
+                    static_cast<std::uint64_t>(address) < end;
+            });
+    };
+    if (containsAddress(kGuestMainExecutableReturnAddress32)) {
+        error = kWin32ErrorDllInitFailed;
+        return false;
+    }
+    for (const auto callbackRva : callbacks) {
+        const auto callbackAddress =
+            static_cast<std::uint64_t>(addressSpace.mainImage().imageBase) +
+            callbackRva;
+        if (callbackAddress > std::numeric_limits<std::uint32_t>::max() ||
+            !containsAddress(static_cast<std::uint32_t>(callbackAddress))) {
+            error = kWin32ErrorDllInitFailed;
+            return false;
+        }
+    }
+
+    const auto invokeCallback = [this, &addressSpace, &executableRegions](
+        std::uint32_t callbackRva,
+        std::uint32_t callbackReason) {
+        const auto callbackAddress64 =
+            static_cast<std::uint64_t>(addressSpace.mainImage().imageBase) +
+            callbackRva;
+        if (callbackAddress64 > std::numeric_limits<std::uint32_t>::max()) {
+            return false;
+        }
+        const auto callbackAddress =
+            static_cast<std::uint32_t>(callbackAddress64);
+        const auto savedStackPointer = primaryStack_->stackPointer();
+        const auto imageBase = addressSpace.mainImage().imageBase;
+        if (!primaryStack_->push32(0U) ||
+            !primaryStack_->push32(callbackReason) ||
+            !primaryStack_->push32(imageBase) ||
+            !primaryStack_->push32(kGuestMainExecutableReturnAddress32)) {
+            static_cast<void>(
+                primaryStack_->setStackPointer(savedStackPointer));
+            return false;
+        }
+
+        cpu::CpuState32 callbackState{};
+        callbackState.eip = callbackAddress;
+        callbackState.registers[
+            static_cast<std::size_t>(cpu::Register32::esp)] =
+            primaryStack_->stackPointer();
+        const auto tebAddress = processEnvironment_.threadTebAddress(
+            threadScheduler_.primaryThreadId());
+        if (tebAddress == 0U) {
+            static_cast<void>(
+                primaryStack_->setStackPointer(savedStackPointer));
+            return false;
+        }
+        callbackState.fsBase = tebAddress;
+
+        cpu::ExecutionResult execution{};
+        try {
+            execution = run32WithApiDispatch(
+                *memory_, *primaryStack_, executableRegions, callbackState,
+                dispatcher_, kGuestMainExecutableReturnAddress32,
+                options_.dllEntryInstructionLimit);
+        } catch (...) {
+            static_cast<void>(
+                primaryStack_->setStackPointer(savedStackPointer));
+            return false;
+        }
+
+        const auto finalStackPointer = primaryStack_->stackPointer();
+        const bool stackRestored =
+            primaryStack_->setStackPointer(savedStackPointer);
+        return execution.completed() &&
+            execution.state.eip == kGuestMainExecutableReturnAddress32 &&
+            finalStackPointer == savedStackPointer && stackRestored &&
+            !dispatcher_.processTerminationRequested();
+    };
+
+    if (reason == kDllProcessAttach) {
+        for (std::size_t index = mainTlsAttachedCallbackCount_;
+             index < callbacks.size(); ++index) {
+            if (!invokeCallback(callbacks[index], kDllProcessAttach)) {
+                error = kWin32ErrorDllInitFailed;
+                // Undo callbacks that already accepted PROCESS_ATTACH, in
+                // reverse order. Keep the count for any detach that fails.
+                while (mainTlsAttachedCallbackCount_ > 0U) {
+                    const auto rollbackIndex =
+                        mainTlsAttachedCallbackCount_ - 1U;
+                    if (!invokeCallback(
+                            callbacks[rollbackIndex], kDllProcessDetach)) {
+                        break;
+                    }
+                    --mainTlsAttachedCallbackCount_;
+                }
+                mainTlsCallbacksInitialized_ =
+                    mainTlsAttachedCallbackCount_ == callbacks.size();
+                return false;
+            }
+            ++mainTlsAttachedCallbackCount_;
+        }
+        mainTlsCallbacksInitialized_ = true;
+        return true;
+    }
+
+    while (mainTlsAttachedCallbackCount_ > 0U) {
+        const auto callbackIndex = mainTlsAttachedCallbackCount_ - 1U;
+        if (!invokeCallback(
+                callbacks[callbackIndex], kDllProcessDetach)) {
+            error = kWin32ErrorDllInitFailed;
+            return false;
+        }
+        --mainTlsAttachedCallbackCount_;
+    }
+    mainTlsCallbacksInitialized_ = false;
     return true;
 }
 
