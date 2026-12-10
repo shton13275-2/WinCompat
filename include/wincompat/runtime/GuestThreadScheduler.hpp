@@ -161,6 +161,8 @@ public:
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
+    [[nodiscard]] bool setThreadFsBase(
+        std::uint32_t threadId, std::uint32_t fsBase) noexcept;
 
     // TLS indexes are process-wide while each guest thread owns independent
     // values. New threads observe zero until a value is assigned.
