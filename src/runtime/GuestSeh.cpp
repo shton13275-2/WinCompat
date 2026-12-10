@@ -404,6 +404,156 @@ bool buildGuestAccessViolationPacket32(
 }
 
 
+GuestExceptionRecordChainResult32 inspectGuestExceptionRecordChain32(
+    const cpu::Memory32& memory,
+    std::uint32_t exceptionRecordAddress,
+    std::size_t maximumRecords) {
+    GuestExceptionRecordChainResult32 result{};
+    const auto fail = [&result](
+        GuestExceptionRecordChainStatus32 status,
+        const char* message) {
+        result.status = status;
+        result.error = message;
+        return result;
+    };
+
+    if (exceptionRecordAddress == 0U || maximumRecords == 0U ||
+        maximumRecords > kGuestExceptionMaximumNestedRecords32) {
+        return fail(
+            GuestExceptionRecordChainStatus32::invalidInput,
+            "The exception-record address or chain limit is invalid");
+    }
+
+    auto current = exceptionRecordAddress;
+    while (current != 0U) {
+        if (result.recordCount >= maximumRecords) {
+            return fail(
+                GuestExceptionRecordChainStatus32::recordLimitExceeded,
+                "The nested exception-record chain exceeds its record limit");
+        }
+        const auto recordEnd =
+            static_cast<std::uint64_t>(current) +
+            kGuestExceptionRecord32Size;
+        if ((current & 3U) != 0U ||
+            recordEnd >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<std::uint32_t>::max()) + 1U) {
+            return fail(
+                GuestExceptionRecordChainStatus32::invalidRecordAddress,
+                "An exception record is unaligned or wraps the x86 address space");
+        }
+        for (std::size_t index = 0U; index < result.recordCount; ++index) {
+            if (result.addresses[index] == current) {
+                return fail(
+                    GuestExceptionRecordChainStatus32::cycleDetected,
+                    "The nested exception-record chain contains a cycle");
+            }
+        }
+        if (!memory.canRead(current, kGuestExceptionRecord32Size)) {
+            return fail(
+                GuestExceptionRecordChainStatus32::unreadableRecord,
+                "An exception record in the nested chain is not fully readable");
+        }
+
+        result.addresses[result.recordCount] = current;
+        ++result.recordCount;
+        std::uint32_t parentAddress = 0U;
+        if (!memory.read32(current + 8U, parentAddress)) {
+            return fail(
+                GuestExceptionRecordChainStatus32::unreadableRecord,
+                "The nested exception-record link could not be read");
+        }
+        current = parentAddress;
+    }
+
+    result.status = GuestExceptionRecordChainStatus32::success;
+    result.error.clear();
+    return result;
+}
+
+
+bool buildGuestNestedAccessViolationPacket32(
+    const cpu::ExecutionResult& execution,
+    cpu::Memory32& memory,
+    std::uint32_t exceptionRecordAddress,
+    std::uint32_t contextAddress,
+    const GuestExceptionPacket32& parentPacket,
+    GuestExceptionPacket32& packet,
+    std::string& error) {
+    error.clear();
+    std::uint32_t parentCode = 0U;
+    std::uint32_t parentContextFlags = 0U;
+    if (parentPacket.exceptionRecordAddress == 0U ||
+        parentPacket.contextAddress == 0U ||
+        (parentPacket.exceptionRecordAddress & 3U) != 0U ||
+        (parentPacket.contextAddress & 3U) != 0U ||
+        !memory.canRead(
+            parentPacket.exceptionRecordAddress, kGuestExceptionRecord32Size) ||
+        !memory.canRead(parentPacket.contextAddress, kGuestContext32Size) ||
+        !memory.read32(parentPacket.exceptionRecordAddress, parentCode) ||
+        !memory.read32(parentPacket.contextAddress, parentContextFlags) ||
+        parentCode != parentPacket.exceptionCode ||
+        parentContextFlags != kGuestContextI386Integer32) {
+        error = "The parent exception packet is invalid or no longer readable";
+        return false;
+    }
+
+    const auto parentChain = inspectGuestExceptionRecordChain32(
+        memory, parentPacket.exceptionRecordAddress);
+    if (!parentChain.valid()) {
+        error = "The parent exception-record chain is invalid: " +
+            parentChain.error;
+        return false;
+    }
+    if (parentChain.recordCount >= kGuestExceptionMaximumNestedRecords32) {
+        error = "The nested exception-record depth limit has been reached";
+        return false;
+    }
+
+    for (std::size_t index = 0U;
+         index < parentChain.recordCount; ++index) {
+        const auto ancestor = parentChain.addresses[index];
+        if (rangesOverlap(
+                exceptionRecordAddress, kGuestExceptionRecord32Size,
+                ancestor, kGuestExceptionRecord32Size) ||
+            rangesOverlap(
+                contextAddress, kGuestContext32Size,
+                ancestor, kGuestExceptionRecord32Size)) {
+            error = "The nested packet overlaps an active exception record";
+            return false;
+        }
+    }
+    if (rangesOverlap(
+            exceptionRecordAddress, kGuestExceptionRecord32Size,
+            parentPacket.contextAddress, kGuestContext32Size) ||
+        rangesOverlap(
+            contextAddress, kGuestContext32Size,
+            parentPacket.contextAddress, kGuestContext32Size)) {
+        error = "The nested packet overlaps the parent CONTEXT";
+        return false;
+    }
+
+    if (!buildGuestAccessViolationPacket32(
+            execution, memory, exceptionRecordAddress, contextAddress,
+            packet, error)) {
+        return false;
+    }
+
+    std::uint32_t flags = 0U;
+    if (!memory.read32(exceptionRecordAddress + 4U, flags) ||
+        !memory.write32(
+            exceptionRecordAddress + 4U,
+            flags | kGuestExceptionNestedCallFlag32) ||
+        !memory.write32(
+            exceptionRecordAddress + 8U,
+            parentPacket.exceptionRecordAddress)) {
+        error = "Could not publish the nested exception-record link";
+        return false;
+    }
+
+    return true;
+}
+
 
 GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
     cpu::Memory32& memory,
