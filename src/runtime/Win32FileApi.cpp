@@ -695,6 +695,117 @@ bool VirtualFileSystem::getFileSize(
     return true;
 }
 
+
+bool VirtualFileSystem::setEndOfFile(
+    std::uint32_t handle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if ((open->second.desiredAccess & kGenericWrite) == 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    const auto file = files_.find(open->second.path);
+    if (file == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    const auto storedAttributes = attributes_.find(open->second.path);
+    if (storedAttributes != attributes_.end() &&
+        (storedAttributes->second & kFileAttributeReadOnly) != 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    if (open->second.position > maximumFileBytes_ ||
+        open->second.position > std::numeric_limits<std::uint32_t>::max()) {
+        error = kErrorNoAccess;
+        return false;
+    }
+    try {
+        file->second.resize(static_cast<std::size_t>(open->second.position), 0U);
+        return true;
+    } catch (...) {
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+}
+
+bool VirtualFileSystem::flushFileBuffers(
+    std::uint32_t handle,
+    std::uint32_t& error) const noexcept {
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if ((open->second.desiredAccess & kGenericWrite) == 0U) {
+        error = kErrorAccessDenied;
+        return false;
+    }
+    if (files_.find(open->second.path) == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    // The virtual filesystem is memory-backed, so there is no host buffer to flush.
+    return true;
+}
+
+bool VirtualFileSystem::getFileType(
+    std::uint32_t handle,
+    std::uint32_t& type,
+    std::uint32_t& error) const noexcept {
+    type = kFileTypeUnknown;
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    if (files_.find(open->second.path) == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    type = kFileTypeDisk;
+    return true;
+}
+
+bool VirtualFileSystem::getFileInformation(
+    std::uint32_t handle,
+    VirtualFileInformation& information,
+    std::uint32_t& error) const noexcept {
+    information = {};
+    error = 0U;
+    const auto open = handles_.find(handle);
+    if (open == handles_.end()) {
+        error = kErrorInvalidHandle;
+        return false;
+    }
+    const auto file = files_.find(open->second.path);
+    if (file == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    const auto storedAttributes = attributes_.find(open->second.path);
+    information.attributes = storedAttributes == attributes_.end()
+        ? kFileAttributeArchive
+        : storedAttributes->second;
+    information.size = static_cast<std::uint64_t>(file->second.size());
+
+    // Stable process-local file identity (FNV-1a over the normalized path).
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const unsigned char byte : open->second.path) {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+    information.fileIndex = hash;
+    return true;
+}
+
 bool VirtualFileSystem::setFilePointer(
     std::uint32_t handle,
     std::int64_t distance,
@@ -1154,7 +1265,9 @@ Win32ApiInstallResult registerFileWin32Apis(
         "RemoveDirectoryA", "RemoveDirectoryW",
         "DeleteFileA", "DeleteFileW",
         "FindFirstFileA", "FindFirstFileW",
-        "FindNextFileA", "FindNextFileW", "FindClose"
+        "FindNextFileA", "FindNextFileW", "FindClose",
+        "SetEndOfFile", "FlushFileBuffers", "GetFileType",
+        "GetFileInformationByHandle"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -1657,6 +1770,111 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
+
+    const auto setEndOfFile = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!fileSystem.setEndOfFile(handle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto flushFileBuffers = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!fileSystem.flushFileBuffers(handle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto getFileType = [&fileSystem, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, kFileTypeUnknown);
+            return true;
+        }
+        std::uint32_t type = kFileTypeUnknown;
+        std::uint32_t error = 0U;
+        if (!fileSystem.getFileType(handle, type, error)) {
+            environment.setLastError(error);
+            setEax(state, kFileTypeUnknown);
+            return true;
+        }
+        setEax(state, type);
+        return true;
+    };
+
+    const auto getFileInformationByHandle =
+        [&fileSystem, &environment](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t handle = 0U;
+            std::uint32_t informationAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, handle) ||
+                !readArgument(guestMemory, stack, 1U, informationAddress)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            if (informationAddress == 0U ||
+                !guestMemory.canWrite(informationAddress, 52U)) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+            VirtualFileInformation information{};
+            std::uint32_t error = 0U;
+            if (!fileSystem.getFileInformation(handle, information, error)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            std::array<std::uint8_t, 52U> data{};
+            const auto store32 = [&data](std::size_t offset, std::uint32_t value) {
+                for (std::size_t index = 0U; index < 4U; ++index) {
+                    data[offset + index] = static_cast<std::uint8_t>(
+                        (value >> (index * 8U)) & 0xFFU);
+                }
+            };
+            store32(0U, information.attributes);
+            store32(28U, 1U); // Stable virtual volume serial number.
+            store32(32U, static_cast<std::uint32_t>(information.size >> 32U));
+            store32(36U, static_cast<std::uint32_t>(
+                information.size & 0xFFFFFFFFULL));
+            store32(40U, 1U); // The virtual filesystem has no hard links.
+            store32(44U, static_cast<std::uint32_t>(information.fileIndex >> 32U));
+            store32(48U, static_cast<std::uint32_t>(
+                information.fileIndex & 0xFFFFFFFFULL));
+            if (!guestMemory.writeBytes(informationAddress, data)) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+            setEax(state, 1U);
+            return true;
+        };
+
     const auto setFilePointer = [&fileSystem, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t handle = 0U;
@@ -1731,7 +1949,11 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"FindFirstFileW", 8U, findFirstFileW},
         {"FindNextFileA", 8U, findNextFileA},
         {"FindNextFileW", 8U, findNextFileW},
-        {"FindClose", 4U, findClose}
+        {"FindClose", 4U, findClose},
+        {"SetEndOfFile", 4U, setEndOfFile},
+        {"FlushFileBuffers", 4U, flushFileBuffers},
+        {"GetFileType", 4U, getFileType},
+        {"GetFileInformationByHandle", 8U, getFileInformationByHandle}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

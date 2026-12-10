@@ -50,12 +50,20 @@ inline constexpr std::uint32_t kErrorNoMoreFiles = 18U;
 inline constexpr std::uint32_t kErrorNoUnicodeTranslation = 1113U;
 inline constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
-inline constexpr std::size_t kFileWin32ApiCount = 22U;
+inline constexpr std::uint32_t kFileTypeUnknown = 0U;
+inline constexpr std::uint32_t kFileTypeDisk = 1U;
+inline constexpr std::size_t kFileWin32ApiCount = 26U;
 
 struct VirtualFileEntry {
     std::string name;
     std::uint32_t attributes{0U};
     std::uint64_t size{0U};
+};
+
+struct VirtualFileInformation {
+    std::uint32_t attributes{0U};
+    std::uint64_t size{0U};
+    std::uint64_t fileIndex{0U};
 };
 
 // A bounded, in-memory file namespace for guest processes. Paths are
@@ -91,6 +99,24 @@ public:
     [[nodiscard]] bool getFileSize(
         std::uint32_t handle,
         std::uint32_t& size,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool setEndOfFile(
+        std::uint32_t handle,
+        std::uint32_t& error) noexcept;
+
+    [[nodiscard]] bool flushFileBuffers(
+        std::uint32_t handle,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool getFileType(
+        std::uint32_t handle,
+        std::uint32_t& type,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool getFileInformation(
+        std::uint32_t handle,
+        VirtualFileInformation& information,
         std::uint32_t& error) const noexcept;
 
     [[nodiscard]] bool setFilePointer(

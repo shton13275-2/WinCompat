@@ -121,8 +121,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 22U,
-                 "installs file, attribute, directory, deletion and search APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 26U,
+                 "installs file, attribute, directory, search and handle APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -162,6 +162,14 @@ int main() {
         resolve(registry, "kernel32.dll", "FindNextFileW");
     const auto findClose =
         resolve(registry, "kernel32.dll", "FindClose");
+    const auto setEndOfFile =
+        resolve(registry, "kernel32.dll", "SetEndOfFile");
+    const auto flushFileBuffers =
+        resolve(registry, "kernel32.dll", "FlushFileBuffers");
+    const auto getFileType =
+        resolve(registry, "kernel32.dll", "GetFileType");
+    const auto getFileInformationByHandle =
+        resolve(registry, "kernel32.dll", "GetFileInformationByHandle");
     ok &= expect(createFile && createFileW && readFile && writeFile &&
                      closeHandle && getFileSize && setFilePointer &&
                      getFileAttributesA && getFileAttributesW &&
@@ -170,7 +178,9 @@ int main() {
                      removeDirectoryA && removeDirectoryW &&
                      deleteFileA && deleteFileW &&
                      findFirstFileA && findFirstFileW &&
-                     findNextFileA && findNextFileW && findClose,
+                     findNextFileA && findNextFileW && findClose &&
+                     setEndOfFile && flushFileBuffers && getFileType &&
+                     getFileInformationByHandle,
                  "registers file APIs in kernel32 and kernelbase");
 
     const char path[] = "C:\\Data\\Test.txt";
@@ -364,6 +374,91 @@ int main() {
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
                  "FindClose releases a search handle");
+
+
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead | runtime::kGenericWrite,
+         0U, 0U, runtime::kOpenExisting, 0U, 0U});
+    const auto informationHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     informationHandle != runtime::kInvalidFileHandle,
+                 "reopens the file for handle-information tests");
+    result = invoke(memory, stack, dispatcher, getFileType, {informationHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kFileTypeDisk,
+                 "GetFileType identifies virtual files as disk files");
+    result = invoke(
+        memory, stack, dispatcher, getFileInformationByHandle,
+        {informationHandle, kFindDataA});
+    std::uint32_t handleAttributes = 0U;
+    std::uint32_t handleVolumeSerial = 0U;
+    std::uint32_t handleFileSize = 0U;
+    std::uint32_t handleLinkCount = 0U;
+    std::uint32_t handleFileIndexLow = 0U;
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U &&
+                     memory.read32(kFindDataA, handleAttributes) &&
+                     handleAttributes == runtime::kFileAttributeArchive &&
+                     memory.read32(kFindDataA + 28U, handleVolumeSerial) &&
+                     handleVolumeSerial == 1U &&
+                     memory.read32(kFindDataA + 36U, handleFileSize) &&
+                     handleFileSize == payload.size() &&
+                     memory.read32(kFindDataA + 40U, handleLinkCount) &&
+                     handleLinkCount == 1U &&
+                     memory.read32(kFindDataA + 48U, handleFileIndexLow) &&
+                     handleFileIndexLow != 0U,
+                 "GetFileInformationByHandle fills modeled metadata");
+    result = invoke(
+        memory, stack, dispatcher, flushFileBuffers, {informationHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "FlushFileBuffers accepts a writable virtual file handle");
+
+    result = invoke(
+        memory, stack, dispatcher, setFilePointer,
+        {informationHandle, 4U, 0U, runtime::kFileBegin});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 4U,
+                 "seeks to a shorter end-of-file position");
+    result = invoke(memory, stack, dispatcher, setEndOfFile, {informationHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetEndOfFile truncates at the current file pointer");
+    result = invoke(memory, stack, dispatcher, getFileSize, {informationHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 4U,
+                 "GetFileSize reports the truncated length");
+
+    result = invoke(
+        memory, stack, dispatcher, setFilePointer,
+        {informationHandle, 6U, 0U, runtime::kFileBegin});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 6U,
+                 "seeks beyond end-of-file before extending");
+    result = invoke(memory, stack, dispatcher, setEndOfFile, {informationHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetEndOfFile extends a file with zero-filled bytes");
+    result = invoke(memory, stack, dispatcher, getFileSize, {informationHandle, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 6U,
+                 "GetFileSize reports the extended length");
+    result = invoke(memory, stack, dispatcher, closeHandle, {informationHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes the handle used for file metadata tests");
+    std::vector<std::uint8_t> resizedBytes;
+    std::string resizedPath;
+    ok &= expect(fileSystem.readWholeFile(
+                     "C:\\Data\\Test.txt", resizedBytes, resizedPath) &&
+                     resizedBytes.size() == 6U &&
+                     resizedBytes[0] == payload[0] &&
+                     resizedBytes[3] == payload[3] &&
+                     resizedBytes[4] == 0U &&
+                     resizedBytes[5] == 0U,
+                 "SetEndOfFile preserves the prefix and zero-fills an extension");
 
     result = invoke(
         memory, stack, dispatcher, createFile,
