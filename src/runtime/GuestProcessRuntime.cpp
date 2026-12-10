@@ -45,8 +45,11 @@ GuestProcessRuntime32::GuestProcessRuntime32(
             std::uint32_t stackBase,
             std::uint32_t stackTop,
             std::uint32_t& error) {
-            if (!processEnvironment_.initialized() ||
-                !environment_.registerThreadContext(threadId)) {
+            if (!processEnvironment_.initialized()) {
+                error = kGuestErrorInvalidParameter;
+                return false;
+            }
+            if (!environment_.registerThreadContext(threadId)) {
                 error = kGuestErrorNotEnoughMemory;
                 return false;
             }
@@ -354,6 +357,8 @@ bool GuestProcessRuntime32::initializeProcessEnvironment(
             memoryManager_.processHeapHandle())) {
         return false;
     }
+    static_cast<void>(processEnvironment_.setThreadLastError(
+        threadScheduler_.primaryThreadId(), environment_.lastError()));
     return true;
 }
 
