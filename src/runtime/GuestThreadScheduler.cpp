@@ -767,6 +767,123 @@ bool GuestThreadScheduler32::runUntilConditionFor(
     return true;
 }
 
+bool GuestThreadScheduler32::runUntilConditionAlertableFor(
+    const std::function<bool()>& condition,
+    std::uint32_t timeoutMilliseconds,
+    std::uint64_t totalInstructionBudget,
+    cpu::CpuState32& state,
+    cpu::Stack32& stack,
+    bool& conditionSatisfied,
+    bool& ioCompletion) {
+    conditionSatisfied = false;
+    ioCompletion = false;
+    if (!valid_ || !condition ||
+        currentThreadId_ == primaryThreadId_ ||
+        !stack.valid() || !stack.usesMemory(*memory_)) {
+        return false;
+    }
+
+    const auto waiterId = currentThreadId_;
+    auto* waiter = findThread(waiterId);
+    if (waiter == nullptr || !waiter->handleOpen ||
+        waiter->stack.get() != &stack ||
+        isFinished(waiter->state)) {
+        return false;
+    }
+
+    const auto evaluateCondition = [&condition]() noexcept {
+        try {
+            return condition();
+        } catch (...) {
+            return false;
+        }
+    };
+    const auto dispatchPendingApc = [&]() {
+        bool delivered = false;
+        if (!deliverNextUserApc(state, stack, delivered)) {
+            return false;
+        }
+        ioCompletion = delivered;
+        return true;
+    };
+    const auto restoreWaiter = [&]() {
+        if (waiter->state == GuestThreadState32::waiting) {
+            waiter->state = GuestThreadState32::running;
+        }
+        currentThreadId_ = waiterId;
+        notifyCurrentThreadChanged();
+    };
+
+    if (waiter->state == GuestThreadState32::running) {
+        waiter->state = GuestThreadState32::waiting;
+    }
+    if (!dispatchPendingApc()) {
+        restoreWaiter();
+        return false;
+    }
+    if (ioCompletion) {
+        restoreWaiter();
+        return true;
+    }
+    if (evaluateCondition()) {
+        conditionSatisfied = true;
+        restoreWaiter();
+        return true;
+    }
+    if (timeoutMilliseconds == 0U) {
+        restoreWaiter();
+        return true;
+    }
+
+    const bool finiteTimeout = timeoutMilliseconds != kGuestInfiniteWait;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = finiteTimeout
+        ? Clock::now() + std::chrono::milliseconds(timeoutMilliseconds)
+        : Clock::time_point::max();
+    std::uint64_t executed = 0U;
+    while (!finiteTimeout || Clock::now() < deadline) {
+        if (!dispatchPendingApc()) {
+            restoreWaiter();
+            return false;
+        }
+        if (ioCompletion) {
+            break;
+        }
+        if (evaluateCondition()) {
+            conditionSatisfied = true;
+            break;
+        }
+
+        if (executed < totalInstructionBudget) {
+            const auto remaining = totalInstructionBudget - executed;
+            const auto step = runNextQuantum(
+                std::min<std::uint64_t>(remaining, 1000U));
+            if (step.ranThread) {
+                executed += std::max<std::uint64_t>(
+                    step.instructionsExecuted, 1U);
+                continue;
+            }
+        }
+
+        if (!finiteTimeout) {
+            break;
+        }
+        // No runnable guest work remains, or the instruction budget has been
+        // used. Wait for the real deadline without spinning on the host CPU.
+        std::this_thread::sleep_until(deadline);
+    }
+
+    if (!ioCompletion && !dispatchPendingApc()) {
+        restoreWaiter();
+        return false;
+    }
+    if (!ioCompletion && evaluateCondition()) {
+        conditionSatisfied = true;
+    }
+    restoreWaiter();
+    return true;
+}
+
 bool GuestThreadScheduler32::waitForThread(
     std::uint32_t threadHandle,
     std::uint32_t timeoutMilliseconds,
