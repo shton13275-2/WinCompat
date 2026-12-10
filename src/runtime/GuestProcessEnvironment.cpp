@@ -18,7 +18,7 @@ constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
 constexpr std::uint32_t kErrorNoAccess = 998U;
 constexpr std::uint32_t kNoExceptionList = 0xFFFFFFFFU;
 constexpr std::uint32_t kProcessParametersStringOffset = 0x100U;
-constexpr std::size_t kMaximumLoaderModules = 128U;
+constexpr std::size_t kMaximumLoaderModules = 129U;
 constexpr std::uint32_t kMaximumLoaderDataBytes = 1024U * 1024U;
 constexpr std::size_t kMaximumInputUtf8Bytes = 2048U;
 
