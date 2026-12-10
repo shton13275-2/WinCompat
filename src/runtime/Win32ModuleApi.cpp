@@ -32,6 +32,8 @@ constexpr std::size_t kMaximumRegisteredModules = 128U;
 constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 constexpr std::uint32_t kDllProcessDetach = 0U;
 constexpr std::uint32_t kDllProcessAttach = 1U;
+constexpr std::uint32_t kDllThreadDetach = 3U;
+constexpr std::uint32_t kDllThreadAttach = 2U;
 constexpr std::uint64_t kMaximumDllEntryInstructions = 1000000U;
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
@@ -305,6 +307,8 @@ bool GuestModuleManager::loadLibrary(
             static_cast<void>(runDllEntryPoint(
                 *loaded, kDllProcessDetach,
                 ignoredAccepted, ignoredError));
+            static_cast<void>(runDllTlsCallbacks(
+                *loaded, kDllProcessDetach, true, ignoredError));
             dllEntryCallbackActive_ = false;
         }
         attachedModules.clear();
@@ -459,10 +463,18 @@ bool GuestModuleManager::loadLibrary(
             }
             bool accepted = true;
             dllEntryCallbackActive_ = true;
-            const bool entrySucceeded = runDllEntryPoint(
-                *loaded, kDllProcessAttach, accepted, error);
-            dllEntryCallbackActive_ = false;
-            if (!entrySucceeded || !accepted) {
+            const bool tlsCallbacksSucceeded = runDllTlsCallbacks(
+                *loaded, kDllProcessAttach, false, error);
+            const bool entrySucceeded = tlsCallbacksSucceeded &&
+                runDllEntryPoint(
+                    *loaded, kDllProcessAttach, accepted, error);
+            if (!tlsCallbacksSucceeded || !entrySucceeded || !accepted) {
+                if (tlsCallbacksSucceeded) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runDllTlsCallbacks(
+                        *loaded, kDllProcessDetach, true, ignoredError));
+                }
+                dllEntryCallbackActive_ = false;
                 if (error == 0U) {
                     error = kErrorDllInitFailed;
                 }
@@ -471,7 +483,9 @@ bool GuestModuleManager::loadLibrary(
                 moduleHandle = 0U;
                 return false;
             }
-            if (loaded->image.hasEntryPoint) {
+            dllEntryCallbackActive_ = false;
+            if (loaded->image.hasEntryPoint ||
+                !loaded->tlsDirectory.callbackRvas.empty()) {
                 attachedModules.push_back(*moduleName);
             }
         }
@@ -638,6 +652,8 @@ bool GuestModuleManager::freeLibrary(
             static_cast<void>(runDllEntryPoint(
                 *module, kDllProcessDetach,
                 ignoredAccepted, ignoredError));
+            static_cast<void>(runDllTlsCallbacks(
+                *module, kDllProcessDetach, true, ignoredError));
         }
     }
     for (const auto& name : unloadOrder) {
@@ -932,6 +948,14 @@ void GuestModuleManager::rollbackLoadedModule(
         }
     }
 
+    const auto imageBase = found->image.imageBase;
+    for (auto& [threadId, attachedModules] : threadAttachedModuleBases_) {
+        static_cast<void>(threadId);
+        attachedModules.erase(
+            std::remove(attachedModules.begin(), attachedModules.end(), imageBase),
+            attachedModules.end());
+    }
+
     if (memory_ != nullptr) {
         static_cast<void>(memory_->unmap(
             found->image.imageBase, found->sizeOfHeaders));
@@ -1066,6 +1090,250 @@ bool GuestModuleManager::runDllEntryPoint(
         error = kErrorDllInitFailed;
         return false;
     }
+}
+
+bool GuestModuleManager::runDllTlsCallbacks(
+    const LoadedModule& module,
+    std::uint32_t reason,
+    bool reverseOrder,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto& callbackRvas = module.tlsDirectory.callbackRvas;
+    if (callbackRvas.empty()) {
+        return true;
+    }
+    constexpr std::uint32_t kTlsCallbackReturnAddress = 0xFFFFFFEEU;
+    if (memory_ == nullptr || dllEntryStack_ == nullptr ||
+        dllEntryDispatcher_ == nullptr ||
+        !dllEntryStack_->valid() ||
+        !dllEntryStack_->usesMemory(*memory_)) {
+        error = kErrorDllInitFailed;
+        return false;
+    }
+
+    const auto savedStackPointer = dllEntryStack_->stackPointer();
+    try {
+        std::vector<GuestCodeRegion32> executableRegions;
+        for (const auto& loaded : modules_) {
+            for (const auto& section : loaded.image.sections) {
+                if ((section.characteristics & kSectionMemExecute) != 0U &&
+                    section.mappedSize != 0U) {
+                    executableRegions.push_back(
+                        GuestCodeRegion32{section.base, section.mappedSize});
+                }
+            }
+        }
+        if (executableRegions.empty()) {
+            error = kErrorDllInitFailed;
+            return false;
+        }
+
+        const auto invoke = [this, &module, &executableRegions,
+                             savedStackPointer](
+            std::size_t callbackIndex,
+            std::uint32_t callbackReason) {
+            const auto address64 =
+                static_cast<std::uint64_t>(module.image.imageBase) +
+                module.tlsDirectory.callbackRvas[callbackIndex];
+            if (address64 > std::numeric_limits<std::uint32_t>::max()) {
+                return false;
+            }
+            const auto callbackAddress = static_cast<std::uint32_t>(address64);
+            const auto containsAddress = std::any_of(
+                executableRegions.begin(), executableRegions.end(),
+                [callbackAddress](const GuestCodeRegion32& region) {
+                    const auto end =
+                        static_cast<std::uint64_t>(region.base) + region.size;
+                    return callbackAddress >= region.base &&
+                        static_cast<std::uint64_t>(callbackAddress) < end;
+                });
+            if (!containsAddress ||
+                !dllEntryStack_->push32(0U) ||
+                !dllEntryStack_->push32(callbackReason) ||
+                !dllEntryStack_->push32(module.image.imageBase) ||
+                !dllEntryStack_->push32(kTlsCallbackReturnAddress)) {
+                static_cast<void>(
+                    dllEntryStack_->setStackPointer(savedStackPointer));
+                return false;
+            }
+
+            cpu::CpuState32 state{};
+            state.eip = callbackAddress;
+            if (dllEntryFsBaseProvider_) {
+                state.fsBase = dllEntryFsBaseProvider_();
+                if (state.fsBase == 0U) {
+                    static_cast<void>(
+                        dllEntryStack_->setStackPointer(savedStackPointer));
+                    return false;
+                }
+            }
+            state.registers[
+                static_cast<std::size_t>(cpu::Register32::esp)] =
+                dllEntryStack_->stackPointer();
+
+            const auto execution = run32WithApiDispatch(
+                *memory_, *dllEntryStack_, executableRegions, state,
+                *dllEntryDispatcher_, kTlsCallbackReturnAddress,
+                dllEntryInstructionLimit_);
+            const auto finalStackPointer = dllEntryStack_->stackPointer();
+            const bool restored =
+                dllEntryStack_->setStackPointer(savedStackPointer);
+            return execution.completed() &&
+                execution.state.eip == kTlsCallbackReturnAddress &&
+                finalStackPointer == savedStackPointer && restored &&
+                !dllEntryDispatcher_->processTerminationRequested();
+        };
+
+        std::vector<std::size_t> completed;
+        completed.reserve(callbackRvas.size());
+        const auto invokeIndex = [&](std::size_t index) {
+            if (!invoke(index, reason)) {
+                return false;
+            }
+            completed.push_back(index);
+            return true;
+        };
+
+        bool succeeded = true;
+        if (reverseOrder) {
+            for (std::size_t index = callbackRvas.size(); index > 0U; --index) {
+                if (!invokeIndex(index - 1U)) {
+                    succeeded = false;
+                    break;
+                }
+            }
+        } else {
+            for (std::size_t index = 0U; index < callbackRvas.size(); ++index) {
+                if (!invokeIndex(index)) {
+                    succeeded = false;
+                    break;
+                }
+            }
+        }
+        if (!succeeded) {
+            error = kErrorDllInitFailed;
+            // TLS callbacks are void, but a failed bounded execution must
+            // undo callbacks that already ran during an attach notification.
+            if (reason == kDllProcessAttach || reason == kDllThreadAttach) {
+                for (auto completedCallback = completed.rbegin();
+                     completedCallback != completed.rend(); ++completedCallback) {
+                    static_cast<void>(invoke(*completedCallback,
+                        reason == kDllProcessAttach
+                            ? kDllProcessDetach : kDllThreadDetach));
+                }
+            }
+            return false;
+        }
+        return true;
+    } catch (...) {
+        static_cast<void>(
+            dllEntryStack_->setStackPointer(savedStackPointer));
+        error = kErrorDllInitFailed;
+        return false;
+    }
+}
+
+void GuestModuleManager::detachThreadFromModule(
+    const LoadedModule& module,
+    std::uint32_t threadId) noexcept {
+    static_cast<void>(threadId);
+    bool accepted = true;
+    std::uint32_t ignoredError = 0U;
+    static_cast<void>(runDllEntryPoint(
+        module, kDllThreadDetach, accepted, ignoredError));
+    static_cast<void>(runDllTlsCallbacks(
+        module, kDllThreadDetach, true, ignoredError));
+}
+
+bool GuestModuleManager::notifyThreadAttached(
+    std::uint32_t threadId,
+    std::uint32_t& error) {
+    error = 0U;
+    if (threadId == 0U || unloading_ || dllEntryCallbackActive_ ||
+        dllEntryStack_ == nullptr || dllEntryDispatcher_ == nullptr ||
+        threadAttachedModuleBases_.contains(threadId)) {
+        error = 170U;
+        return false;
+    }
+
+    std::vector<std::uint32_t> attached;
+    try {
+        attached.reserve(modules_.size());
+        dllEntryCallbackActive_ = true;
+        for (auto module = modules_.rbegin(); module != modules_.rend(); ++module) {
+            const bool hasTlsCallbacks =
+                !module->tlsDirectory.callbackRvas.empty();
+            const bool hasEntryPoint = module->image.hasEntryPoint;
+            if (!hasTlsCallbacks && !hasEntryPoint) {
+                continue;
+            }
+
+            std::uint32_t moduleError = 0U;
+            bool accepted = true;
+            if (hasTlsCallbacks && !runDllTlsCallbacks(
+                    *module, kDllThreadAttach, false, moduleError)) {
+                error = moduleError == 0U ? kErrorDllInitFailed : moduleError;
+                break;
+            }
+            if (hasEntryPoint && !runDllEntryPoint(
+                    *module, kDllThreadAttach, accepted, moduleError)) {
+                if (hasTlsCallbacks) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runDllTlsCallbacks(
+                        *module, kDllThreadDetach, true, ignoredError));
+                }
+                error = moduleError == 0U ? kErrorDllInitFailed : moduleError;
+                break;
+            }
+            if (hasEntryPoint && !accepted) {
+                if (hasTlsCallbacks) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runDllTlsCallbacks(
+                        *module, kDllThreadDetach, true, ignoredError));
+                }
+                error = kErrorDllInitFailed;
+                break;
+            }
+            attached.push_back(module->image.imageBase);
+        }
+
+        if (error == 0U) {
+            threadAttachedModuleBases_.emplace(threadId, attached);
+            dllEntryCallbackActive_ = false;
+            return true;
+        }
+    } catch (...) {
+        error = 8U;
+    }
+
+    // Roll back every module that completed THREAD_ATTACH, in inverse order.
+    for (auto image = attached.rbegin(); image != attached.rend(); ++image) {
+        const auto* module = findByHandle(*image);
+        if (module != nullptr) {
+            detachThreadFromModule(*module, threadId);
+        }
+    }
+    dllEntryCallbackActive_ = false;
+    return false;
+}
+
+void GuestModuleManager::notifyThreadDetached(
+    std::uint32_t threadId) noexcept {
+    const auto found = threadAttachedModuleBases_.find(threadId);
+    if (found == threadAttachedModuleBases_.end()) {
+        return;
+    }
+    auto attached = std::move(found->second);
+    threadAttachedModuleBases_.erase(found);
+    dllEntryCallbackActive_ = true;
+    for (auto moduleImage = attached.rbegin();
+         moduleImage != attached.rend(); ++moduleImage) {
+        const auto* module = findByHandle(*moduleImage);
+        if (module != nullptr) {
+            detachThreadFromModule(*module, threadId);
+        }
+    }
+    dllEntryCallbackActive_ = false;
 }
 
 bool GuestModuleManager::resolveExportAddress(
