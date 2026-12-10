@@ -864,6 +864,8 @@ int main() {
                  "ResetEvent through one handle updates all named event handles");
     result = invoke(memory, callerStack, dispatcher, closeHandle, {openedEvent});
     result = invoke(memory, callerStack, dispatcher, closeHandle, {duplicateEvent});
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedName),
+                 "restores the ANSI name for the final event-open check");
     result = invoke(
         memory, callerStack, dispatcher, openEventA,
         {0x001F0003U, 0U, kOutputAddress});
@@ -884,6 +886,14 @@ int main() {
     ok &= expect(memory.writeBytes(kOutputAddress, sharedNameWide),
                  "writes the UTF-16 mutex name");
     result = invoke(
+        memory, callerStack, dispatcher, openEventW,
+        {0x001F0003U, 0U, kOutputAddress});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorInvalidHandle,
+                 "OpenEventW rejects a name occupied by a mutex");
+    result = invoke(
         memory, callerStack, dispatcher, openMutexW,
         {0x001F0001U, 0U, kOutputAddress});
     const auto openedMutex = reg(result.state, Register32::eax);
@@ -902,6 +912,8 @@ int main() {
                  "mutex ownership is shared across opened handles");
     result = invoke(memory, callerStack, dispatcher, closeHandle, {namedMutex});
     result = invoke(memory, callerStack, dispatcher, closeHandle, {openedMutex});
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedName),
+                 "restores the ANSI name for the final mutex-open check");
     result = invoke(
         memory, callerStack, dispatcher, openMutexA,
         {0x001F0001U, 0U, kOutputAddress});
@@ -958,6 +970,8 @@ int main() {
         memory, callerStack, dispatcher, closeHandle, {namedSemaphore});
     result = invoke(
         memory, callerStack, dispatcher, closeHandle, {openedSemaphore});
+    ok &= expect(memory.writeBytes(kOutputAddress, sharedName),
+                 "restores the ANSI name for the final semaphore-open check");
     result = invoke(
         memory, callerStack, dispatcher, openSemaphoreA,
         {0x001F0003U, 0U, kOutputAddress});
