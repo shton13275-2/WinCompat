@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32SyncObjects.hpp"
+#include "wincompat/runtime/GuestThreadScheduler.hpp"
 
 #include <array>
 #include <cstddef>
@@ -606,7 +607,8 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
     Memory32& memory,
     Win32ApiEnvironment& environment,
     GuestSyncObjectManager& syncObjects,
-    std::uint32_t thunkBase) {
+    std::uint32_t thunkBase,
+    GuestThreadScheduler32* threadScheduler) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
     if ((thunkBase % kThunkStride) != 0U ||
@@ -620,7 +622,10 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
     constexpr std::array<const char*, kSyncObjectWin32ApiCount> names{
         "CreateEventA", "SetEvent", "ResetEvent",
         "CreateMutexA", "ReleaseMutex",
-        "CreateSemaphoreA", "ReleaseSemaphore"
+        "CreateSemaphoreA", "ReleaseSemaphore",
+        "InitializeCriticalSection", "InitializeCriticalSectionAndSpinCount",
+        "EnterCriticalSection", "TryEnterCriticalSection",
+        "LeaveCriticalSection", "DeleteCriticalSection"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -855,6 +860,139 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         return true;
     };
 
+    const auto initializeCriticalSection = [&syncObjects, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t criticalSectionAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!syncObjects.initializeCriticalSection(
+                guestMemory, criticalSectionAddress, 0U, error)) {
+            environment.setLastError(error);
+        }
+        return true;
+    };
+
+    const auto initializeCriticalSectionAndSpinCount =
+        [&syncObjects, &environment](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t criticalSectionAddress = 0U;
+        std::uint32_t spinCount = 0U;
+        if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress) ||
+            !readArgument(guestMemory, stack, 1U, spinCount)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool initialized = syncObjects.initializeCriticalSection(
+            guestMemory, criticalSectionAddress, spinCount, error);
+        if (!initialized) {
+            environment.setLastError(error);
+        }
+        setEax(state, initialized ? 1U : 0U);
+        return true;
+    };
+
+    const auto enterCriticalSection =
+        [&syncObjects, &environment, threadScheduler](
+            CpuState32&, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t criticalSectionAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            return true;
+        }
+        bool acquired = false;
+        std::uint32_t error = 0U;
+        if (!syncObjects.tryEnterCriticalSection(
+                guestMemory, criticalSectionAddress, environment.threadId(),
+                acquired, error)) {
+            environment.setLastError(error);
+            return true;
+        }
+        if (acquired) {
+            return true;
+        }
+        if (threadScheduler == nullptr) {
+            environment.setLastError(kCriticalSectionErrorBusy);
+            return true;
+        }
+        bool conditionSatisfied = false;
+        const auto waitingThreadId = environment.threadId();
+        if (!threadScheduler->runUntilCondition(
+                [&syncObjects, criticalSectionAddress, waitingThreadId]() {
+                    return syncObjects.isCriticalSectionAvailable(
+                        criticalSectionAddress, waitingThreadId);
+                },
+                1000000ULL, conditionSatisfied)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            return true;
+        }
+        if (!conditionSatisfied ||
+            !syncObjects.tryEnterCriticalSection(
+                guestMemory, criticalSectionAddress, waitingThreadId,
+                acquired, error) ||
+            !acquired) {
+            environment.setLastError(
+                error == 0U ? kCriticalSectionErrorBusy : error);
+        }
+        return true;
+    };
+
+    const auto tryEnterCriticalSection =
+        [&syncObjects, &environment](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t criticalSectionAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        bool acquired = false;
+        std::uint32_t error = 0U;
+        const bool success = syncObjects.tryEnterCriticalSection(
+            guestMemory, criticalSectionAddress, environment.threadId(),
+            acquired, error);
+        if (!success) {
+            environment.setLastError(error);
+        }
+        setEax(state, success && acquired ? 1U : 0U);
+        return true;
+    };
+
+    const auto leaveCriticalSection = [&syncObjects, &environment](
+        CpuState32&, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t criticalSectionAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!syncObjects.leaveCriticalSection(
+                guestMemory, criticalSectionAddress,
+                environment.threadId(), error)) {
+            environment.setLastError(error);
+        }
+        return true;
+    };
+
+    const auto deleteCriticalSection = [&syncObjects, &environment](
+        CpuState32&, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t criticalSectionAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, criticalSectionAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        if (!syncObjects.deleteCriticalSection(
+                guestMemory, criticalSectionAddress, error)) {
+            environment.setLastError(error);
+        }
+        return true;
+    };
+
     const std::array<Definition, kSyncObjectWin32ApiCount> definitions{{
         {"CreateEventA", 16U, createEvent},
         {"SetEvent", 4U, setEvent},
@@ -862,7 +1000,14 @@ Win32ApiInstallResult registerSyncObjectWin32Apis(
         {"CreateMutexA", 12U, createMutex},
         {"ReleaseMutex", 4U, releaseMutex},
         {"CreateSemaphoreA", 16U, createSemaphore},
-        {"ReleaseSemaphore", 12U, releaseSemaphore}
+        {"ReleaseSemaphore", 12U, releaseSemaphore},
+        {"InitializeCriticalSection", 4U, initializeCriticalSection},
+        {"InitializeCriticalSectionAndSpinCount", 8U,
+         initializeCriticalSectionAndSpinCount},
+        {"EnterCriticalSection", 4U, enterCriticalSection},
+        {"TryEnterCriticalSection", 4U, tryEnterCriticalSection},
+        {"LeaveCriticalSection", 4U, leaveCriticalSection},
+        {"DeleteCriticalSection", 4U, deleteCriticalSection}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
