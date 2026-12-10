@@ -192,7 +192,7 @@ int main() {
         GuestProcessEnvironment32 environment(memory);
         const std::string unicodeImagePath =
             std::string("C:\\Apps\\") +
-            "\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88.exe";
+            "\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88\xF0\x9F\x98\x80.exe";
         std::uint32_t error = 0U;
         std::uint32_t imagePathBuffer = 0U;
         ok &= expect(environment.initialize(
@@ -206,7 +206,9 @@ int main() {
                              imagePathBuffer) &&
                          readU16(memory, imagePathBuffer + 16U) == 0x30C6U &&
                          readU16(memory, imagePathBuffer + 18U) == 0x30B9U &&
-                         readU16(memory, imagePathBuffer + 20U) == 0x30C8U,
+                         readU16(memory, imagePathBuffer + 20U) == 0x30C8U &&
+                         readU16(memory, imagePathBuffer + 22U) == 0xD83DU &&
+                         readU16(memory, imagePathBuffer + 24U) == 0xDE00U,
                      "encodes non-ASCII image paths as UTF-16 surrogate-safe code units");
     }
 
