@@ -687,8 +687,8 @@ int main() {
             "kernel32.dll", getLastErrorSymbol);
         constexpr std::array<std::uint8_t, 20U> threadRoutine{{
             0x68U, 0x37U, 0x00U, 0x00U, 0x00U,         // push 55
-            0xFFU, 0x15U, 0x00U, 0x50U, 0x00U, 0x00U,  // call [SetLastError]
-            0xFFU, 0x15U, 0x04U, 0x50U, 0x00U, 0x00U,  // call [GetLastError]
+            0xFFU, 0x15U, 0x00U, 0x10U, 0x80U, 0x00U,  // call [SetLastError]
+            0xFFU, 0x15U, 0x04U, 0x10U, 0x80U, 0x00U,  // call [GetLastError]
             0xC2U, 0x04U, 0x00U                        // ret 4
         }};
         ok &= expect(
@@ -709,7 +709,7 @@ int main() {
         std::uint32_t childThreadError = 0U;
         ok &= expect(
             runtime.threadScheduler().createThread(
-                0x00401000U, 0U, childThreadHandle, childThreadError) &&
+                childRoutineBase, 0U, childThreadHandle, childThreadError) &&
                 childThreadError == 0U && childThreadHandle != 0U,
             "creates a child thread with a runtime-managed TEB");
         const auto childTebAddress =
