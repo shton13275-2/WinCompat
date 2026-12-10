@@ -467,6 +467,7 @@ std::uint32_t VirtualFileSystem::allocateHandle() noexcept {
 bool VirtualFileSystem::createFile(
     std::string_view path,
     std::uint32_t desiredAccess,
+    std::uint32_t shareMode,
     std::uint32_t creationDisposition,
     std::uint32_t& handle,
     std::uint32_t& error) noexcept {
@@ -474,6 +475,10 @@ bool VirtualFileSystem::createFile(
     error = 0U;
     if ((desiredAccess & ~kAllowedAccess) != 0U) {
         error = kErrorAccessDenied;
+        return false;
+    }
+    if ((shareMode & ~kFileShareMask) != 0U) {
+        error = kWin32ErrorInvalidParameter;
         return false;
     }
 
@@ -499,6 +504,32 @@ bool VirtualFileSystem::createFile(
         }
         auto file = files_.find(normalized);
         const bool existed = file != files_.end();
+
+        // Sharing rules are symmetric across all live handles for this path.
+        for (const auto& opened : handles_) {
+            const auto& existing = opened.second;
+            if (existing.path != normalized) {
+                continue;
+            }
+            const bool newReadDenied =
+                (desiredAccess & kGenericRead) != 0U &&
+                (existing.shareMode & kFileShareRead) == 0U;
+            const bool newWriteDenied =
+                (desiredAccess & kGenericWrite) != 0U &&
+                (existing.shareMode & kFileShareWrite) == 0U;
+            const bool existingReadDenied =
+                (existing.desiredAccess & kGenericRead) != 0U &&
+                (shareMode & kFileShareRead) == 0U;
+            const bool existingWriteDenied =
+                (existing.desiredAccess & kGenericWrite) != 0U &&
+                (shareMode & kFileShareWrite) == 0U;
+            if (newReadDenied || newWriteDenied ||
+                existingReadDenied || existingWriteDenied) {
+                error = kErrorSharingViolation;
+                return false;
+            }
+        }
+
         if (existed && (desiredAccess & kGenericWrite) != 0U) {
             const auto storedAttributes = attributes_.find(normalized);
             if (storedAttributes != attributes_.end() &&
@@ -555,7 +586,7 @@ bool VirtualFileSystem::createFile(
             return false;
         }
         handles_.emplace(
-            candidate, OpenFile{normalized, desiredAccess, 0U});
+            candidate, OpenFile{normalized, desiredAccess, shareMode, 0U});
         handle = candidate;
         return true;
     } catch (...) {
@@ -1038,7 +1069,12 @@ bool VirtualFileSystem::deleteFile(
     }
     for (const auto& open : handles_) {
         if (open.second.path == normalized) {
-            error = kErrorAccessDenied;
+            // Delete-pending objects that remain accessible through existing
+            // handles are not modeled, so permitted delete sharing is still
+            // conservatively denied rather than invalidating those handles.
+            error = (open.second.shareMode & kFileShareDelete) == 0U
+                ? kErrorSharingViolation
+                : kErrorAccessDenied;
             return false;
         }
     }
@@ -1186,6 +1222,15 @@ bool VirtualFileSystem::moveFile(
             (parent.size() == 2U && parent[1] == ':');
         if (!rootParent && !directoryExistsNormalized(parent)) {
             error = kErrorPathNotFound;
+            return false;
+        }
+    }
+
+    // Moving a path requires delete sharing from every open handle.
+    for (const auto& handle : handles_) {
+        if (handle.second.path == source &&
+            (handle.second.shareMode & kFileShareDelete) == 0U) {
+            error = kErrorSharingViolation;
             return false;
         }
     }
@@ -1521,7 +1566,6 @@ Win32ApiInstallResult registerFileWin32Apis(
                 setEax(state, kInvalidFileHandle);
                 return true;
             }
-            static_cast<void>(shareMode);
             static_cast<void>(attributes);
             if (securityAttributes != 0U || templateFile != 0U) {
                 environment.setLastError(kWin32ErrorInvalidParameter);
@@ -1539,7 +1583,8 @@ Win32ApiInstallResult registerFileWin32Apis(
             }
             std::uint32_t handle = kInvalidFileHandle;
             std::uint32_t error = 0U;
-            if (!fileSystem.createFile(path, access, disposition, handle, error)) {
+            if (!fileSystem.createFile(
+                    path, access, shareMode, disposition, handle, error)) {
                 environment.setLastError(error);
                 setEax(state, kInvalidFileHandle);
                 return true;

@@ -204,7 +204,8 @@ int main() {
     auto result = invoke(
         memory, stack, dispatcher, createFile,
         {kPath, runtime::kGenericRead | runtime::kGenericWrite,
-         0U, 0U, runtime::kCreateAlways, 0U, 0U});
+         runtime::kFileShareRead | runtime::kFileShareWrite,
+         0U, runtime::kCreateAlways, 0U, 0U});
     const auto handle = reg(result.state, cpu::Register32::eax);
     ok &= expect(result.completed() &&
                      handle != runtime::kInvalidFileHandle,
@@ -227,8 +228,42 @@ int main() {
     result = invoke(memory, stack, dispatcher, deleteFileA, {kPath});
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 0U &&
-                     environment.lastError() == runtime::kErrorAccessDenied,
-                 "DeleteFileA rejects deletion while a file handle is open");
+                     environment.lastError() == runtime::kErrorSharingViolation,
+                 "DeleteFileA reports a sharing violation without FILE_SHARE_DELETE");
+
+    // New opens must be permitted by existing share flags, and their
+    // share flags must permit access already granted to existing handles.
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead, 0U, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kInvalidFileHandle &&
+                     environment.lastError() == runtime::kErrorSharingViolation,
+                 "CreateFileA rejects share flags that deny existing handle access");
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericWrite, runtime::kFileShareRead, 0U,
+         runtime::kOpenExisting, 0U, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kInvalidFileHandle &&
+                     environment.lastError() == runtime::kErrorSharingViolation,
+                 "CreateFileA rejects access denied by an existing share mode");
+    result = invoke(
+        memory, stack, dispatcher, createFile,
+        {kPath, runtime::kGenericRead,
+         runtime::kFileShareRead | runtime::kFileShareWrite,
+         0U, runtime::kOpenExisting, 0U, 0U});
+    const auto sharedReadHandle = reg(result.state, cpu::Register32::eax);
+    ok &= expect(result.completed() &&
+                     sharedReadHandle != runtime::kInvalidFileHandle,
+                 "CreateFileA permits compatible shared read access");
+    result = invoke(memory, stack, dispatcher, closeHandle, {sharedReadHandle});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "closes compatible shared read handle");
 
     result = invoke(memory, stack, dispatcher, getFileAttributesA, {kPath});
     ok &= expect(result.completed() &&
@@ -352,7 +387,7 @@ int main() {
                  "CopyFileA honors fail-if-exists");
     result = invoke(
         memory, stack, dispatcher, createFile,
-        {kDirectoryPath, runtime::kGenericRead, 0U, 0U,
+        {kDirectoryPath, runtime::kGenericRead, runtime::kFileShareDelete, 0U,
          runtime::kOpenExisting, 0U, 0U});
     const auto copyHandleA = reg(result.state, cpu::Register32::eax);
     ok &= expect(result.completed() &&
@@ -692,7 +727,7 @@ int main() {
                  "CopyFileW copies a file with a non-ASCII path");
     result = invoke(
         memory, stack, dispatcher, createFileW,
-        {kDirectoryPath, runtime::kGenericRead, 0U, 0U,
+        {kDirectoryPath, runtime::kGenericRead, runtime::kFileShareDelete, 0U,
          runtime::kOpenExisting, 0U, 0U});
     const auto copyHandleW = reg(result.state, cpu::Register32::eax);
     ok &= expect(result.completed() &&

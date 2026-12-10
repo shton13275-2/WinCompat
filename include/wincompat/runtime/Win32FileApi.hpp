@@ -19,6 +19,11 @@ class GuestSyncObjectManager;
 
 inline constexpr std::uint32_t kGenericRead = 0x80000000U;
 inline constexpr std::uint32_t kGenericWrite = 0x40000000U;
+inline constexpr std::uint32_t kFileShareRead = 0x00000001U;
+inline constexpr std::uint32_t kFileShareWrite = 0x00000002U;
+inline constexpr std::uint32_t kFileShareDelete = 0x00000004U;
+inline constexpr std::uint32_t kFileShareMask =
+    kFileShareRead | kFileShareWrite | kFileShareDelete;
 
 inline constexpr std::uint32_t kCreateNew = 1U;
 inline constexpr std::uint32_t kCreateAlways = 2U;
@@ -43,6 +48,7 @@ inline constexpr std::uint32_t kErrorFileNotFound = 2U;
 inline constexpr std::uint32_t kErrorPathNotFound = 3U;
 inline constexpr std::uint32_t kErrorAccessDenied = 5U;
 inline constexpr std::uint32_t kErrorInvalidHandle = 6U;
+inline constexpr std::uint32_t kErrorSharingViolation = 32U;
 inline constexpr std::uint32_t kErrorFileExists = 80U;
 inline constexpr std::uint32_t kErrorAlreadyExists = 183U;
 inline constexpr std::uint32_t kErrorDirectoryNotEmpty = 145U;
@@ -76,6 +82,7 @@ public:
     [[nodiscard]] bool createFile(
         std::string_view path,
         std::uint32_t desiredAccess,
+        std::uint32_t shareMode,
         std::uint32_t creationDisposition,
         std::uint32_t& handle,
         std::uint32_t& error) noexcept;
@@ -186,6 +193,7 @@ private:
     struct OpenFile {
         std::string path;
         std::uint32_t desiredAccess{0U};
+        std::uint32_t shareMode{0U};
         std::uint64_t position{0U};
     };
 
