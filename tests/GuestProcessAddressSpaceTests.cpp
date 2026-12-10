@@ -430,8 +430,8 @@ int main() {
         // Append a second import descriptor that is intentionally missing.
         writeU32(importedExecutable, kOptionalOffset + 96U + 12U, 60U);
         writeU32(importedExecutable, 0x314U, 0x1190U);
-        writeU32(importedExecutable, 0x31CU, 0x1150U);
-        writeU32(importedExecutable, 0x320U, 0x1170U);
+        writeU32(importedExecutable, 0x320U, 0x1150U);
+        writeU32(importedExecutable, 0x324U, 0x1170U);
         const std::string missingDllName = "missing.dll";
         for (std::size_t index = 0U; index < missingDllName.size(); ++index) {
             importedExecutable[0x350U + index] =
