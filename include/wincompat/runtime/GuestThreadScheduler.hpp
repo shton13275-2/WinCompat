@@ -81,6 +81,13 @@ public:
     [[nodiscard]] GuestThreadStep32 runNextQuantum(
         std::uint64_t instructionBudget = 1000U);
 
+    // Cooperatively runs other ready threads until condition becomes true or
+    // no runnable thread / the global instruction budget is exhausted.
+    [[nodiscard]] bool runUntilCondition(
+        const std::function<bool()>& condition,
+        std::uint64_t totalInstructionBudget,
+        bool& conditionSatisfied);
+
     // INFINITE waits cooperatively schedule ready threads until completion or
     // the total instruction budget is exhausted. Timeout zero only checks state.
     // Finite nonzero wall-clock timeout values are not emulated yet.
