@@ -256,6 +256,14 @@ int main() {
         "rejects execution results that do not carry a memory fault");
 
     ok &= expect(
+        wincompat::runtime::buildGuestAccessViolationPacket32(
+            faultExecution, memory, recordAddress, contextAddress,
+            packet, packetError) &&
+            packet.exceptionRecordAddress == recordAddress &&
+            packet.contextAddress == contextAddress,
+        "rebuilds a valid access-violation packet after invalid-input tests");
+
+    ok &= expect(
         memory.write32(
             teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
             firstFrame) &&
