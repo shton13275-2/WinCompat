@@ -288,4 +288,245 @@ bool buildGuestAccessViolationPacket32(
     return true;
 }
 
+
+
+GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
+    cpu::Memory32& memory,
+    cpu::Stack32& stack,
+    std::uint32_t tebAddress,
+    const GuestSehRegistrationRecord32& frame,
+    const GuestExceptionPacket32& packet,
+    std::span<const GuestCodeRegion32> codeRegions,
+    cpu::CpuState32 initialState,
+    const GuestApiDispatcher& dispatcher,
+    std::uint64_t instructionLimit) {
+    GuestSehHandlerInvokeResult32 invocation{};
+    invocation.state = initialState;
+
+    const auto fail = [&invocation](
+        GuestSehHandlerInvokeStatus32 status,
+        const char* message) {
+        invocation.status = status;
+        invocation.error = message;
+        return invocation;
+    };
+
+    if (tebAddress == 0U || frame.frameAddress == 0U ||
+        frame.handler == 0U || !stack.valid() ||
+        !stack.usesMemory(memory) || codeRegions.empty() ||
+        codeRegions.size() > 4096U || instructionLimit == 0U ||
+        instructionLimit > kGuestSehHandlerMaximumInstructionLimit32) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidInput,
+            "The TEB, registration frame, stack, code regions, or instruction limit is invalid");
+    }
+
+    const auto chain = inspectGuestSehChain32(memory, tebAddress);
+    if (!chain.valid()) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidFrame,
+            "The active TEB SEH chain could not be validated");
+    }
+
+    bool activeFrameFound = false;
+    for (std::size_t index = 0U; index < chain.frameCount; ++index) {
+        const auto& candidate = chain.frames[index];
+        if (candidate.frameAddress == frame.frameAddress &&
+            candidate.next == frame.next &&
+            candidate.handler == frame.handler) {
+            activeFrameFound = true;
+            break;
+        }
+    }
+    if (!activeFrameFound ||
+        !memory.canExecute(frame.handler, 1U) ||
+        stack.stackPointer() < chain.stackLimit ||
+        stack.stackPointer() > chain.stackBase) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidFrame,
+            "The requested handler is not the matching active TEB registration frame");
+    }
+
+    std::uint32_t exceptionCode = 0U;
+    std::uint32_t contextFlags = 0U;
+    if (packet.exceptionRecordAddress == 0U ||
+        packet.contextAddress == 0U ||
+        !memory.canRead(
+            packet.exceptionRecordAddress, kGuestExceptionRecord32Size) ||
+        !memory.canRead(packet.contextAddress, kGuestContext32Size) ||
+        !memory.canWrite(packet.contextAddress, kGuestContext32Size) ||
+        !memory.read32(packet.exceptionRecordAddress, exceptionCode) ||
+        !memory.read32(packet.contextAddress, contextFlags) ||
+        exceptionCode != packet.exceptionCode ||
+        exceptionCode != kGuestExceptionAccessViolation32 ||
+        contextFlags != kGuestContextI386Integer32) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidExceptionPacket,
+            "The exception record or writable x86 CONTEXT packet is invalid");
+    }
+
+    bool handlerCovered = false;
+    for (const auto& region : codeRegions) {
+        const auto regionEnd =
+            static_cast<std::uint64_t>(region.base) + region.size;
+        if (region.size != 0U && frame.handler >= region.base &&
+            static_cast<std::uint64_t>(frame.handler) < regionEnd) {
+            handlerCovered = true;
+        }
+        if (region.size != 0U &&
+            kGuestSehHandlerReturnAddress32 >= region.base &&
+            static_cast<std::uint64_t>(kGuestSehHandlerReturnAddress32) <
+                regionEnd) {
+            return fail(
+                GuestSehHandlerInvokeStatus32::invalidCodeRegions,
+                "The synthetic handler return address overlaps guest code");
+        }
+    }
+    cpu::MemoryPermissions returnPermissions{};
+    if (!handlerCovered ||
+        memory.permissionsAt(kGuestSehHandlerReturnAddress32,
+                              returnPermissions)) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidCodeRegions,
+            "The handler is outside the supplied code regions or the return sentinel is mapped");
+    }
+
+    const auto originalStackPointer = stack.stackPointer();
+    const auto restoreStack = [&stack, originalStackPointer, &invocation]() {
+        if (!stack.setStackPointer(originalStackPointer)) {
+            invocation.status = GuestSehHandlerInvokeStatus32::stackFault;
+            invocation.error = "Could not restore the guest stack after SEH handler invocation";
+            return false;
+        }
+        invocation.state.registers[
+            static_cast<std::size_t>(cpu::Register32::esp)] =
+            originalStackPointer;
+        return true;
+    };
+
+    // Reserve an x86 EXCEPTION_REGISTRATION_RECORD* dispatcher slot first.
+    if (!stack.push32(kGuestSehNoExceptionList32)) {
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The guest stack cannot reserve the dispatcher slot");
+    }
+    invocation.dispatcherStateAddress = stack.stackPointer();
+
+    // x86 stack at handler entry: return address, then arguments 1..4.
+    if (!stack.push32(invocation.dispatcherStateAddress) ||
+        !stack.push32(packet.contextAddress) ||
+        !stack.push32(frame.frameAddress) ||
+        !stack.push32(packet.exceptionRecordAddress) ||
+        !stack.push32(kGuestSehHandlerReturnAddress32)) {
+        static_cast<void>(restoreStack());
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The guest stack cannot hold the SEH handler call frame");
+    }
+
+    const auto callStackPointer = stack.stackPointer();
+    const auto callFrameSize =
+        static_cast<std::size_t>(originalStackPointer - callStackPointer);
+    if (rangesOverlap(
+            callStackPointer, callFrameSize,
+            frame.frameAddress, 2U * sizeof(std::uint32_t)) ||
+        rangesOverlap(
+            callStackPointer, callFrameSize,
+            packet.exceptionRecordAddress, kGuestExceptionRecord32Size) ||
+        rangesOverlap(
+            callStackPointer, callFrameSize,
+            packet.contextAddress, kGuestContext32Size)) {
+        static_cast<void>(restoreStack());
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidInput,
+            "The SEH call frame overlaps its registration or exception packet");
+    }
+
+    initialState.eip = frame.handler;
+    initialState.fsBase = tebAddress;
+    initialState.registers[
+        static_cast<std::size_t>(cpu::Register32::esp)] = callStackPointer;
+
+    const auto execution = run32WithApiDispatch(
+        memory, stack, codeRegions, initialState, dispatcher,
+        kGuestSehHandlerReturnAddress32, instructionLimit);
+    invocation.state = execution.state;
+    invocation.instructionsExecuted = execution.instructionsExecuted;
+
+    if (execution.reason != cpu::StopReason::completed ||
+        execution.state.eip != kGuestSehHandlerReturnAddress32) {
+        const auto status =
+            execution.reason == cpu::StopReason::instructionLimit
+                ? GuestSehHandlerInvokeStatus32::instructionLimit
+                : GuestSehHandlerInvokeStatus32::executionFailed;
+        const auto message = execution.error.empty()
+            ? "The guest SEH handler did not return normally"
+            : execution.error;
+        static_cast<void>(restoreStack());
+        invocation.status = status;
+        invocation.error = message;
+        return invocation;
+    }
+
+    // Native x86 handlers may use either caller or callee argument cleanup.
+    const auto cdeclStackPointer =
+        static_cast<std::uint64_t>(originalStackPointer) - 20U;
+    const auto stdcallStackPointer =
+        static_cast<std::uint64_t>(originalStackPointer) - 4U;
+    const auto finalStackPointer = stack.stackPointer();
+    if (finalStackPointer != cdeclStackPointer &&
+        finalStackPointer != stdcallStackPointer) {
+        static_cast<void>(restoreStack());
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The SEH handler returned with an unexpected guest stack pointer");
+    }
+
+    if (!memory.read32(
+            invocation.dispatcherStateAddress,
+            invocation.dispatcherValue)) {
+        static_cast<void>(restoreStack());
+        return fail(
+            GuestSehHandlerInvokeStatus32::stackFault,
+            "The x86 dispatcher state slot could not be read");
+    }
+
+    if (!restoreStack()) {
+        return invocation;
+    }
+
+    invocation.rawDisposition = execution.state.registers[
+        static_cast<std::size_t>(cpu::Register32::eax)];
+    switch (invocation.rawDisposition) {
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::continueExecution):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::continueExecution;
+        break;
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::continueSearch):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::continueSearch;
+        break;
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::nestedException):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::nestedException;
+        break;
+    case static_cast<std::uint32_t>(
+        GuestSehHandlerDisposition32::collidedUnwind):
+        invocation.disposition =
+            GuestSehHandlerDisposition32::collidedUnwind;
+        break;
+    default:
+        return fail(
+            GuestSehHandlerInvokeStatus32::invalidDisposition,
+            "The x86 SEH handler returned an invalid EXCEPTION_DISPOSITION");
+    }
+
+    invocation.status = GuestSehHandlerInvokeStatus32::success;
+    invocation.error.clear();
+    return invocation;
+}
+
 } // namespace wincompat::runtime
