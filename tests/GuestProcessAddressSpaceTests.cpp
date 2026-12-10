@@ -662,6 +662,92 @@ int main() {
                 !process.memory().canExecute(pebProcessHeap, 0x1000U),
             "connects PEB.ProcessHeap to the same mapped heap used by GetProcessHeap");
 
+        wincompat::pe::ImportedSymbol setLastErrorSymbol{};
+        setLastErrorSymbol.name = "SetLastError";
+        wincompat::pe::ImportedSymbol getLastErrorSymbol{};
+        getLastErrorSymbol.name = "GetLastError";
+        const auto setLastError = runtime.apiRegistry().resolve(
+            "kernel32.dll", setLastErrorSymbol);
+        const auto getLastError = runtime.apiRegistry().resolve(
+            "kernel32.dll", getLastErrorSymbol);
+        constexpr std::uint32_t threadApiIat = 0x5000U;
+        constexpr std::array<std::uint8_t, 20U> threadRoutine{{
+            0x68U, 0x37U, 0x00U, 0x00U, 0x00U,         // push 55
+            0xFFU, 0x15U, 0x00U, 0x50U, 0x00U, 0x00U,  // call [SetLastError]
+            0xFFU, 0x15U, 0x04U, 0x50U, 0x00U, 0x00U,  // call [GetLastError]
+            0xC2U, 0x04U, 0x00U                        // ret 4
+        }};
+        ok &= expect(
+            setLastError.status == wincompat::runtime::ApiLookupStatus::found &&
+                getLastError.status == wincompat::runtime::ApiLookupStatus::found &&
+                process.memory().protect(
+                    0x00401000U, 0x200U,
+                    wincompat::cpu::MemoryPermissions{true, true, false}) &&
+                process.memory().writeBytes(0x00401000U, threadRoutine) &&
+                process.memory().protect(
+                    0x00401000U, 0x200U,
+                    wincompat::cpu::MemoryPermissions{true, false, true}) &&
+                process.memory().map(
+                    threadApiIat, 8U,
+                    wincompat::cpu::MemoryPermissions{true, true, false}) &&
+                process.memory().write32(
+                    threadApiIat, setLastError.guestAddress) &&
+                process.memory().write32(
+                    threadApiIat + 4U, getLastError.guestAddress),
+            "prepares a child routine that calls SetLastError and GetLastError");
+
+        runtime.environment().setLastError(1234U);
+        std::uint32_t childThreadHandle = 0U;
+        std::uint32_t childThreadError = 0U;
+        ok &= expect(
+            runtime.threadScheduler().createThread(
+                0x00401000U, 0U, childThreadHandle, childThreadError) &&
+                childThreadError == 0U && childThreadHandle != 0U,
+            "creates a child thread with a runtime-managed TEB");
+        const auto childTebAddress =
+            runtime.processEnvironment().threadTebAddress(childThreadHandle);
+        std::uint32_t childTebThreadId = 0U;
+        std::uint32_t childTebStackBase = 0U;
+        std::uint32_t childTebStackLimit = 0U;
+        ok &= expect(
+            childTebAddress != 0U &&
+                process.memory().read32(
+                    childTebAddress +
+                        wincompat::runtime::kGuestTeb32ClientIdThreadOffset,
+                    childTebThreadId) &&
+                childTebThreadId == childThreadHandle &&
+                process.memory().read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32StackBaseOffset,
+                    childTebStackBase) &&
+                process.memory().read32(
+                    childTebAddress + wincompat::runtime::kGuestTeb32StackLimitOffset,
+                    childTebStackLimit) &&
+                childTebStackBase > childTebStackLimit,
+            "records the child's unique ID and private stack bounds in its TEB");
+
+        const auto childStep = runtime.threadScheduler().runNextQuantum(100U);
+        wincompat::runtime::GuestThreadInfo32 childThreadInfo{};
+        std::uint32_t primaryTebLastError = 0U;
+        ok &= expect(
+            childStep.ranThread &&
+                childStep.threadId == childThreadHandle &&
+                childStep.state ==
+                    wincompat::runtime::GuestThreadState32::terminated &&
+                runtime.threadScheduler().getThreadInfo(
+                    childThreadHandle, childThreadInfo, childThreadError) &&
+                childThreadInfo.exitCode == 55U &&
+                runtime.environment().threadId() == 77U &&
+                runtime.environment().lastError() == 1234U &&
+                process.memory().read32(
+                    primaryTeb + wincompat::runtime::kGuestTeb32LastErrorValueOffset,
+                    primaryTebLastError) &&
+                primaryTebLastError == 1234U &&
+                runtime.processEnvironment().threadTebAddress(
+                    childThreadHandle) == 0U &&
+                !process.memory().canRead(
+                    childTebAddress,
+                    wincompat::runtime::kGuestEnvironmentPageSize32),
+            "isolates child LastErrorValue, restores the primary value and releases the child TEB");
 
         const auto dynamicDll = makeExportingDll();
         std::uint32_t dynamicFileHandle = 0U;
