@@ -65,7 +65,7 @@ int main() {
     Stack32 firstStack(firstMemory, 0x20000U, 0x10000U);
     VirtualFileSystem firstFileSystem;
     constexpr std::uint32_t firstCodeBase = 0x4000U;
-    const GuestCodeRegion32 firstCodeRegion{firstCodeBase, 8U};
+    const GuestCodeRegion32 firstCodeRegion{firstCodeBase, 7U};
     ok &= expect(installCode(firstMemory, firstCodeBase),
                  "maps executable code for the first process");
     ok &= expect(firstStack.valid() && firstStack.usesMemory(firstMemory),
@@ -149,7 +149,7 @@ int main() {
     Stack32 secondStack(secondMemory, 0x20000U, 0x10000U);
     VirtualFileSystem secondFileSystem;
     constexpr std::uint32_t secondCodeBase = 0x4000U;
-    const GuestCodeRegion32 secondCodeRegion{secondCodeBase, 8U};
+    const GuestCodeRegion32 secondCodeRegion{secondCodeBase, 7U};
     ok &= expect(installCode(secondMemory, secondCodeBase),
                  "maps executable code for the second process");
 
