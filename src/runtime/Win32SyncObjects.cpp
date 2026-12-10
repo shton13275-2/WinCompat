@@ -1,0 +1,322 @@
+#include "wincompat/runtime/Win32SyncObjects.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+namespace wincompat::runtime {
+namespace {
+
+using cpu::CpuState32;
+using cpu::Memory32;
+using cpu::MemoryPermissions;
+using cpu::Register32;
+using cpu::Stack32;
+
+constexpr std::uint32_t kThunkStride = 16U;
+constexpr std::uint32_t kThunkBytes =
+    static_cast<std::uint32_t>(kEventWin32ApiCount) * kThunkStride;
+
+void setEax(CpuState32& state, std::uint32_t value) noexcept {
+    state.registers[static_cast<std::size_t>(Register32::eax)] = value;
+}
+
+bool readArgument(const Memory32& memory,
+                  const Stack32& stack,
+                  std::size_t index,
+                  std::uint32_t& value) noexcept {
+    const auto address = static_cast<std::uint64_t>(stack.stackPointer()) +
+        4ULL + (static_cast<std::uint64_t>(index) * 4ULL);
+    return address <= std::numeric_limits<std::uint32_t>::max() &&
+        memory.read32(static_cast<std::uint32_t>(address), value);
+}
+
+struct Definition {
+    const char* name;
+    std::uint32_t cleanup;
+    GuestApiHandler handler;
+};
+
+} // namespace
+
+std::uint32_t GuestEventManager::allocateHandle() noexcept {
+    constexpr std::uint32_t kHandleCount =
+        static_cast<std::uint32_t>(kMaximumEvents * 4U);
+    for (std::uint32_t attempt = 0U; attempt < kHandleCount; ++attempt) {
+        const auto candidate = nextHandle_;
+        ++nextHandle_;
+        if (nextHandle_ < kFirstEventHandle ||
+            nextHandle_ == 0xFFFFFFFFU) {
+            nextHandle_ = kFirstEventHandle;
+        }
+        if (candidate != 0U && candidate != 0xFFFFFFFFU &&
+            events_.find(candidate) == events_.end()) {
+            return candidate;
+        }
+    }
+    return 0U;
+}
+
+bool GuestEventManager::createEvent(
+    bool manualReset,
+    bool initialState,
+    std::uint32_t& eventHandle,
+    std::uint32_t& error) noexcept {
+    eventHandle = 0U;
+    error = 0U;
+    if (events_.size() >= kMaximumEvents) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+
+    const auto candidate = allocateHandle();
+    if (candidate == 0U) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        const auto inserted = events_.emplace(
+            candidate, Event{manualReset, initialState});
+        if (!inserted.second) {
+            error = kEventErrorNotEnoughMemory;
+            return false;
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    eventHandle = candidate;
+    return true;
+}
+
+bool GuestEventManager::setEvent(
+    std::uint32_t eventHandle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = events_.find(eventHandle);
+    if (found == events_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    found->second.signaled = true;
+    return true;
+}
+
+bool GuestEventManager::resetEvent(
+    std::uint32_t eventHandle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = events_.find(eventHandle);
+    if (found == events_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    found->second.signaled = false;
+    return true;
+}
+
+bool GuestEventManager::closeEvent(
+    std::uint32_t eventHandle,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = events_.find(eventHandle);
+    if (found == events_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+    events_.erase(found);
+    return true;
+}
+
+bool GuestEventManager::isEventHandle(
+    std::uint32_t eventHandle) const noexcept {
+    return events_.find(eventHandle) != events_.end();
+}
+
+bool GuestEventManager::isSignaled(
+    std::uint32_t eventHandle) const noexcept {
+    const auto found = events_.find(eventHandle);
+    return found != events_.end() && found->second.signaled;
+}
+
+bool GuestEventManager::waitEvent(
+    std::uint32_t eventHandle,
+    bool& signaled,
+    std::uint32_t& error) noexcept {
+    signaled = false;
+    error = 0U;
+    const auto found = events_.find(eventHandle);
+    if (found == events_.end()) {
+        error = kEventErrorInvalidHandle;
+        return false;
+    }
+
+    signaled = found->second.signaled;
+    if (signaled && !found->second.manualReset) {
+        found->second.signaled = false;
+    }
+    return true;
+}
+
+std::size_t GuestEventManager::eventCount() const noexcept {
+    return events_.size();
+}
+
+Win32ApiInstallResult registerEventWin32Apis(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    Memory32& memory,
+    Win32ApiEnvironment& environment,
+    GuestEventManager& eventManager,
+    std::uint32_t thunkBase) {
+    Win32ApiInstallResult result{};
+    result.thunkBase = thunkBase;
+    if ((thunkBase % kThunkStride) != 0U ||
+        static_cast<std::uint64_t>(thunkBase) + kThunkBytes >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+        result.error = "Event API thunk range is invalid or misaligned";
+        return result;
+    }
+
+    constexpr std::array<const char*, kEventWin32ApiCount> names{
+        "CreateEventA", "SetEvent", "ResetEvent"
+    };
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        if (dispatcher.hasHandler(address)) {
+            result.error = "An event API thunk address is already registered";
+            return result;
+        }
+        pe::ImportedSymbol symbol{};
+        symbol.name = names[index];
+        if (registry.resolve("kernel32.dll", symbol).status ==
+                ApiLookupStatus::found ||
+            registry.resolve("kernelbase.dll", symbol).status ==
+                ApiLookupStatus::found) {
+            result.error = "An event API name is already registered";
+            return result;
+        }
+    }
+
+    if (!memory.map(
+            thunkBase, kThunkBytes,
+            MemoryPermissions{true, true, false})) {
+        result.error = "Could not map event API thunk slots";
+        return result;
+    }
+
+    std::vector<std::uint8_t> thunkBytes(kThunkBytes, 0x90U);
+    for (std::size_t index = 0U; index < names.size(); ++index) {
+        const auto offset = index * static_cast<std::size_t>(kThunkStride);
+        thunkBytes[offset] = 0x0FU;
+        thunkBytes[offset + 1U] = 0x0BU;
+    }
+    if (!memory.writeBytes(thunkBase, thunkBytes) ||
+        !memory.protect(
+            thunkBase, kThunkBytes, MemoryPermissions{true, false, true})) {
+        static_cast<void>(memory.unmap(thunkBase, kThunkBytes));
+        result.error = "Could not initialize event API thunks";
+        return result;
+    }
+
+    const auto createEvent = [&eventManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t securityAttributes = 0U;
+        std::uint32_t manualReset = 0U;
+        std::uint32_t initialState = 0U;
+        std::uint32_t nameAddress = 0U;
+        if (!readArgument(guestMemory, stack, 0U, securityAttributes) ||
+            !readArgument(guestMemory, stack, 1U, manualReset) ||
+            !readArgument(guestMemory, stack, 2U, initialState) ||
+            !readArgument(guestMemory, stack, 3U, nameAddress)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (securityAttributes != 0U || nameAddress != 0U) {
+            environment.setLastError(
+                nameAddress != 0U
+                    ? kEventErrorNotSupported
+                    : kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::uint32_t eventHandle = 0U;
+        std::uint32_t error = 0U;
+        if (!eventManager.createEvent(
+                manualReset != 0U, initialState != 0U,
+                eventHandle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, eventHandle);
+        return true;
+    };
+
+    const auto setEvent = [&eventManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t eventHandle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, eventHandle)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool success = eventManager.setEvent(eventHandle, error);
+        if (!success) {
+            environment.setLastError(error);
+        }
+        setEax(state, success ? 1U : 0U);
+        return true;
+    };
+
+    const auto resetEvent = [&eventManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t eventHandle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, eventHandle)) {
+            environment.setLastError(kEventErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool success = eventManager.resetEvent(eventHandle, error);
+        if (!success) {
+            environment.setLastError(error);
+        }
+        setEax(state, success ? 1U : 0U);
+        return true;
+    };
+
+    const std::array<Definition, kEventWin32ApiCount> definitions{{
+        {"CreateEventA", 16U, createEvent},
+        {"SetEvent", 4U, setEvent},
+        {"ResetEvent", 4U, resetEvent}
+    }};
+
+    for (std::size_t index = 0U; index < definitions.size(); ++index) {
+        const auto address =
+            thunkBase + static_cast<std::uint32_t>(index) * kThunkStride;
+        const auto& definition = definitions[index];
+        if (!dispatcher.registerHandler(
+                address, definition.cleanup, definition.handler) ||
+            !registry.registerFunction(
+                "kernel32.dll", definition.name, address) ||
+            !registry.registerFunction(
+                "kernelbase.dll", definition.name, address)) {
+            result.error = "Could not register an event Win32 API handler";
+            return result;
+        }
+    }
+
+    result.success = true;
+    result.apiCount = definitions.size();
+    return result;
+}
+
+} // namespace wincompat::runtime
