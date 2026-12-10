@@ -99,9 +99,14 @@ public:
         std::uint64_t totalInstructionBudget,
         bool& conditionSatisfied);
 
-    // INFINITE waits cooperatively schedule ready threads until completion or
-    // the total instruction budget is exhausted. Timeout zero only checks state.
-    // Finite nonzero wall-clock timeout values are not emulated yet.
+    [[nodiscard]] bool runUntilConditionFor(
+        const std::function<bool()>& condition,
+        std::uint32_t timeoutMilliseconds,
+        std::uint64_t totalInstructionBudget,
+        bool& conditionSatisfied);
+
+    // INFINITE waits cooperatively schedule ready threads under an instruction
+    // budget. Finite waits use a monotonic host-clock deadline.
     [[nodiscard]] bool waitForThread(
         std::uint32_t threadHandle,
         std::uint32_t timeoutMilliseconds,
