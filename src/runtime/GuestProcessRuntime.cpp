@@ -673,6 +673,12 @@ bool GuestProcessRuntime32::initialize() {
             [this]() {
                 return processEnvironment_.threadTebAddress(
                     environment_.threadId());
+            },
+            [this]() -> cpu::Stack32* {
+                const auto threadId = environment_.threadId();
+                return threadId == threadScheduler_.primaryThreadId()
+                    ? primaryStack_
+                    : threadScheduler_.threadStack(threadId);
             })) {
         return fail("Could not configure bounded DLL entry-point execution");
     }
