@@ -159,6 +159,9 @@ public:
     [[nodiscard]] std::size_t threadCount() const noexcept;
     void setCurrentThreadChangedCallback(
         std::function<void(std::uint32_t)> callback);
+    void setThreadCreatedCallback(
+        std::function<bool(
+            std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t&)> callback);
     void setThreadTerminatedCallback(
         std::function<void(std::uint32_t)> callback);
 
@@ -204,6 +207,9 @@ private:
     std::uint32_t currentThreadId_{1U};
     std::uint32_t primaryThreadId_{1U};
     std::function<void(std::uint32_t)> currentThreadChangedCallback_;
+    std::function<bool(
+        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t&)>
+        threadCreatedCallback_;
     std::function<void(std::uint32_t)> threadTerminatedCallback_;
     std::string initializationError_;
     bool valid_{false};
