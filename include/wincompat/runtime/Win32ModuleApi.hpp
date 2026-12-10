@@ -24,8 +24,8 @@ inline constexpr std::uint32_t kErrorInsufficientBuffer = 122U;
 inline constexpr std::uint32_t kErrorDllInitFailed = 1114U;
 
 // Loads PE32 DLL images and recursively discovers dependencies in the
-// importing DLL's virtual folder, then the virtual filesystem root. DllMain
-// is intentionally not invoked yet.
+// importing DLL's virtual folder, then the virtual filesystem root. A
+// nonzero DLL entry point requires a configured bounded execution context.
 class GuestModuleManager {
 public:
     GuestModuleManager(cpu::Memory32& memory,
@@ -50,6 +50,8 @@ public:
         std::uint32_t& error) const noexcept;
 
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
+    // Enables DllMain execution on the guest stack through registered API
+    // thunks. The instruction limit must be between 1 and 1,000,000.
     [[nodiscard]] bool configureDllEntryExecution(
         cpu::Stack32& stack,
         const GuestApiDispatcher& dispatcher,
