@@ -167,8 +167,67 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
             std::to_string(environmentError) + ")";
         return result;
     }
-    return addressSpace.loadDependenciesAndBindImports(
+    result = addressSpace.loadDependenciesAndBindImports(
         *fileSystem_, moduleManager_, executablePath, registry_);
+    if (!result.valid) {
+        return result;
+    }
+    if (processEnvironment_.loaderDataInitialized()) {
+        return result;
+    }
+
+    try {
+        std::string mainFullName(executablePath);
+        if (mainFullName.empty()) {
+            mainFullName = "main.exe";
+        }
+        const auto separator = mainFullName.find_last_of("/\\");
+        const auto mainBaseName = separator == std::string::npos
+            ? mainFullName
+            : mainFullName.substr(separator + 1U);
+        if (mainBaseName.empty()) {
+            result.valid = false;
+            result.error = "The main executable path has no file name";
+            return result;
+        }
+
+        std::vector<GuestLoaderModule32> loaderModules;
+        const auto loadedModules = moduleManager_.snapshotLoadedModules();
+        loaderModules.reserve(loadedModules.size() + 1U);
+        loaderModules.push_back(GuestLoaderModule32{
+            mainBaseName,
+            mainFullName,
+            addressSpace.mainImage().imageBase,
+            addressSpace.mainImage().hasEntryPoint
+                ? addressSpace.mainImage().entryPoint : 0U,
+            addressSpace.mainImageSize(),
+            true
+        });
+        for (const auto& module : loadedModules) {
+            loaderModules.push_back(GuestLoaderModule32{
+                module.baseName,
+                module.fullName,
+                module.imageBase,
+                module.entryPoint,
+                module.imageSize,
+                false
+            });
+        }
+
+        if (!processEnvironment_.initializeLoaderData(
+                loaderModules, environmentError)) {
+            result.valid = false;
+            result.error =
+                "Could not initialize the guest PEB loader lists (Win32 error " +
+                std::to_string(environmentError) + ")";
+            return result;
+        }
+    } catch (...) {
+        result.valid = false;
+        result.error = "Could not prepare the guest PEB loader-module snapshot";
+        return result;
+    }
+    return result;
 }
 
 bool GuestProcessRuntime32::initializeProcessEnvironment(
