@@ -3,12 +3,14 @@
 #include "wincompat/cpu/Memory32.hpp"
 #include "wincompat/cpu/X86Interpreter.hpp"
 #include "wincompat/pe/PELoader.hpp"
+#include "wincompat/runtime/ImportBinder.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace wincompat::runtime {
 
@@ -40,8 +42,7 @@ public:
     [[nodiscard]] bool loadExecutable(
         std::span<const std::uint8_t> executableBytes);
 
-    [[nodiscard]] bool ready() const noexcept;
-    [[nodiscard]] bool loadAttempted() const noexcept;
+    // Resolves the main executable IAT against exports already registered for\n    // this process. A failed bind leaves the IAT unchanged and may be retried.\n    [[nodiscard]] ImportBindResult bindImports(const ApiRegistry& registry);\n\n    [[nodiscard]] bool ready() const noexcept;\n    [[nodiscard]] bool executionReady() const noexcept;\n    [[nodiscard]] bool importsBound() const noexcept;\n    [[nodiscard]] std::size_t boundImportCount() const noexcept;\n    [[nodiscard]] bool loadAttempted() const noexcept;
     [[nodiscard]] const std::string& error() const noexcept;
 
     [[nodiscard]] cpu::Memory32& memory() noexcept;
@@ -57,9 +58,12 @@ private:
     GuestProcessAddressSpaceOptions32 options_;
     cpu::Memory32 memory_;
     pe::LoadedImage32 mainImage_;
+    std::vector<std::uint8_t> executableBytes_;
     std::unique_ptr<cpu::Stack32> primaryStack_;
     std::string error_;
     bool loadAttempted_{false};
+    bool importsBound_{false};
+    std::size_t boundImportCount_{0U};
 };
 
 } // namespace wincompat::runtime
