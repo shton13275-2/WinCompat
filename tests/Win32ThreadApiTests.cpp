@@ -360,11 +360,33 @@ int main() {
         memory, callerStack, dispatcher, waitForObject,
         {apcTargetHandle, wincompat::runtime::kGuestInfiniteWait});
     GuestThreadInfo32 apcTargetInfo{};
+    const bool apcInfoFound = scheduler.getThreadInfo(
+        apcTargetHandle, apcTargetInfo, threadError);
+    const auto apcWaitValue = reg(apcWaitResult.state, Register32::eax);
+    if (!apcWaitResult.completed() ||
+        apcWaitValue != wincompat::runtime::kWaitObject0 ||
+        !apcInfoFound ||
+        apcTargetInfo.state !=
+            wincompat::runtime::GuestThreadState32::terminated ||
+        apcTargetInfo.exitCode != wincompat::runtime::kWaitIoCompletion ||
+        environment.lastError() != 42U) {
+        std::cerr << "APC diagnostics: completed=" << apcWaitResult.completed()
+                  << " wait=" << apcWaitValue
+                  << " infoFound=" << apcInfoFound
+                  << " state=" << static_cast<int>(apcTargetInfo.state)
+                  << " exitCode=" << apcTargetInfo.exitCode
+                  << " lastError=" << environment.lastError()
+                  << " threadError=" << threadError << '\\n';
+        if (!apcWaitResult.error.empty()) {
+            std::cerr << "APC wait error: " << apcWaitResult.error << '\\n';
+        }
+        if (!apcTargetInfo.error.empty()) {
+            std::cerr << "APC thread error: " << apcTargetInfo.error << '\\n';
+        }
+    }
     ok &= expect(apcWaitResult.completed() &&
-                     reg(apcWaitResult.state, Register32::eax) ==
-                         wincompat::runtime::kWaitObject0 &&
-                     scheduler.getThreadInfo(
-                         apcTargetHandle, apcTargetInfo, threadError) &&
+                     apcWaitValue == wincompat::runtime::kWaitObject0 &&
+                     apcInfoFound &&
                      apcTargetInfo.state ==
                          wincompat::runtime::GuestThreadState32::terminated &&
                      apcTargetInfo.exitCode ==
