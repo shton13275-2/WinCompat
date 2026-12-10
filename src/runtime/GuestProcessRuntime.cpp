@@ -1478,6 +1478,19 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                     break;
                 }
 
+                std::size_t unwoundFrames = 0U;
+                std::string unwindError;
+                if (!unwindGuestSehChainToStackPointer32(
+                        *memory_, tebAddress, resumedEsp,
+                        unwoundFrames, unwindError)) {
+                    execution.reason = cpu::StopReason::apiDispatchFailed;
+                    execution.error =
+                        "Could not unwind stale guest SEH registrations: " +
+                        unwindError;
+                    handlerFailed = true;
+                    break;
+                }
+
                 constexpr std::uint32_t kRestorableEflags =
                     cpu::flags::carry | cpu::flags::parity |
                     cpu::flags::auxiliaryCarry | cpu::flags::zero |
