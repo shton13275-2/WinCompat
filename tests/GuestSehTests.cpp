@@ -89,6 +89,13 @@ int main() {
         "preserves SEH records still inside the restored stack");
 
     ok &= expect(
+        !unwindGuestSehChainToStackPointer32(
+            memory, teb, firstFrame + 4U, removedFrames, unwindError) &&
+            removedFrames == 0U &&
+            inspectGuestSehChain32(memory, teb).frameCount == 2U,
+        "rejects a restored stack pointer that bisects a registration record");
+
+    ok &= expect(
         unwindGuestSehChainToStackPointer32(
             memory, teb, firstFrame + 0x80U, removedFrames, unwindError) &&
             removedFrames == 1U &&
