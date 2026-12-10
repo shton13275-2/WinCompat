@@ -289,9 +289,12 @@ int main() {
 
     // Reads all four arguments from their x86 stack positions before returning
     // ExceptionContinueSearch with stdcall-style argument cleanup.
-    const std::array<std::uint8_t, 26U> inspectArgumentsAndSearch{
+    const std::array<std::uint8_t, 34U> inspectArgumentsAndSearch{
         0x8BU, 0x44U, 0x24U, 0x04U,       // mov eax, [esp+4]  (record)
         0x8BU, 0x00U,                    // mov eax, [eax]    (ExceptionCode)
+        0x89U, 0xC6U,                    // mov esi, eax      (save exception code)
+        0x8BU, 0x7CU, 0x24U, 0x08U,       // mov edi, [esp+8]  (frame)
+        0x8BU, 0x3FU,                    // mov edi, [edi]    (Next)
         0x8BU, 0x4CU, 0x24U, 0x0CU,       // mov ecx, [esp+12] (context)
         0x8BU, 0x09U,                    // mov ecx, [ecx]    (ContextFlags)
         0x8BU, 0x54U, 0x24U, 0x10U,       // mov edx, [esp+16] (dispatcher slot)
@@ -321,6 +324,22 @@ int main() {
                     kGuestSehNoExceptionList32 &&
                 firstInvocation.dispatcherStateAddress >= stackLimit &&
                 firstInvocation.dispatcherStateAddress < stackBase &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::esi)] ==
+                    wincompat::runtime::kGuestExceptionAccessViolation32 &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::edi)] ==
+                    kGuestSehNoExceptionList32 &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::ecx)] ==
+                    wincompat::runtime::kGuestContextI386Integer32 &&
+                firstInvocation.state.registers[
+                    static_cast<std::size_t>(
+                        wincompat::cpu::Register32::edx)] ==
+                    kGuestSehNoExceptionList32 &&
                 firstInvocation.state.fsBase == teb &&
                 handlerStack.stackPointer() == handlerStack.top(),
             "invokes a validated x86 SEH handler with the four arguments and stdcall cleanup");
