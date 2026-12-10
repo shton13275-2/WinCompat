@@ -22,6 +22,7 @@ inline constexpr std::uint32_t kGuestStillActive = 259U;
 inline constexpr std::uint32_t kGuestErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kGuestErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kGuestErrorNotEnoughMemory = 8U;
+inline constexpr std::uint32_t kGuestApcReturnAddress = 0xFFFFFFF8U;
 
 enum class GuestThreadState32 {
     ready,
@@ -92,6 +93,22 @@ public:
         std::uint32_t milliseconds,
         std::uint64_t totalInstructionBudget);
 
+    // Queues a bounded guest APC for delivery by the target thread during an
+    // alertable wait. Callbacks execute on the target's guest stack.
+    [[nodiscard]] bool queueUserApc(
+        std::uint32_t threadHandle,
+        std::uint32_t callbackAddress,
+        std::uint32_t data,
+        std::uint32_t& error);
+
+    [[nodiscard]] bool sleepCurrentThreadEx(
+        cpu::CpuState32& state,
+        cpu::Stack32& stack,
+        std::uint32_t milliseconds,
+        bool alertable,
+        std::uint64_t totalInstructionBudget,
+        bool& ioCompletion);
+
     // Cooperatively runs other ready threads until condition becomes true or
     // no runnable thread / the global instruction budget is exhausted.
     [[nodiscard]] bool runUntilCondition(
@@ -134,6 +151,11 @@ public:
         std::function<void(std::uint32_t)> callback);
 
 private:
+    struct PendingApc {
+        std::uint32_t callbackAddress{0U};
+        std::uint32_t data{0U};
+    };
+
     struct Thread {
         std::uint32_t id{0U};
         std::uint32_t stackBase{0U};
@@ -145,12 +167,17 @@ private:
         std::uint64_t instructionsExecuted{0U};
         bool handleOpen{true};
         std::string error;
+        std::deque<PendingApc> pendingApcs;
     };
 
     [[nodiscard]] Thread* findThread(std::uint32_t id) noexcept;
     [[nodiscard]] const Thread* findThread(std::uint32_t id) const noexcept;
     [[nodiscard]] bool isExecutableAddress(std::uint32_t address) const noexcept;
     void releaseStack(Thread& thread) noexcept;
+    [[nodiscard]] bool deliverNextUserApc(
+        cpu::CpuState32& state,
+        cpu::Stack32& stack,
+        bool& delivered);
     void notifyCurrentThreadChanged() noexcept;
     void notifyThreadTerminated(std::uint32_t threadId) noexcept;
 
