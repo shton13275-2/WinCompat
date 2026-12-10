@@ -753,9 +753,10 @@ int main() {
                 primaryTeb + wincompat::runtime::kGuestTeb32LastErrorValueOffset,
                 primaryTebLastError) &&
             primaryTebLastError == 1234U;
-        const bool childTebReleased =
+        const bool childTebRecordReleased =
             runtime.processEnvironment().threadTebAddress(
-                childThreadHandle) == 0U &&
+                childThreadHandle) == 0U;
+        const bool childTebPageUnmapped =
             !process.memory().canRead(
                 childTebAddress,
                 wincompat::runtime::kGuestEnvironmentPageSize32);
@@ -765,8 +766,10 @@ int main() {
                      "returns the child thread's GetLastError value");
         ok &= expect(primaryLastErrorRestored,
                      "restores the primary thread's independent LastErrorValue");
-        ok &= expect(childTebReleased,
-                     "releases the child TEB when the thread terminates");
+        ok &= expect(childTebRecordReleased,
+                     "removes the child TEB from the thread map at termination");
+        ok &= expect(childTebPageUnmapped,
+                     "unmaps the child TEB page at termination");
 
         const auto dynamicDll = makeExportingDll();
         std::uint32_t dynamicFileHandle = 0U;
