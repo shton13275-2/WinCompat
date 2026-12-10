@@ -639,6 +639,7 @@ int main() {
             "rejects ExceptionContinueExecution during unwind without unlinking frames");
     }
 
+    std::uint32_t collidedUnwindHead = 0U;
     // A collided unwind redirects the cursor to a frame already covered
     // by a nested unwind. The callback for the skipped frame must not run twice.
     const std::array<std::uint8_t, 19U> collidedUnwindHandler{
@@ -675,8 +676,8 @@ int main() {
             collidedExecution.collidedUnwindRestarts == 1U &&
             memory.read32(
                 teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
-                unwindHead) &&
-            unwindHead == thirdFrame &&
+                collidedUnwindHead) &&
+            collidedUnwindHead == thirdFrame &&
             handlerStack.stackPointer() == handlerStack.top(),
         "honors one validated collided-unwind cursor redirect and commits the original bounded target");
 
@@ -708,8 +709,8 @@ int main() {
                     invalidDispatcherState &&
             memory.read32(
                 teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
-                unwindHead) &&
-            unwindHead == firstFrame &&
+                collidedUnwindHead) &&
+            collidedUnwindHead == firstFrame &&
             handlerStack.stackPointer() == handlerStack.top(),
         "rejects a collided-unwind pointer outside the planned frame range without unlinking registrations");
 
