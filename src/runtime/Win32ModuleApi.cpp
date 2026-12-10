@@ -1230,6 +1230,23 @@ std::size_t GuestModuleManager::loadedModuleCount() const noexcept {
     return modules_.size();
 }
 
+std::vector<GuestLoadedModuleInfo32>
+GuestModuleManager::snapshotLoadedModules() const {
+    std::vector<GuestLoadedModuleInfo32> snapshot;
+    snapshot.reserve(modules_.size());
+    for (const auto& module : modules_) {
+        snapshot.push_back(GuestLoadedModuleInfo32{
+            module.name,
+            module.path,
+            module.image.imageBase,
+            module.image.hasEntryPoint ? module.image.entryPoint : 0U,
+            module.metadata.sizeOfImage
+        });
+    }
+    return snapshot;
+}
+
+
 Win32ApiInstallResult registerModuleWin32Apis(
     ApiRegistry& registry,
     GuestApiDispatcher& dispatcher,
