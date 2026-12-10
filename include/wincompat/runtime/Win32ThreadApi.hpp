@@ -19,6 +19,7 @@ inline constexpr std::uint32_t kWaitIoCompletion = 0x000000C0U;
 inline constexpr std::uint32_t kWaitMaximumObjects = 64U;
 inline constexpr std::uint32_t kErrorNotSupported = 50U;
 inline constexpr std::uint32_t kThreadErrorNoAccess = 998U;
+inline constexpr std::uint32_t kThreadErrorNoMoreItems = 259U;
 
 // Adds the thread-control APIs. CloseHandle remains the shared handle API
 // registered by registerFileWin32Apis; pass the same scheduler there so it
