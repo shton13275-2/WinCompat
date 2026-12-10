@@ -503,15 +503,29 @@ int main() {
                      "loads a main executable for process-runtime integration");
 
         wincompat::runtime::VirtualFileSystem fileSystem(1024U * 1024U);
-        const wincompat::runtime::GuestCodeRegion32 codeRegion{
-            0x00401000U, 0x200U};
+        constexpr std::uint32_t childRoutineBase = 0x00800000U;
+        constexpr std::uint32_t childRoutineSize = 20U;
+        constexpr std::uint32_t threadApiIat = 0x00801000U;
+        const std::array<wincompat::runtime::GuestCodeRegion32, 2U>
+            codeRegions{{
+                {0x00401000U, 0x200U},
+                {childRoutineBase, childRoutineSize}
+            }};
+        ok &= expect(
+            process.memory().map(
+                childRoutineBase, 0x1000U,
+                wincompat::cpu::MemoryPermissions{true, true, false}) &&
+                process.memory().map(
+                    threadApiIat, 0x1000U,
+                    wincompat::cpu::MemoryPermissions{true, true, false}),
+            "maps isolated guest code and IAT pages for the child thread test");
         wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
         runtimeOptions.processId = 4242U;
         runtimeOptions.primaryThreadId = 77U;
         wincompat::runtime::GuestProcessRuntime32 runtime(
             process.memory(), *process.primaryStack(), fileSystem,
             std::span<const wincompat::runtime::GuestCodeRegion32>(
-                &codeRegion, 1U),
+                codeRegions.data(), codeRegions.size()),
             runtimeOptions);
 
         ok &= expect(runtime.initialize(),
@@ -671,7 +685,6 @@ int main() {
             "kernel32.dll", setLastErrorSymbol);
         const auto getLastError = runtime.apiRegistry().resolve(
             "kernel32.dll", getLastErrorSymbol);
-        constexpr std::uint32_t threadApiIat = 0x5000U;
         constexpr std::array<std::uint8_t, 20U> threadRoutine{{
             0x68U, 0x37U, 0x00U, 0x00U, 0x00U,         // push 55
             0xFFU, 0x15U, 0x00U, 0x50U, 0x00U, 0x00U,  // call [SetLastError]
@@ -681,16 +694,10 @@ int main() {
         ok &= expect(
             setLastError.status == wincompat::runtime::ApiLookupStatus::found &&
                 getLastError.status == wincompat::runtime::ApiLookupStatus::found &&
+                process.memory().writeBytes(childRoutineBase, threadRoutine) &&
                 process.memory().protect(
-                    0x00401000U, 0x200U,
-                    wincompat::cpu::MemoryPermissions{true, true, false}) &&
-                process.memory().writeBytes(0x00401000U, threadRoutine) &&
-                process.memory().protect(
-                    0x00401000U, 0x200U,
+                    childRoutineBase, 0x1000U,
                     wincompat::cpu::MemoryPermissions{true, false, true}) &&
-                process.memory().map(
-                    threadApiIat, 8U,
-                    wincompat::cpu::MemoryPermissions{true, true, false}) &&
                 process.memory().write32(
                     threadApiIat, setLastError.guestAddress) &&
                 process.memory().write32(
