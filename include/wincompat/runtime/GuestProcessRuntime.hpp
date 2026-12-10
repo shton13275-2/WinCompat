@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <span>
 #include <string>
@@ -197,6 +198,7 @@ private:
     [[nodiscard]] bool runMainTlsCallbacks(
         GuestProcessAddressSpace32& addressSpace,
         std::uint32_t reason,
+        std::uint32_t threadId,
         std::uint32_t& error);
 
     GuestProcessRuntimeOptions32 options_;
@@ -215,6 +217,7 @@ private:
     GuestModuleManager moduleManager_;
 
     GuestProcessEnvironment32 processEnvironment_;
+    GuestProcessAddressSpace32* mainExecutableAddressSpace_{nullptr};
     GuestLoaderModule32 mainExecutableLoaderModule_{};
     bool mainExecutableLoaderModuleSet_{false};
     std::uint32_t loaderDataRefreshError_{0U};
@@ -226,6 +229,7 @@ private:
     bool mainExecutionAttempted_{false};
     std::size_t mainTlsAttachedCallbackCount_{0U};
     std::size_t mainTlsDetachedCallbackCount_{0U};
+    std::unordered_set<std::uint32_t> mainTlsAttachedThreads_;
     bool mainTlsCallbacksInitialized_{false};
 };
 
