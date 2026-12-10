@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -269,6 +270,87 @@ int main() {
                 !memory.canExecute(
                     ldrAddress, environment.loaderDataSize()),
             "stores module image metadata, UTF-16 names and a pinned EXE load count");
+
+        const auto originalLoaderAddress = environment.loaderDataAddress();
+        std::vector<wincompat::runtime::GuestLoaderModule32> expandedModules;
+        expandedModules.reserve(21U);
+        expandedModules.push_back({
+            "Demo.exe", "C:\\Apps\\Demo.exe",
+            0x00400000U, 0x00401000U, 0x8000U, true
+        });
+        const std::string longDirectory(180U, 'x');
+        for (std::size_t index = 0U; index < 20U; ++index) {
+            const auto baseName = "dynamic" + std::to_string(index) + ".dll";
+            const auto fullName =
+                "C:\\Apps\\" + longDirectory + "\\" + baseName;
+            const auto imageBase = 0x11000000U +
+                static_cast<std::uint32_t>(index) * 0x10000U;
+            expandedModules.push_back({
+                baseName, fullName, imageBase, imageBase + 0x1000U,
+                0x5000U, false
+            });
+        }
+        ok &= expect(
+            environment.refreshLoaderData(expandedModules, error) &&
+                error == 0U &&
+                environment.loaderDataAddress() != originalLoaderAddress &&
+                environment.loaderDataSize() > 0x1000U,
+            "relocates and grows loader data when a larger DLL set no longer fits");
+        std::uint32_t refreshedPebLoader = 0U;
+        std::uint32_t refreshedLoadHead = 0U;
+        const auto refreshedMainEntry = environment.loaderDataAddress() +
+            wincompat::runtime::kGuestPebLdrData32Length;
+        std::uint32_t refreshedFirstDllEntry = 0U;
+        std::uint32_t refreshedMainBase = 0U;
+        std::uint32_t refreshedDllBase = 0U;
+        ok &= expect(
+            memory.read32(
+                environment.pebAddress() +
+                    wincompat::runtime::kGuestPeb32LoaderDataOffset,
+                refreshedPebLoader) &&
+                refreshedPebLoader == environment.loaderDataAddress() &&
+                memory.read32(
+                    refreshedPebLoader +
+                        wincompat::runtime::kGuestLdrData32InLoadOrderOffset,
+                    refreshedLoadHead) &&
+                refreshedLoadHead == refreshedPebLoader +
+                    wincompat::runtime::kGuestLdrData32Length &&
+                memory.read32(refreshedLoadHead, refreshedFirstDllEntry) &&
+                refreshedFirstDllEntry == refreshedMainEntry +
+                    wincompat::runtime::kGuestLdrDataTableEntry32Size &&
+                memory.read32(refreshedLoadHead + 0x18U, refreshedMainBase) &&
+                refreshedMainBase == 0x00400000U &&
+                memory.read32(
+                    refreshedFirstDllEntry + 0x18U, refreshedDllBase) &&
+                refreshedDllBase == 0x11000000U &&
+                !memory.canExecute(
+                    refreshedPebLoader, environment.loaderDataSize()),
+            "publishes relocated pointers and preserves non-executable module lists");
+
+        const std::array<wincompat::runtime::GuestLoaderModule32, 1U>
+            mainOnlyModules{{
+                {"Demo.exe", "C:\\Apps\\Demo.exe",
+                 0x00400000U, 0x00401000U, 0x8000U, true}
+            }};
+        std::uint32_t singleEntryForward = 0U;
+        std::uint32_t emptyInitForward = 0U;
+        ok &= expect(
+            environment.refreshLoaderData(mainOnlyModules, error) &&
+                error == 0U &&
+                memory.read32(
+                    environment.loaderDataAddress() +
+                        wincompat::runtime::kGuestLdrData32InLoadOrderOffset,
+                    refreshedLoadHead) &&
+                memory.read32(refreshedLoadHead, singleEntryForward) &&
+                singleEntryForward == refreshedLoadHead +
+                    wincompat::runtime::kGuestLdrData32InLoadOrderOffset &&
+                memory.read32(
+                    environment.loaderDataAddress() +
+                        wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
+                    emptyInitForward) &&
+                emptyInitForward == environment.loaderDataAddress() +
+                    wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
+            "removes unloaded DLLs from the load and initialization lists");
 
         ok &= expect(
             environment.initialize(
