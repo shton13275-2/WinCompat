@@ -548,6 +548,12 @@ int main() {
         const auto bindingPeb = runtime.processEnvironment().pebAddress();
         const auto primaryTeb =
             runtime.processEnvironment().primaryTebAddress();
+        wincompat::cpu::CpuState32 primaryCpuState{};
+        ok &= expect(
+            runtime.prepareCpuStateForCurrentThread(primaryCpuState) &&
+                primaryCpuState.fsBase == primaryTeb &&
+                runtime.threadScheduler().threadFsBase(77U) == primaryTeb,
+            "prepares the primary CPU state with its mapped TEB as the FS base");
         const auto processParameters =
             runtime.processEnvironment().processParametersAddress();
         std::uint32_t pebImageBase = 0U;
@@ -751,8 +757,10 @@ int main() {
                 process.memory().read32(
                     childTebAddress + wincompat::runtime::kGuestTeb32StackLimitOffset,
                     childTebStackLimit) &&
-                childTebStackBase > childTebStackLimit,
-            "records the child's unique ID and private stack bounds in its TEB");
+                childTebStackBase > childTebStackLimit &&
+                runtime.threadScheduler().threadFsBase(childThreadHandle) ==
+                    childTebAddress,
+            "records the child's unique ID, stack bounds, and TEB-based FS register");
 
         const auto childStep = runtime.threadScheduler().runNextQuantum(100U);
         wincompat::runtime::GuestThreadInfo32 childThreadInfo{};
