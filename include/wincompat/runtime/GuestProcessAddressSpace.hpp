@@ -10,9 +10,13 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wincompat::runtime {
+
+class GuestModuleManager;
+class VirtualFileSystem;
 
 struct GuestProcessAddressSpaceOptions32 {
     std::size_t memoryCapacityBytes{16U * 1024U * 1024U};
@@ -46,6 +50,21 @@ public:
     // this process. A failed bind leaves the IAT unchanged and may be retried.
     [[nodiscard]] ImportBindResult bindImports(const ApiRegistry& registry);
 
+    // Loads each DLL named by the main executable's import table. The
+    // executable's virtual folder is searched before the virtual root.
+    // GuestModuleManager recursively loads each imported DLL's dependencies.
+    [[nodiscard]] ImportBindResult loadDependenciesAndBindImports(
+        VirtualFileSystem& fileSystem,
+        GuestModuleManager& moduleManager,
+        std::string_view executablePath,
+        const ApiRegistry& registry);
+
+    // Releases explicit DLL references acquired by the dependency loader.
+    // Call during process teardown while the module manager is still alive.
+    [[nodiscard]] bool releaseImportedDependencies(
+        GuestModuleManager& moduleManager,
+        std::uint32_t& error);
+
     [[nodiscard]] bool ready() const noexcept;
     [[nodiscard]] bool executionReady() const noexcept;
     [[nodiscard]] bool importsBound() const noexcept;
@@ -72,6 +91,9 @@ private:
     bool loadAttempted_{false};
     bool importsBound_{false};
     std::size_t boundImportCount_{0U};
+    std::vector<std::uint32_t> importedModuleHandles_;
+    bool dependenciesLoadedAndBound_{false};
+    bool dependencyReleaseCompleted_{false};
 };
 
 } // namespace wincompat::runtime
