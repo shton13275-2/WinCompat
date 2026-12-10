@@ -18,6 +18,18 @@ bool expect(bool condition, const char* message) {
     return condition;
 }
 
+std::uint16_t readU16(
+    const Memory32& memory, std::uint32_t address) {
+    std::uint8_t low = 0U;
+    std::uint8_t high = 0U;
+    if (!memory.read8(address, low) || !memory.read8(address + 1U, high)) {
+        return 0U;
+    }
+    return static_cast<std::uint16_t>(low) |
+        static_cast<std::uint16_t>(
+            static_cast<std::uint16_t>(high) << 8U);
+}
+
 } // namespace
 
 int main() {
@@ -31,11 +43,14 @@ int main() {
         GuestProcessEnvironment32 environment(memory);
         std::uint32_t error = 0U;
         ok &= expect(environment.initialize(
-                         0x00400000U, 1234U, 55U, stack, error) &&
+                         0x00400000U, 1234U, 55U, stack,
+                         "C:\\Apps\\Demo.exe",
+                         "\\"C:\\Apps\\Demo.exe\\" --self-test",
+                         "C:\\Apps", error) &&
                          error == 0U && environment.initialized(),
-                     "maps and initializes the x86 PEB and primary TEB");
-        ok &= expect(memory.regionCount() == initialRegionCount + 2U,
-                     "maps PEB and TEB as two separate guest pages");
+                     "maps and initializes the x86 PEB, primary TEB and process parameters");
+        ok &= expect(memory.regionCount() == initialRegionCount + 3U,
+                     "maps PEB, TEB and process parameters as separate guest pages");
 
         std::uint32_t imageBase = 0U;
         std::uint32_t self = 0U;
@@ -81,16 +96,96 @@ int main() {
                     stackLimit) &&
                 stackLimit == stack.base(),
             "stores image, process, thread, self, PEB and stack pointers");
+        const auto processParameters =
+            environment.processParametersAddress();
+        std::uint32_t pebParameters = 0U;
+        std::uint32_t processParameterMaximumLength = 0U;
+        std::uint32_t processParameterLength = 0U;
+        std::uint32_t processParameterFlags = 0U;
+        std::uint32_t currentDirectoryBuffer = 0U;
+        std::uint32_t imagePathBuffer = 0U;
+        std::uint32_t commandLineBuffer = 0U;
+        std::uint32_t environmentBuffer = 0U;
+        std::uint32_t emptyEnvironment = 1U;
+        std::uint8_t firstImagePathCharacter = 0U;
+        std::uint8_t firstCommandLineCharacter = 0U;
+        std::uint8_t firstCurrentDirectoryCharacter = 0U;
         ok &= expect(
-            environment.initialize(0x00400000U, 1234U, 55U, stack, error),
-            "allows idempotent initialization with matching process identity");
+            processParameters != 0U &&
+                memory.read32(
+                    environment.pebAddress() +
+                        wincompat::runtime::kGuestPeb32ProcessParametersOffset,
+                    pebParameters) &&
+                pebParameters == processParameters &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32MaximumLengthOffset,
+                    processParameterMaximumLength) &&
+                processParameterMaximumLength ==
+                    wincompat::runtime::kGuestEnvironmentPageSize32 &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32LengthOffset,
+                    processParameterLength) &&
+                processParameterLength >=
+                    wincompat::runtime::kGuestProcessParameters32FixedSize &&
+                processParameterLength <= processParameterMaximumLength &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32FlagsOffset,
+                    processParameterFlags) &&
+                processParameterFlags ==
+                    wincompat::runtime::kGuestProcessParameters32Normalized &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CurrentDirectoryOffset +
+                        wincompat::runtime::kGuestUnicodeString32BufferOffset,
+                    currentDirectoryBuffer) &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset +
+                        wincompat::runtime::kGuestUnicodeString32BufferOffset,
+                    imagePathBuffer) &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset +
+                        wincompat::runtime::kGuestUnicodeString32BufferOffset,
+                    commandLineBuffer) &&
+                memory.read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
+                    environmentBuffer) &&
+                memory.read32(environmentBuffer, emptyEnvironment) &&
+                emptyEnvironment == 0U &&
+                memory.read8(currentDirectoryBuffer,
+                             firstCurrentDirectoryCharacter) &&
+                firstCurrentDirectoryCharacter == 'C' &&
+                memory.read8(imagePathBuffer, firstImagePathCharacter) &&
+                firstImagePathCharacter == 'C' &&
+                memory.read8(commandLineBuffer, firstCommandLineCharacter) &&
+                firstCommandLineCharacter == '"' &&
+                readU16(memory,
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32ImagePathOffset) == 32U &&
+                readU16(memory,
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset) != 0U,
+            "stores normalized process parameters and absolute UTF-16 string pointers");
+
+        ok &= expect(
+            environment.initialize(
+                0x00400000U, 1234U, 55U, stack,
+                "C:\\Apps\\Demo.exe",
+                "\\"C:\\Apps\\Demo.exe\\" --self-test",
+                "C:\\Apps", error),
+            "allows idempotent initialization with matching process identity and strings");
         ok &= expect(
             !environment.initialize(0x00500000U, 1234U, 55U, stack, error) &&
                 error == 87U,
             "rejects reinitialization with a different image identity");
     }
     ok &= expect(memory.regionCount() == initialRegionCount,
-                 "unmaps both environment pages when the owner is destroyed");
+                 "unmaps the PEB, TEB and process-parameters pages when the owner is destroyed");
 
     {
         GuestProcessEnvironmentOptions32 collisionOptions{};
