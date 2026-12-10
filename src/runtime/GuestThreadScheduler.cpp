@@ -289,6 +289,9 @@ void GuestThreadScheduler32::notifyCurrentThreadChanged() noexcept {
 
 void GuestThreadScheduler32::notifyThreadTerminated(
     std::uint32_t threadId) noexcept {
+    // TLS belongs to the thread, not its handle. Drop it as soon as the
+    // execution context terminates even when the guest still holds a handle.
+    tlsValuesByThread_.erase(threadId);
     if (!threadTerminatedCallback_) {
         return;
     }
@@ -1037,6 +1040,89 @@ bool GuestThreadScheduler32::closeThread(
         releaseStack(*thread);
     }
     return true;
+}
+
+bool GuestThreadScheduler32::allocateTlsIndex(
+    std::uint32_t& index) noexcept {
+    index = kGuestTlsOutOfIndexes;
+    for (std::size_t slot = 0U; slot < tlsIndexAllocated_.size(); ++slot) {
+        if (!tlsIndexAllocated_[slot]) {
+            tlsIndexAllocated_[slot] = true;
+            index = static_cast<std::uint32_t>(slot);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GuestThreadScheduler32::freeTlsIndex(
+    std::uint32_t index) noexcept {
+    if (index >= tlsIndexAllocated_.size() || !tlsIndexAllocated_[index]) {
+        return false;
+    }
+    tlsIndexAllocated_[index] = false;
+    for (auto& [threadId, values] : tlsValuesByThread_) {
+        const auto found = values.find(index);
+        if (found == values.end()) {
+            continue;
+        }
+        if (tlsValueChangedCallback_) {
+            try {
+                tlsValueChangedCallback_(threadId, index, 0U);
+            } catch (...) {
+                // TLS release must not unwind through a guest API.
+            }
+        }
+        values.erase(found);
+    }
+    return true;
+}
+
+bool GuestThreadScheduler32::getTlsValue(
+    std::uint32_t index, std::uint32_t& value) const noexcept {
+    value = 0U;
+    if (index >= tlsIndexAllocated_.size() || !tlsIndexAllocated_[index]) {
+        return false;
+    }
+    const auto thread = tlsValuesByThread_.find(currentThreadId_);
+    if (thread == tlsValuesByThread_.end()) {
+        return true;
+    }
+    const auto found = thread->second.find(index);
+    if (found != thread->second.end()) {
+        value = found->second;
+    }
+    return true;
+}
+
+bool GuestThreadScheduler32::setTlsValue(
+    std::uint32_t index, std::uint32_t value) noexcept {
+    if (index >= tlsIndexAllocated_.size() || !tlsIndexAllocated_[index]) {
+        return false;
+    }
+    try {
+        auto& values = tlsValuesByThread_[currentThreadId_];
+        if (value == 0U) {
+            values.erase(index);
+        } else {
+            values[index] = value;
+        }
+    } catch (...) {
+        return false;
+    }
+    if (tlsValueChangedCallback_) {
+        try {
+            tlsValueChangedCallback_(currentThreadId_, index, value);
+        } catch (...) {
+            // Guest TLS storage remains valid even if the TEB mirror fails.
+        }
+    }
+    return true;
+}
+
+void GuestThreadScheduler32::setTlsValueChangedCallback(
+    std::function<void(std::uint32_t, std::uint32_t, std::uint32_t)> callback) {
+    tlsValueChangedCallback_ = std::move(callback);
 }
 
 std::uint32_t GuestThreadScheduler32::currentThreadId() const noexcept {
