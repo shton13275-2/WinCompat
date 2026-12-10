@@ -301,6 +301,14 @@ bool VirtualFileSystem::createFile(
     try {
         auto file = files_.find(normalized);
         const bool existed = file != files_.end();
+        if (existed && (desiredAccess & kGenericWrite) != 0U) {
+            const auto storedAttributes = attributes_.find(normalized);
+            if (storedAttributes != attributes_.end() &&
+                (storedAttributes->second & kFileAttributeReadOnly) != 0U) {
+                error = kErrorAccessDenied;
+                return false;
+            }
+        }
 
         switch (creationDisposition) {
         case kCreateNew:
@@ -418,6 +426,12 @@ bool VirtualFileSystem::writeFile(
     const auto file = files_.find(open->second.path);
     if (file == files_.end()) {
         error = kErrorFileNotFound;
+        return false;
+    }
+    const auto storedAttributes = attributes_.find(open->second.path);
+    if (storedAttributes != attributes_.end() &&
+        (storedAttributes->second & kFileAttributeReadOnly) != 0U) {
+        error = kErrorAccessDenied;
         return false;
     }
 
@@ -568,6 +582,63 @@ bool VirtualFileSystem::readWholeFile(
     }
 }
 
+
+bool VirtualFileSystem::getFileAttributes(
+    std::string_view path,
+    std::uint32_t& attributes,
+    std::uint32_t& error) const noexcept {
+    attributes = kInvalidFileAttributes;
+    error = 0U;
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (files_.find(normalized) == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    const auto stored = attributes_.find(normalized);
+    attributes = stored == attributes_.end()
+        ? kFileAttributeArchive
+        : stored->second;
+    return true;
+}
+
+bool VirtualFileSystem::setFileAttributes(
+    std::string_view path,
+    std::uint32_t attributes,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    constexpr std::uint32_t kSupportedAttributes =
+        kFileAttributeReadOnly | kFileAttributeHidden |
+        kFileAttributeSystem | kFileAttributeArchive |
+        kFileAttributeNormal | kFileAttributeTemporary;
+    if (attributes == 0U || (attributes & ~kSupportedAttributes) != 0U ||
+        ((attributes & kFileAttributeNormal) != 0U &&
+         attributes != kFileAttributeNormal)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+
+    std::string normalized;
+    if (!normalizePath(path, normalized)) {
+        error = kWin32ErrorInvalidParameter;
+        return false;
+    }
+    if (files_.find(normalized) == files_.end()) {
+        error = kErrorFileNotFound;
+        return false;
+    }
+    try {
+        attributes_[normalized] = attributes;
+        return true;
+    } catch (...) {
+        error = 8U; // ERROR_NOT_ENOUGH_MEMORY
+        return false;
+    }
+}
+
 std::size_t VirtualFileSystem::fileCount() const noexcept {
     return files_.size();
 }
@@ -597,7 +668,9 @@ Win32ApiInstallResult registerFileWin32Apis(
 
     constexpr std::array<const char*, kFileWin32ApiCount> names{
         "CreateFileA", "CreateFileW", "ReadFile", "WriteFile",
-        "CloseHandle", "GetFileSize", "SetFilePointer"
+        "CloseHandle", "GetFileSize", "SetFilePointer",
+        "GetFileAttributesA", "GetFileAttributesW",
+        "SetFileAttributesA", "SetFileAttributesW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -691,6 +764,72 @@ Win32ApiInstallResult registerFileWin32Apis(
     };
     const auto createFileA = makeCreateFile(false);
     const auto createFileW = makeCreateFile(true);
+
+
+    const auto makeGetFileAttributes = [&fileSystem, &environment](bool wide) {
+        return [&fileSystem, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t pathAddress = 0U;
+            if (!readArgument(guestMemory, stack, 0U, pathAddress)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, kInvalidFileAttributes);
+                return true;
+            }
+            std::string path;
+            const bool pathRead = wide
+                ? readGuestWideString(guestMemory, pathAddress, path)
+                : readGuestAnsiString(guestMemory, pathAddress, path);
+            if (!pathRead) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, kInvalidFileAttributes);
+                return true;
+            }
+            std::uint32_t attributes = kInvalidFileAttributes;
+            std::uint32_t error = 0U;
+            if (!fileSystem.getFileAttributes(path, attributes, error)) {
+                environment.setLastError(error);
+                setEax(state, kInvalidFileAttributes);
+                return true;
+            }
+            setEax(state, attributes);
+            return true;
+        };
+    };
+    const auto getFileAttributesA = makeGetFileAttributes(false);
+    const auto getFileAttributesW = makeGetFileAttributes(true);
+
+    const auto makeSetFileAttributes = [&fileSystem, &environment](bool wide) {
+        return [&fileSystem, &environment, wide](
+            CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+            std::uint32_t pathAddress = 0U;
+            std::uint32_t attributes = 0U;
+            if (!readArgument(guestMemory, stack, 0U, pathAddress) ||
+                !readArgument(guestMemory, stack, 1U, attributes)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            std::string path;
+            const bool pathRead = wide
+                ? readGuestWideString(guestMemory, pathAddress, path)
+                : readGuestAnsiString(guestMemory, pathAddress, path);
+            if (!pathRead) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(state, 0U);
+                return true;
+            }
+            std::uint32_t error = 0U;
+            if (!fileSystem.setFileAttributes(path, attributes, error)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
+            setEax(state, 1U);
+            return true;
+        };
+    };
+    const auto setFileAttributesA = makeSetFileAttributes(false);
+    const auto setFileAttributesW = makeSetFileAttributes(true);
 
     const auto readFile = [&fileSystem, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
@@ -922,7 +1061,11 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"WriteFile", 20U, writeFile},
         {"CloseHandle", 4U, closeHandle},
         {"GetFileSize", 8U, getFileSize},
-        {"SetFilePointer", 16U, setFilePointer}
+        {"SetFilePointer", 16U, setFilePointer},
+        {"GetFileAttributesA", 4U, getFileAttributesA},
+        {"GetFileAttributesW", 4U, getFileAttributesW},
+        {"SetFileAttributesA", 8U, setFileAttributesA},
+        {"SetFileAttributesW", 8U, setFileAttributesW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

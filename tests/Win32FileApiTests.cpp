@@ -116,8 +116,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 7U,
-                 "installs six file APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 11U,
+                 "installs file I/O and file-attribute APIs");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -127,8 +127,18 @@ int main() {
     const auto getFileSize = resolve(registry, "kernel32.dll", "GetFileSize");
     const auto setFilePointer =
         resolve(registry, "kernel32.dll", "SetFilePointer");
+    const auto getFileAttributesA =
+        resolve(registry, "kernel32.dll", "GetFileAttributesA");
+    const auto getFileAttributesW =
+        resolve(registry, "kernel32.dll", "GetFileAttributesW");
+    const auto setFileAttributesA =
+        resolve(registry, "kernel32.dll", "SetFileAttributesA");
+    const auto setFileAttributesW =
+        resolve(registry, "kernel32.dll", "SetFileAttributesW");
     ok &= expect(createFile && createFileW && readFile && writeFile &&
-                     closeHandle && getFileSize && setFilePointer,
+                     closeHandle && getFileSize && setFilePointer &&
+                     getFileAttributesA && getFileAttributesW &&
+                     setFileAttributesA && setFileAttributesW,
                  "registers file APIs in kernel32 and kernelbase");
 
     const char path[] = "C:\\Data\\Test.txt";
@@ -167,6 +177,40 @@ int main() {
     ok &= expect(memory.read32(kBytesRead, byteCount) &&
                      byteCount == payload.size(),
                  "WriteFile reports the number of bytes written");
+
+    result = invoke(memory, stack, dispatcher, getFileAttributesA, {kPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kFileAttributeArchive,
+                 "GetFileAttributesA reports the default archive attribute");
+    result = invoke(
+        memory, stack, dispatcher, setFileAttributesA,
+        {kPath, runtime::kFileAttributeReadOnly |
+                   runtime::kFileAttributeHidden});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetFileAttributesA updates file metadata");
+    result = invoke(memory, stack, dispatcher, getFileAttributesA, {kPath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         (runtime::kFileAttributeReadOnly |
+                          runtime::kFileAttributeHidden),
+                 "GetFileAttributesA returns updated flags");
+    result = invoke(
+        memory, stack, dispatcher, writeFile,
+        {handle, kWriteBuffer, 1U, kBytesRead, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorAccessDenied,
+                 "read-only attributes prevent writes to an open file handle");
+    result = invoke(
+        memory, stack, dispatcher, setFileAttributesA,
+        {kPath, runtime::kFileAttributeArchive});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetFileAttributesA can clear read-only state");
+
+
 
     result = invoke(
         memory, stack, dispatcher, getFileSize, {handle, kBytesHigh});
@@ -304,6 +348,33 @@ int main() {
     ok &= expect(result.completed() &&
                      reg(result.state, cpu::Register32::eax) == 1U,
                  "WriteFile writes data to a file created through CreateFileW");
+
+    result = invoke(memory, stack, dispatcher, getFileAttributesW, {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         runtime::kFileAttributeArchive,
+                 "GetFileAttributesW resolves Unicode file paths");
+    result = invoke(
+        memory, stack, dispatcher, setFileAttributesW,
+        {kUnicodePath, runtime::kFileAttributeReadOnly |
+                       runtime::kFileAttributeTemporary});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetFileAttributesW updates metadata for a Unicode path");
+    result = invoke(memory, stack, dispatcher, getFileAttributesW, {kUnicodePath});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) ==
+                         (runtime::kFileAttributeReadOnly |
+                          runtime::kFileAttributeTemporary),
+                 "GetFileAttributesW returns Unicode path metadata");
+    result = invoke(
+        memory, stack, dispatcher, setFileAttributesW,
+        {kUnicodePath, runtime::kFileAttributeArchive});
+    ok &= expect(result.completed() &&
+                     reg(result.state, cpu::Register32::eax) == 1U,
+                 "SetFileAttributesW restores writable file attributes");
+
+
 
     std::vector<std::uint8_t> unicodeFileBytes;
     std::string normalizedUnicodePath;

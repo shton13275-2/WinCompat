@@ -30,13 +30,20 @@ inline constexpr std::uint32_t kFileCurrent = 1U;
 inline constexpr std::uint32_t kFileEnd = 2U;
 
 inline constexpr std::uint32_t kInvalidFileHandle = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kInvalidFileAttributes = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kFileAttributeReadOnly = 0x00000001U;
+inline constexpr std::uint32_t kFileAttributeHidden = 0x00000002U;
+inline constexpr std::uint32_t kFileAttributeSystem = 0x00000004U;
+inline constexpr std::uint32_t kFileAttributeArchive = 0x00000020U;
+inline constexpr std::uint32_t kFileAttributeNormal = 0x00000080U;
+inline constexpr std::uint32_t kFileAttributeTemporary = 0x00000100U;
 inline constexpr std::uint32_t kErrorFileNotFound = 2U;
 inline constexpr std::uint32_t kErrorAccessDenied = 5U;
 inline constexpr std::uint32_t kErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kErrorFileExists = 80U;
 inline constexpr std::uint32_t kErrorAlreadyExists = 183U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
-inline constexpr std::size_t kFileWin32ApiCount = 7U;
+inline constexpr std::size_t kFileWin32ApiCount = 11U;
 
 // A bounded, in-memory file namespace for guest processes. Paths are
 // case-insensitive and never resolve to host filesystem paths.
@@ -85,6 +92,16 @@ public:
         std::vector<std::uint8_t>& bytes,
         std::string& normalizedPath) const noexcept;
 
+    [[nodiscard]] bool getFileAttributes(
+        std::string_view path,
+        std::uint32_t& attributes,
+        std::uint32_t& error) const noexcept;
+
+    [[nodiscard]] bool setFileAttributes(
+        std::string_view path,
+        std::uint32_t attributes,
+        std::uint32_t& error) noexcept;
+
     [[nodiscard]] std::size_t fileCount() const noexcept;
     [[nodiscard]] std::size_t openHandleCount() const noexcept;
 
@@ -104,6 +121,7 @@ private:
     std::size_t maximumFileBytes_;
     std::uint32_t nextHandle_{0x10000U};
     std::unordered_map<std::string, std::vector<std::uint8_t>> files_;
+    std::unordered_map<std::string, std::uint32_t> attributes_;
     std::unordered_map<std::uint32_t, OpenFile> handles_;
 };
 
