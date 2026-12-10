@@ -448,6 +448,7 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
             pebMapped_ = false;
         }
     }
+    processHeapAddress_ = 0U;
     initialized_ = false;
 }
 
@@ -493,6 +494,7 @@ bool GuestProcessEnvironment32::initialize(
     if (initialized_) {
         if (imageBase == imageBase_ && processId == processId_ &&
             primaryThreadId == primaryThreadId_ &&
+            processHeapAddress == processHeapAddress_ &&
             imagePath == imagePath_ &&
             effectiveCommandLine == commandLine_ &&
             effectiveCurrentDirectory == currentDirectory_) {
@@ -619,6 +621,7 @@ bool GuestProcessEnvironment32::initialize(
     imageBase_ = imageBase;
     processId_ = processId;
     primaryThreadId_ = primaryThreadId;
+    processHeapAddress_ = processHeapAddress;
     initialized_ = true;
     error_.clear();
     return true;
