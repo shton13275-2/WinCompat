@@ -476,9 +476,21 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                 environmentThreadSwitched = true;
                 const bool dllAttachSucceeded =
                     moduleManager_.notifyThreadAttached(threadId, error);
+                const bool mainTlsAttachSucceeded =
+                    dllAttachSucceeded && mainExecutableAddressSpace_ != nullptr &&
+                            mainTlsCallbacksInitialized_
+                        ? runMainTlsCallbacks(
+                              *mainExecutableAddressSpace_,
+                              kDllThreadAttach, threadId, error)
+                        : dllAttachSucceeded;
+                if (dllAttachSucceeded && !mainTlsAttachSucceeded) {
+                    // The DLL notifications were delivered first. Undo them
+                    // if the main EXE's TLS callbacks could not complete.
+                    moduleManager_.notifyThreadDetached(threadId);
+                }
                 environment_.setThreadId(previousThreadId);
                 environmentThreadSwitched = false;
-                if (!dllAttachSucceeded) {
+                if (!dllAttachSucceeded || !mainTlsAttachSucceeded) {
                     staticTlsManager_.releaseThread(threadId);
                     processEnvironment_.releaseThreadTeb(threadId);
                     environment_.releaseThreadContext(threadId);
@@ -506,6 +518,15 @@ GuestProcessRuntime32::GuestProcessRuntime32(
             // Process termination uses DLL_PROCESS_DETACH rather than
             // per-thread DLL_THREAD_DETACH notifications.
             if (!dispatcher_.processTerminationRequested()) {
+                if (mainExecutableAddressSpace_ != nullptr &&
+                    mainTlsCallbacksInitialized_) {
+                    std::uint32_t ignoredError = 0U;
+                    static_cast<void>(runMainTlsCallbacks(
+                        *mainExecutableAddressSpace_, kDllThreadDetach,
+                        threadId, ignoredError));
+                }
+                // Main EXE callbacks were attached after DLL callbacks, so
+                // detach the EXE first and DLLs second.
                 moduleManager_.notifyThreadDetached(threadId);
             }
             environment_.setThreadId(previousThreadId);
@@ -1265,7 +1286,8 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
         mainExecutionAttempted_ = true;
         std::uint32_t tlsCallbackError = 0U;
         if (!runMainTlsCallbacks(
-                addressSpace, kDllProcessAttach, tlsCallbackError)) {
+                addressSpace, kDllProcessAttach,
+                threadScheduler_.primaryThreadId(), tlsCallbackError)) {
             return failure(
                 initialState, cpu::StopReason::apiDispatchFailed,
                 "Main EXE TLS process-attach callback failed (Win32 error " +
@@ -1323,16 +1345,27 @@ bool GuestProcessRuntime32::releaseMainExecutableDependencies(
         error = kWin32ErrorInvalidParameter;
         return false;
     }
+    if (!mainTlsAttachedThreads_.empty()) {
+        error = kWin32ErrorBusy;
+        return false;
+    }
     if (!runMainTlsCallbacks(
-            addressSpace, kDllProcessDetach, error)) {
+            addressSpace, kDllProcessDetach,
+            threadScheduler_.primaryThreadId(), error)) {
         return false;
     }
     if (!addressSpace.releaseImportedDependencies(
             moduleManager_, error)) {
         return false;
     }
-    return staticTlsManager_.unregisterModule(
-        addressSpace.mainImage().imageBase, error);
+    if (!staticTlsManager_.unregisterModule(
+            addressSpace.mainImage().imageBase, error)) {
+        return false;
+    }
+    if (mainExecutableAddressSpace_ == &addressSpace) {
+        mainExecutableAddressSpace_ = nullptr;
+    }
+    return true;
 }
 
 bool GuestProcessRuntime32::initialized() const noexcept {
