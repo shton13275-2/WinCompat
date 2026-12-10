@@ -645,7 +645,11 @@ bool GuestProcessRuntime32::initialize() {
 
     if (!moduleManager_.configureDllEntryExecution(
             *primaryStack_, dispatcher_,
-            options_.dllEntryInstructionLimit)) {
+            options_.dllEntryInstructionLimit,
+            [this]() {
+                return processEnvironment_.threadTebAddress(
+                    threadScheduler_.currentThreadId());
+            })) {
         return fail("Could not configure bounded DLL entry-point execution");
     }
 
