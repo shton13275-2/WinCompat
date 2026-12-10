@@ -36,7 +36,7 @@ constexpr std::uint32_t kNormalThreadCode = 0x6000U;
 constexpr std::uint32_t kExitThreadCode = 0x6010U;
 constexpr std::uint32_t kSwitchThreadCode = 0x6020U;
 constexpr std::uint32_t kSleepExThreadCode = 0x6040U;
-constexpr std::uint32_t kApcCallbackCode = 0x6050U;
+constexpr std::uint32_t kApcCallbackCode = 0x6060U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
@@ -134,13 +134,13 @@ int main() {
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
     const std::vector<std::uint8_t> sleepExThreadCode{
-        0x6AU, 0x01U,                              // push TRUE (alertable)
+        0x68U, 0x01U, 0x00U, 0x00U, 0x00U,        // push TRUE (alertable)
         0x68U, 0xE8U, 0x03U, 0x00U, 0x00U,        // push 1000 ms
         0xFFU, 0x15U, 0x10U, 0x30U, 0x00U, 0x00U, // call [0x3010]
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
     const std::vector<std::uint8_t> apcCallbackCode{
-        0x6AU, 0x2AU,                              // push 42
+        0x68U, 0x2AU, 0x00U, 0x00U, 0x00U,        // push 42
         0xFFU, 0x15U, 0x14U, 0x30U, 0x00U, 0x00U, // call [0x3014]
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
