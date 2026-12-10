@@ -84,6 +84,11 @@ public:
         std::string_view currentDirectory,
         std::uint32_t& error);
 
+    // Copies the active thread's mapped TEB address into CpuState32.fsBase.
+    // Call this before entering guest execution for a process-owned CPU state.
+    [[nodiscard]] bool prepareCpuStateForCurrentThread(
+        cpu::CpuState32& state) const noexcept;
+
     // Releases the main executable's imported DLL references before this
     // runtime is destroyed.
     [[nodiscard]] bool releaseMainExecutableDependencies(
