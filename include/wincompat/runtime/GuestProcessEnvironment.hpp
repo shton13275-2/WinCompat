@@ -71,13 +71,15 @@ struct GuestProcessEnvironmentOptions32 {
     std::uint32_t pebAddress{0x7FFDE000U};
     std::uint32_t primaryTebAddress{0x7FFDD000U};
     std::uint32_t processParametersAddress{0x7FFDC000U};
+    std::uint32_t processHeapAddress{0x7FFDB000U};
 };
 
 // Minimal x86 process environment: a PEB, primary-thread TEB, normalized
 // RTL_USER_PROCESS_PARAMETERS prefix, and guest-visible module loader lists.
-// The lists are refreshed after successful dynamic DLL load/unload. Heap,
-// custom environment variables, TLS, child-thread TEBs,
-// and per-thread last-error synchronization remain out of scope.
+// The lists are refreshed after successful dynamic DLL load/unload. PEB.ProcessHeap
+// points to the runtime's opaque guest heap anchor, not a full RTL_HEAP layout.
+// Custom environment variables, TLS, child-thread TEBs, and per-thread last-error
+// synchronization remain out of scope.
 class GuestProcessEnvironment32 {
 public:
     explicit GuestProcessEnvironment32(
@@ -96,7 +98,8 @@ public:
         std::uint32_t processId,
         std::uint32_t primaryThreadId,
         const cpu::Stack32& primaryStack,
-        std::uint32_t& error);
+        std::uint32_t& error,
+        std::uint32_t processHeapAddress = 0U);
 
     [[nodiscard]] bool initialize(
         std::uint32_t imageBase,
@@ -106,7 +109,8 @@ public:
         std::string_view imagePath,
         std::string_view commandLine,
         std::string_view currentDirectory,
-        std::uint32_t& error);
+        std::uint32_t& error,
+        std::uint32_t processHeapAddress = 0U);
 
     // Builds PEB_LDR_DATA and three circular module lists from the initial
     // executable/DLL snapshot. The main executable is excluded from init order.
