@@ -301,5 +301,73 @@ int main() {
                      "does not count a failed PUSH imm8");
     }
 
+    {
+        Memory32 memory(128U);
+        Stack32 stack(memory, 0x8000U, 64U);
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::eax)] =
+            0x11111111U;
+        initial.registers[static_cast<std::size_t>(Register32::ecx)] =
+            0x22222222U;
+        initial.registers[static_cast<std::size_t>(Register32::edx)] =
+            0x33333333U;
+        initial.registers[static_cast<std::size_t>(Register32::ebx)] =
+            0x44444444U;
+        initial.registers[static_cast<std::size_t>(Register32::ebp)] =
+            0x55555555U;
+        initial.registers[static_cast<std::size_t>(Register32::esi)] =
+            0x66666666U;
+        initial.registers[static_cast<std::size_t>(Register32::edi)] =
+            0x77777777U;
+        const auto originalEsp = stack.stackPointer();
+        const std::vector<std::uint8_t> code{
+            0x60U,                                      // pushad
+            0xB8U, 0U, 0U, 0U, 0U,                    // mov eax,0
+            0xB9U, 0U, 0U, 0U, 0U,                    // mov ecx,0
+            0xBAU, 0U, 0U, 0U, 0U,                    // mov edx,0
+            0xBBU, 0U, 0U, 0U, 0U,                    // mov ebx,0
+            0xBDU, 0U, 0U, 0U, 0U,                    // mov ebp,0
+            0xBEU, 0U, 0U, 0U, 0U,                    // mov esi,0
+            0xBFU, 0U, 0U, 0U, 0U,                    // mov edi,0
+            0x61U                                      // popad
+        };
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.completed(),
+                     "supports PUSHAD and POPAD");
+        ok &= expect(reg(result.state, Register32::eax) == 0x11111111U &&
+                         reg(result.state, Register32::ecx) == 0x22222222U &&
+                         reg(result.state, Register32::edx) == 0x33333333U &&
+                         reg(result.state, Register32::ebx) == 0x44444444U &&
+                         reg(result.state, Register32::ebp) == 0x55555555U &&
+                         reg(result.state, Register32::esi) == 0x66666666U &&
+                         reg(result.state, Register32::edi) == 0x77777777U,
+                     "POPAD restores the saved general-purpose registers");
+        ok &= expect(reg(result.state, Register32::esp) == originalEsp &&
+                         stack.stackPointer() == originalEsp,
+                     "POPAD skips the saved ESP slot and restores stack depth");
+    }
+
+    {
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 32U);
+        const auto frameAddress = stack.stackPointer() - 8U;
+        constexpr std::uint32_t savedFramePointer = 0x12345678U;
+        ok &= expect(memory.write32(frameAddress, savedFramePointer),
+                     "writes a saved EBP value into the guest stack frame");
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::ebp)] =
+            frameAddress;
+        const std::vector<std::uint8_t> code{0xC9U}; // leave
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(result.completed(), "supports LEAVE");
+        ok &= expect(reg(result.state, Register32::ebp) == savedFramePointer,
+                     "LEAVE restores the caller frame pointer");
+        ok &= expect(reg(result.state, Register32::esp) == frameAddress + 4U &&
+                         stack.stackPointer() == frameAddress + 4U,
+                     "LEAVE moves ESP to EBP and pops the saved frame pointer");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
