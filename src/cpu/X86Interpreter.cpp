@@ -10,7 +10,13 @@ namespace wincompat::cpu {
 namespace {
 
 constexpr std::size_t kEax = static_cast<std::size_t>(Register32::eax);
+constexpr std::size_t kEcx = static_cast<std::size_t>(Register32::ecx);
+constexpr std::size_t kEdx = static_cast<std::size_t>(Register32::edx);
+constexpr std::size_t kEbx = static_cast<std::size_t>(Register32::ebx);
 constexpr std::size_t kEsp = static_cast<std::size_t>(Register32::esp);
+constexpr std::size_t kEbp = static_cast<std::size_t>(Register32::ebp);
+constexpr std::size_t kEsi = static_cast<std::size_t>(Register32::esi);
+constexpr std::size_t kEdi = static_cast<std::size_t>(Register32::edi);
 constexpr std::uint32_t kArithmeticFlags =
     flags::carry | flags::parity | flags::auxiliaryCarry |
     flags::zero | flags::sign | flags::overflow;
