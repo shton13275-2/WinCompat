@@ -255,5 +255,51 @@ int main() {
                      "never exceeds the instruction budget");
     }
 
+    {
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 16U);
+        const std::vector<std::uint8_t> code{
+            0x6AU, 0x7FU, // push +127 (sign-extended imm8)
+            0x5BU,        // pop ebx
+            0x6AU, 0x80U, // push -128 (sign-extended imm8)
+            0x58U         // pop eax
+        };
+        const auto result =
+            wincompat::cpu::run32(code, {}, memory, stack);
+        ok &= expect(result.completed(),
+                     "supports PUSH sign-extended imm8");
+        ok &= expect(reg(result.state, Register32::ebx) == 127U,
+                     "PUSH imm8 preserves positive values");
+        ok &= expect(reg(result.state, Register32::eax) == 0xFFFFFF80U,
+                     "PUSH imm8 sign-extends negative values to 32 bits");
+        ok &= expect(reg(result.state, Register32::esp) == stack.stackPointer(),
+                     "PUSH imm8 and POP keep ESP synchronized");
+    }
+
+    {
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 16U);
+        const std::vector<std::uint8_t> code{0x6AU};
+        const auto result =
+            wincompat::cpu::run32(code, {}, memory, stack);
+        ok &= expect(result.reason == StopReason::truncatedInstruction,
+                     "rejects a truncated PUSH imm8");
+    }
+
+    {
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 4U);
+        const std::vector<std::uint8_t> code{
+            0x6AU, 0x01U,
+            0x6AU, 0x02U
+        };
+        const auto result =
+            wincompat::cpu::run32(code, {}, memory, stack);
+        ok &= expect(result.reason == StopReason::stackFault,
+                     "rejects PUSH imm8 when the guest stack is full");
+        ok &= expect(result.instructionsExecuted == 1U,
+                     "does not count a failed PUSH imm8");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
