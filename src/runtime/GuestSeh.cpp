@@ -175,8 +175,10 @@ bool buildGuestAccessViolationPacket32(
     if (exceptionRecordAddress == 0U || contextAddress == 0U ||
         (exceptionRecordAddress & 3U) != 0U ||
         (contextAddress & 3U) != 0U ||
-        recordEnd > std::numeric_limits<std::uint32_t>::max() ||
-        contextEnd > std::numeric_limits<std::uint32_t>::max() ||
+        recordEnd > (static_cast<std::uint64_t>(
+                         std::numeric_limits<std::uint32_t>::max()) + 1U) ||
+        contextEnd > (static_cast<std::uint64_t>(
+                          std::numeric_limits<std::uint32_t>::max()) + 1U) ||
         rangesOverlap(
             exceptionRecordAddress, kGuestExceptionRecord32Size,
             contextAddress, kGuestContext32Size)) {
