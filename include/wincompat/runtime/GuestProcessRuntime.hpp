@@ -39,8 +39,9 @@ struct GuestProcessRuntimeOptions32 {
 
 // Owns the mutable Win32 runtime state belonging to one PE32 process. The
 // guest memory, primary stack, and virtual file system are supplied by the
-// process host; all API registries, dispatch handlers, managers, and child
-// thread state are private to this runtime instance.
+// process host; API registries, dispatch handlers, process managers, and
+// child-thread state are private to this runtime instance. The supplied VFS
+// may be shared, so its file namespace and open handles are host-owned.
 class GuestProcessRuntime32 {
 public:
     GuestProcessRuntime32(
