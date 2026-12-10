@@ -33,9 +33,11 @@ These are still emulator building blocks, not a complete Windows executable runt
 
 ## Process address-space foundation
 
-The runtime now has an initial `GuestProcessAddressSpace32` owner for one PE32 process image. Each instance owns a separate bounded `Memory32`, maps its main executable with the PE32 loader, and reserves an independent primary guest stack. The initial CPU state points at that process's own executable entry point and stack. Two processes may use the same guest virtual image and stack addresses without sharing the underlying memory. Address spaces are one-shot: each instance accepts only one executable load attempt, and malformed images, insufficient memory, or stack/image overlap prevent the process from becoming ready.
+The runtime now has a `GuestProcessAddressSpace32` owner for one PE32 process image. Each instance owns a separate bounded `Memory32`, maps its main executable with the PE32 loader, and reserves an independent primary guest stack. The initial CPU state points at that process's own executable entry point and stack. Two processes may use the same guest virtual image and stack addresses without sharing the underlying memory. Address spaces are one-shot: each instance accepts only one executable load attempt, and malformed images, insufficient memory, or stack/image overlap prevent the process from becoming ready.
 
-This is an address-space foundation only. It does not yet create a Windows process, resolve the main executable's imports, construct the PEB/TEB or process parameters, create a child scheduler, or execute a child entry point. `CreateProcessA/W` remains future work until those pieces can be assembled into a real child-process runtime.
+The address-space object retains the original executable bytes and can bind its main executable's PE32 import address table against a process-local `ApiRegistry`. Import binding is all-or-nothing: unresolved exports leave the IAT unchanged, and a caller may register the missing exports and retry. Successful binding is idempotent. The runtime distinguishes a mapped address space from an execution-ready image: `executionReady()` becomes true only after a valid executable entry point, primary stack, and successful import binding are all present. The imported guest thunk addresses must already be mapped executable memory in that same process address space.
+
+This is still a process-image foundation, not a complete Windows process. Automatic loading of the main EXE's imported DLLs, child-specific Win32 API thunk installation, PEB/TEB and process-parameter construction, child thread scheduling, process handles, and actual child entry-point execution remain future work. `CreateProcessA/W` is not yet implemented.
 
 ## Build
 
