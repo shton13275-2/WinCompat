@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 namespace wincompat::runtime {
 namespace {
@@ -17,6 +18,8 @@ constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
 constexpr std::uint32_t kErrorNoAccess = 998U;
 constexpr std::uint32_t kNoExceptionList = 0xFFFFFFFFU;
 constexpr std::uint32_t kProcessParametersStringOffset = 0x100U;
+constexpr std::size_t kMaximumLoaderModules = 129U;
+constexpr std::uint32_t kMaximumLoaderDataBytes = 1024U * 1024U;
 constexpr std::size_t kMaximumInputUtf8Bytes = 2048U;
 
 bool validPageAddress(std::uint32_t address) noexcept {
@@ -217,6 +220,196 @@ bool buildProcessParametersPage(
     return true;
 }
 
+bool buildLoaderDataBlob(
+    std::uint32_t guestBase,
+    std::span<const GuestLoaderModule32> modules,
+    std::vector<std::uint8_t>& blob,
+    std::uint32_t& mappedSize) {
+    struct EncodedModule {
+        std::vector<std::uint8_t> fullName;
+        std::vector<std::uint8_t> baseName;
+    };
+
+    if (modules.empty() || modules.size() > kMaximumLoaderModules ||
+        !modules.front().mainExecutable) {
+        return false;
+    }
+
+    std::vector<EncodedModule> encoded;
+    encoded.reserve(modules.size());
+    std::uint32_t mainCount = 0U;
+    std::uint64_t cursor = kGuestPebLdrData32Length +
+        static_cast<std::uint64_t>(modules.size()) *
+            kGuestLdrDataTableEntry32Size;
+
+    for (std::size_t index = 0U; index < modules.size(); ++index) {
+        const auto& module = modules[index];
+        if (module.imageBase == 0U || module.imageSize == 0U ||
+            module.baseName.empty() || module.fullName.empty() ||
+            module.baseName.size() > 260U || module.fullName.size() > 2048U ||
+            (index != 0U && module.mainExecutable)) {
+            return false;
+        }
+        if (module.mainExecutable) {
+            ++mainCount;
+        }
+        for (std::size_t previous = 0U; previous < index; ++previous) {
+            if (modules[previous].imageBase == module.imageBase) {
+                return false;
+            }
+        }
+
+        EncodedModule item{};
+        if (!encodeUtf8ToUtf16(module.fullName, item.fullName) ||
+            !encodeUtf8ToUtf16(module.baseName, item.baseName) ||
+            item.fullName.empty() || item.baseName.empty() ||
+            item.fullName.size() + 2U >
+                std::numeric_limits<std::uint16_t>::max() ||
+            item.baseName.size() + 2U >
+                std::numeric_limits<std::uint16_t>::max()) {
+            return false;
+        }
+        cursor = (cursor + 1ULL) & ~1ULL;
+        cursor += item.fullName.size() + 2ULL;
+        cursor = (cursor + 1ULL) & ~1ULL;
+        cursor += item.baseName.size() + 2ULL;
+        if (cursor > kMaximumLoaderDataBytes) {
+            return false;
+        }
+        encoded.push_back(std::move(item));
+    }
+
+    if (mainCount != 1U) {
+        return false;
+    }
+
+    const auto roundedSize = (cursor + kGuestEnvironmentPageSize32 - 1ULL) &
+        ~(static_cast<std::uint64_t>(kGuestEnvironmentPageSize32) - 1ULL);
+    const auto addressEnd = static_cast<std::uint64_t>(guestBase) + roundedSize;
+    if (roundedSize == 0U || roundedSize > kMaximumLoaderDataBytes ||
+        addressEnd > static_cast<std::uint64_t>(
+            std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+        return false;
+    }
+
+    try {
+        blob.assign(static_cast<std::size_t>(roundedSize), 0U);
+    } catch (...) {
+        return false;
+    }
+    mappedSize = static_cast<std::uint32_t>(roundedSize);
+    std::span<std::uint8_t> bytes(blob);
+
+    // PEB_LDR_DATA: Length, Initialized, SsHandle, then three LIST_ENTRY heads.
+    store32(bytes, 0U, kGuestPebLdrData32Length);
+    bytes[4U] = 1U;
+
+    const auto entryAddress = [guestBase](std::size_t index) {
+        return guestBase + kGuestPebLdrData32Length +
+            static_cast<std::uint32_t>(index) *
+                kGuestLdrDataTableEntry32Size;
+    };
+    const auto buildList = [&](std::uint32_t headOffset,
+                               std::uint32_t entryLinksOffset,
+                               bool includeMain) {
+        const auto head = guestBase + headOffset;
+        std::vector<std::size_t> order;
+        order.reserve(modules.size());
+        for (std::size_t index = 0U; index < modules.size(); ++index) {
+            if (includeMain || !modules[index].mainExecutable) {
+                order.push_back(index);
+            }
+        }
+        if (order.empty()) {
+            store32(bytes, headOffset, head);
+            store32(bytes, headOffset + 4U, head);
+            return;
+        }
+
+        const auto firstLink = entryAddress(order.front()) + entryLinksOffset;
+        const auto lastLink = entryAddress(order.back()) + entryLinksOffset;
+        store32(bytes, headOffset, firstLink);
+        store32(bytes, headOffset + 4U, lastLink);
+        for (std::size_t position = 0U; position < order.size(); ++position) {
+            const auto index = order[position];
+            const auto link = entryAddress(index) + entryLinksOffset;
+            const auto next = position + 1U < order.size()
+                ? entryAddress(order[position + 1U]) + entryLinksOffset
+                : head;
+            const auto previous = position > 0U
+                ? entryAddress(order[position - 1U]) + entryLinksOffset
+                : head;
+            const auto offset = static_cast<std::size_t>(
+                link - guestBase);
+            store32(bytes, offset, next);
+            store32(bytes, offset + 4U, previous);
+        }
+    };
+
+    buildList(kGuestLdrData32InLoadOrderOffset,
+              kGuestLdrEntry32InLoadOrderLinksOffset, true);
+    buildList(kGuestLdrData32InMemoryOrderOffset,
+              kGuestLdrEntry32InMemoryOrderLinksOffset, true);
+    // The process image is present in load/memory order, but not in init order.
+    buildList(kGuestLdrData32InInitializationOrderOffset,
+              kGuestLdrEntry32InInitializationOrderLinksOffset, false);
+
+    cursor = kGuestPebLdrData32Length +
+        static_cast<std::uint64_t>(modules.size()) *
+            kGuestLdrDataTableEntry32Size;
+    for (std::size_t index = 0U; index < modules.size(); ++index) {
+        cursor = (cursor + 1ULL) & ~1ULL;
+        const auto fullNameOffset = cursor;
+        std::copy(encoded[index].fullName.begin(),
+                  encoded[index].fullName.end(),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(cursor));
+        cursor += encoded[index].fullName.size() + 2ULL;
+
+        cursor = (cursor + 1ULL) & ~1ULL;
+        const auto baseNameOffset = cursor;
+        std::copy(encoded[index].baseName.begin(),
+                  encoded[index].baseName.end(),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(cursor));
+        cursor += encoded[index].baseName.size() + 2ULL;
+
+        const auto entryOffset = static_cast<std::size_t>(
+            kGuestPebLdrData32Length +
+            static_cast<std::uint32_t>(index) *
+                kGuestLdrDataTableEntry32Size);
+        store32(bytes, entryOffset + kGuestLdrEntry32DllBaseOffset,
+                modules[index].imageBase);
+        store32(bytes, entryOffset + kGuestLdrEntry32EntryPointOffset,
+                modules[index].entryPoint);
+        store32(bytes, entryOffset + kGuestLdrEntry32SizeOfImageOffset,
+                modules[index].imageSize);
+
+        const auto fullLength = static_cast<std::uint16_t>(
+            encoded[index].fullName.size());
+        const auto fullMaximum = static_cast<std::uint16_t>(
+            encoded[index].fullName.size() + 2U);
+        store16(bytes, entryOffset + kGuestLdrEntry32FullDllNameOffset,
+                fullLength);
+        store16(bytes, entryOffset + kGuestLdrEntry32FullDllNameOffset + 2U,
+                fullMaximum);
+        store32(bytes, entryOffset + kGuestLdrEntry32FullDllNameOffset + 4U,
+                guestBase + static_cast<std::uint32_t>(fullNameOffset));
+
+        const auto baseLength = static_cast<std::uint16_t>(
+            encoded[index].baseName.size());
+        const auto baseMaximum = static_cast<std::uint16_t>(
+            encoded[index].baseName.size() + 2U);
+        store16(bytes, entryOffset + kGuestLdrEntry32BaseDllNameOffset,
+                baseLength);
+        store16(bytes, entryOffset + kGuestLdrEntry32BaseDllNameOffset + 2U,
+                baseMaximum);
+        store32(bytes, entryOffset + kGuestLdrEntry32BaseDllNameOffset + 4U,
+                guestBase + static_cast<std::uint32_t>(baseNameOffset));
+        store16(bytes, entryOffset + kGuestLdrEntry32LoadCountOffset,
+                modules[index].mainExecutable ? 0xFFFFU : 1U);
+    }
+    return true;
+}
+
 } // namespace
 
 GuestProcessEnvironment32::GuestProcessEnvironment32(
@@ -230,6 +423,13 @@ GuestProcessEnvironment32::~GuestProcessEnvironment32() {
 
 void GuestProcessEnvironment32::releaseMappings() noexcept {
     if (memory_ != nullptr) {
+        if (loaderDataMapped_) {
+            static_cast<void>(memory_->unmap(
+                options_.loaderDataAddress, loaderDataSize_));
+            loaderDataMapped_ = false;
+            loaderDataSize_ = 0U;
+            loaderDataInitialized_ = false;
+        }
         if (processParametersMapped_) {
             static_cast<void>(memory_->unmap(
                 options_.processParametersAddress,
@@ -414,8 +614,77 @@ bool GuestProcessEnvironment32::initialize(
     return true;
 }
 
+bool GuestProcessEnvironment32::initializeLoaderData(
+    std::span<const GuestLoaderModule32> modules,
+    std::uint32_t& error) {
+    error = 0U;
+    if (memory_ == nullptr || !initialized_ || loaderDataInitialized_ ||
+        !validPageAddress(options_.loaderDataAddress) ||
+        options_.loaderDataAddress == options_.pebAddress ||
+        options_.loaderDataAddress == options_.primaryTebAddress ||
+        options_.loaderDataAddress == options_.processParametersAddress) {
+        error = kErrorInvalidParameter;
+        error_ = "The guest loader-data configuration is invalid";
+        return false;
+    }
+
+    std::vector<std::uint8_t> blob;
+    std::uint32_t mappedSize = 0U;
+    try {
+        if (!buildLoaderDataBlob(
+                options_.loaderDataAddress, modules, blob, mappedSize)) {
+            error = kErrorInvalidParameter;
+            error_ = "The guest module snapshot is invalid or exceeds loader-data limits";
+            return false;
+        }
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not build the guest loader-data lists";
+        return false;
+    }
+
+    if (!memory_->map(
+            options_.loaderDataAddress, mappedSize,
+            cpu::MemoryPermissions{true, true, false})) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not map the guest loader-data pages";
+        return false;
+    }
+    loaderDataMapped_ = true;
+    loaderDataSize_ = mappedSize;
+
+    if (!memory_->writeBytes(options_.loaderDataAddress, blob) ||
+        !memory_->write32(
+            options_.pebAddress + kGuestPeb32LoaderDataOffset,
+            options_.loaderDataAddress)) {
+        static_cast<void>(memory_->unmap(
+            options_.loaderDataAddress, mappedSize));
+        loaderDataMapped_ = false;
+        loaderDataSize_ = 0U;
+        error = kErrorNoAccess;
+        error_ = "Could not initialize the guest PEB loader-data pointer";
+        return false;
+    }
+
+    loaderDataInitialized_ = true;
+    error_.clear();
+    return true;
+}
+
 bool GuestProcessEnvironment32::initialized() const noexcept {
     return initialized_;
+}
+
+bool GuestProcessEnvironment32::loaderDataInitialized() const noexcept {
+    return loaderDataInitialized_;
+}
+
+std::uint32_t GuestProcessEnvironment32::loaderDataAddress() const noexcept {
+    return loaderDataInitialized_ ? options_.loaderDataAddress : 0U;
+}
+
+std::uint32_t GuestProcessEnvironment32::loaderDataSize() const noexcept {
+    return loaderDataInitialized_ ? loaderDataSize_ : 0U;
 }
 
 std::uint32_t GuestProcessEnvironment32::pebAddress() const noexcept {

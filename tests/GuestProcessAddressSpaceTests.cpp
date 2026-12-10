@@ -612,6 +612,44 @@ int main() {
                 resolvedExitProcess == registeredExitProcess.guestAddress,
             "loads built-in DLL dependencies and binds the main IAT through the process runtime");
 
+        const auto loaderModules = runtime.moduleManager().snapshotLoadedModules();
+        std::uint32_t pebLoaderData = 0U;
+        std::uint32_t loadOrderFirst = 0U;
+        std::uint32_t loadOrderBackward = 0U;
+        std::uint32_t loadedMainBase = 0U;
+        std::uint32_t initOrderFirst = 0U;
+        const auto expectedMainEntry =
+            runtime.processEnvironment().loaderDataAddress() +
+            wincompat::runtime::kGuestPebLdrData32Length;
+        ok &= expect(
+            runtime.processEnvironment().loaderDataInitialized() &&
+                loaderModules.empty() &&
+                process.memory().read32(
+                    bindingPeb + wincompat::runtime::kGuestPeb32LoaderDataOffset,
+                    pebLoaderData) &&
+                pebLoaderData ==
+                    runtime.processEnvironment().loaderDataAddress() &&
+                process.memory().read32(
+                    pebLoaderData +
+                        wincompat::runtime::kGuestLdrData32InLoadOrderOffset,
+                    loadOrderFirst) &&
+                loadOrderFirst == expectedMainEntry &&
+                process.memory().read32(loadOrderFirst + 0x18U, loadedMainBase) &&
+                loadedMainBase == process.mainImage().imageBase &&
+                process.memory().read32(loadOrderFirst, loadOrderBackward) &&
+                loadOrderBackward == pebLoaderData +
+                    wincompat::runtime::kGuestLdrData32InLoadOrderOffset &&
+                process.memory().read32(
+                    pebLoaderData +
+                        wincompat::runtime::kGuestLdrData32InInitializationOrderOffset,
+                    initOrderFirst) &&
+                initOrderFirst == pebLoaderData +
+                    wincompat::runtime::kGuestLdrData32InInitializationOrderOffset &&
+                !process.memory().canExecute(
+                    pebLoaderData,
+                    runtime.processEnvironment().loaderDataSize()),
+            "publishes the main EXE and empty physical-DLL lists in the PEB loader data");
+
         std::uint32_t releaseError = 0U;
         ok &= expect(runtime.releaseMainExecutableDependencies(
                          process, releaseError) &&

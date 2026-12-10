@@ -38,6 +38,16 @@ bool GuestProcessAddressSpace32::loadExecutable(
         return false;
     }
 
+    const auto imageMetadata = pe::loadMetadata(executableBytes);
+    if (!imageMetadata.valid ||
+        imageMetadata.image.architecture != pe::Architecture::x86) {
+        error_ = imageMetadata.valid
+            ? "The process address space supports PE32 x86 executables only"
+            : imageMetadata.error;
+        return false;
+    }
+    mainImageSize_ = imageMetadata.image.sizeOfImage;
+
     mainImage_ = pe::loadPE32(
         executableBytes, memory_, options_.imageOptions);
     if (!mainImage_.valid) {
@@ -329,6 +339,10 @@ const cpu::Stack32* GuestProcessAddressSpace32::primaryStack() const noexcept {
 
 const pe::LoadedImage32& GuestProcessAddressSpace32::mainImage() const noexcept {
     return mainImage_;
+}
+
+std::uint32_t GuestProcessAddressSpace32::mainImageSize() const noexcept {
+    return mainImageSize_;
 }
 
 cpu::CpuState32 GuestProcessAddressSpace32::initialCpuState() const noexcept {
