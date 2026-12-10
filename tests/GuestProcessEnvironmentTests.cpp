@@ -45,7 +45,7 @@ int main() {
         ok &= expect(environment.initialize(
                          0x00400000U, 1234U, 55U, stack,
                          "C:\\Apps\\Demo.exe",
-                         "\\"C:\\Apps\\Demo.exe\\" --self-test",
+                         "\"C:\\Apps\\Demo.exe\" --self-test",
                          "C:\\Apps", error) &&
                          error == 0U && environment.initialized(),
                      "maps and initializes the x86 PEB, primary TEB and process parameters");
@@ -176,7 +176,7 @@ int main() {
             environment.initialize(
                 0x00400000U, 1234U, 55U, stack,
                 "C:\\Apps\\Demo.exe",
-                "\\"C:\\Apps\\Demo.exe\\" --self-test",
+                "\"C:\\Apps\\Demo.exe\" --self-test",
                 "C:\\Apps", error),
             "allows idempotent initialization with matching process identity and strings");
         ok &= expect(
