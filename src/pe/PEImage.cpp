@@ -14,6 +14,10 @@ constexpr std::size_t kSectionHeaderSize = 40;
 constexpr std::uint16_t kMaximumSectionCount = 96;
 constexpr std::size_t kStandardDirectoryCount = 16;
 constexpr std::size_t kImportDirectoryIndex = 1U;
+constexpr std::size_t kTlsDirectoryIndex = 9U;
+constexpr std::size_t kTlsDirectory32Size = 24U;
+constexpr std::size_t kMaximumTlsCallbacks = 64U;
+constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 constexpr std::size_t kImportDescriptorSize = 20U;
 constexpr std::size_t kMaximumImportModules = 1024U;
 constexpr std::size_t kMaximumImportSymbolsPerModule = 4096U;
@@ -684,6 +688,194 @@ ExportTableResult loadExports(std::span<const std::uint8_t> bytes,
         }
     } catch (...) {
         return failure("Could not allocate parsed export symbols");
+    }
+
+    result.valid = true;
+    return result;
+}
+
+
+TlsDirectoryResult loadTlsDirectory(
+    std::span<const std::uint8_t> bytes,
+    const ImageMetadata& image) {
+    const auto failure = [](const char* message) {
+        TlsDirectoryResult result{};
+        result.error = message;
+        return result;
+    };
+
+    if (image.dataDirectories.size() <= kTlsDirectoryIndex) {
+        TlsDirectoryResult result{};
+        result.valid = true;
+        return result;
+    }
+
+    const auto directory = image.dataDirectories[kTlsDirectoryIndex];
+    if ((directory.address == 0U) != (directory.size == 0U)) {
+        return failure("TLS directory has an invalid address/size pair");
+    }
+    if (directory.address == 0U) {
+        TlsDirectoryResult result{};
+        result.valid = true;
+        return result;
+    }
+    if (image.architecture != Architecture::x86 ||
+        image.imageBase > std::numeric_limits<std::uint32_t>::max()) {
+        return failure("Static TLS parsing currently supports PE32 x86 only");
+    }
+    if (directory.size < kTlsDirectory32Size ||
+        static_cast<std::uint64_t>(directory.address) +
+                kTlsDirectory32Size >
+            image.sizeOfImage) {
+        return failure("PE32 TLS directory is truncated or outside the image");
+    }
+
+    std::uint32_t startAddressOfRawData = 0U;
+    std::uint32_t endAddressOfRawData = 0U;
+    std::uint32_t addressOfIndex = 0U;
+    std::uint32_t addressOfCallbacks = 0U;
+    std::uint32_t zeroFillSize = 0U;
+    std::uint32_t characteristics = 0U;
+    if (!readRvaU32(bytes, image, directory.address,
+                    startAddressOfRawData) ||
+        !readRvaU32(bytes, image, directory.address + 4U,
+                    endAddressOfRawData) ||
+        !readRvaU32(bytes, image, directory.address + 8U,
+                    addressOfIndex) ||
+        !readRvaU32(bytes, image, directory.address + 12U,
+                    addressOfCallbacks) ||
+        !readRvaU32(bytes, image, directory.address + 16U,
+                    zeroFillSize) ||
+        !readRvaU32(bytes, image, directory.address + 20U,
+                    characteristics)) {
+        return failure("PE32 TLS directory is not fully file-backed");
+    }
+
+    const auto imageBase = static_cast<std::uint64_t>(image.imageBase);
+    const auto imageEnd = imageBase + image.sizeOfImage;
+    const auto vaToRva = [imageBase, imageEnd](
+        std::uint32_t va,
+        std::uint32_t requiredBytes,
+        std::uint32_t& rva) {
+        if (va == 0U || static_cast<std::uint64_t>(va) < imageBase ||
+            static_cast<std::uint64_t>(va) > imageEnd) {
+            return false;
+        }
+        const auto candidate = static_cast<std::uint64_t>(va) - imageBase;
+        if (candidate >= std::numeric_limits<std::uint32_t>::max() ||
+            candidate + requiredBytes > imageEnd - imageBase) {
+            return false;
+        }
+        rva = static_cast<std::uint32_t>(candidate);
+        return true;
+    };
+
+    TlsDirectoryResult result{};
+    result.present = true;
+    result.tls.zeroFillSize = zeroFillSize;
+    result.tls.characteristics = characteristics;
+
+    if ((startAddressOfRawData == 0U) != (endAddressOfRawData == 0U) ||
+        (startAddressOfRawData != 0U &&
+         endAddressOfRawData < startAddressOfRawData)) {
+        return failure("PE32 TLS raw-data VA range is invalid");
+    }
+    if (startAddressOfRawData != 0U) {
+        const auto rawSize64 =
+            static_cast<std::uint64_t>(endAddressOfRawData) -
+            startAddressOfRawData;
+        if (rawSize64 > std::numeric_limits<std::uint32_t>::max() ||
+            !vaToRva(startAddressOfRawData,
+                     static_cast<std::uint32_t>(rawSize64),
+                     result.tls.rawDataRva)) {
+            return failure("PE32 TLS raw-data range is outside the image");
+        }
+        result.tls.rawDataSize = static_cast<std::uint32_t>(rawSize64);
+        if (result.tls.rawDataSize != 0U) {
+            std::size_t rawOffset = 0U;
+            if (!rvaToFileOffset(
+                    bytes, image, result.tls.rawDataRva,
+                    result.tls.rawDataSize, rawOffset)) {
+                return failure("PE32 TLS raw-data template is not file-backed");
+            }
+        }
+    }
+
+    if (addressOfIndex == 0U ||
+        !vaToRva(addressOfIndex, 4U, result.tls.addressOfIndexRva)) {
+        return failure("PE32 TLS AddressOfIndex is invalid");
+    }
+    std::size_t indexOffset = 0U;
+    if (!rvaToFileOffset(
+            bytes, image, result.tls.addressOfIndexRva, 4U, indexOffset)) {
+        return failure("PE32 TLS index storage is not file-backed");
+    }
+    if ((result.tls.addressOfIndexRva & 3U) != 0U) {
+        return failure("PE32 TLS index storage is not DWORD-aligned");
+    }
+
+    if (addressOfCallbacks != 0U) {
+        if (!vaToRva(addressOfCallbacks, 4U,
+                     result.tls.addressOfCallbacksRva) ||
+            (result.tls.addressOfCallbacksRva & 3U) != 0U) {
+            return failure("PE32 TLS callback-array address is invalid");
+        }
+        bool terminated = false;
+        try {
+            result.tls.callbackRvas.reserve(4U);
+        } catch (...) {
+            return failure("Could not allocate the PE32 TLS callback list");
+        }
+        for (std::size_t index = 0U;
+             index < kMaximumTlsCallbacks; ++index) {
+            const auto entryRva64 =
+                static_cast<std::uint64_t>(
+                    result.tls.addressOfCallbacksRva) +
+                index * 4U;
+            if (entryRva64 > std::numeric_limits<std::uint32_t>::max()) {
+                return failure("PE32 TLS callback array exceeds RVA space");
+            }
+            std::uint32_t callbackVa = 0U;
+            if (!readRvaU32(
+                    bytes, image,
+                    static_cast<std::uint32_t>(entryRva64), callbackVa)) {
+                return failure("PE32 TLS callback array is not file-backed");
+            }
+            if (callbackVa == 0U) {
+                terminated = true;
+                break;
+            }
+
+            std::uint32_t callbackRva = 0U;
+            if (!vaToRva(callbackVa, 1U, callbackRva)) {
+                return failure("PE32 TLS callback VA is outside the image");
+            }
+            const auto executableSection = std::find_if(
+                image.sections.begin(), image.sections.end(),
+                [callbackRva](const Section& section) {
+                    const auto span =
+                        std::max(section.virtualSize, section.rawDataSize);
+                    return (section.characteristics & kSectionMemExecute) != 0U &&
+                        callbackRva >= section.virtualAddress &&
+                        static_cast<std::uint64_t>(callbackRva) <
+                            static_cast<std::uint64_t>(
+                                section.virtualAddress) + span;
+                });
+            std::size_t callbackOffset = 0U;
+            if (executableSection == image.sections.end() ||
+                !rvaToFileOffset(bytes, image, callbackRva,
+                                 1U, callbackOffset)) {
+                return failure("PE32 TLS callback does not point into file-backed executable code");
+            }
+            try {
+                result.tls.callbackRvas.push_back(callbackRva);
+            } catch (...) {
+                return failure("Could not allocate the PE32 TLS callback list");
+            }
+        }
+        if (!terminated) {
+            return failure("PE32 TLS callback array has no terminator within the supported limit");
+        }
     }
 
     result.valid = true;
