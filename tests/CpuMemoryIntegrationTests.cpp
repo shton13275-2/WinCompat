@@ -175,6 +175,51 @@ int main() {
             wincompat::cpu::run32(code, initial, memory, stack);
         ok &= expect(result.reason == StopReason::memoryAccessViolation,
                      "denies a ModRM write to read-only memory");
+        ok &= expect(
+            result.memoryFault.has_value() &&
+                result.memoryFault->instructionAddress == 0U &&
+                result.memoryFault->faultAddress == 0x5000U &&
+                result.memoryFault->access ==
+                    wincompat::cpu::MemoryAccessKind32::write &&
+                !result.memoryFault->addressOverflow,
+            "records the instruction, target address and write access kind");
+    }
+
+    {
+        Memory32 memory(64U);
+        Stack32 stack(memory, 0x8000U, 16U);
+        CpuState32 initial{};
+        initial.registers[static_cast<std::size_t>(Register32::ebx)] =
+            0x6000U;
+        const std::vector<std::uint8_t> code{0x8B, 0x03}; // mov eax, [ebx]
+        const auto result =
+            wincompat::cpu::run32(code, initial, memory, stack);
+        ok &= expect(
+            result.reason == StopReason::memoryAccessViolation &&
+                result.memoryFault.has_value() &&
+                result.memoryFault->faultAddress == 0x6000U &&
+                result.memoryFault->access ==
+                    wincompat::cpu::MemoryAccessKind32::read,
+            "records the address and read access kind for a denied load");
+    }
+
+    {
+        Memory32 memory(64U);
+        ok &= expect(
+            memory.map(0x1000U, 8U,
+                       MemoryPermissions{true, true, false}),
+            "maps non-executable instruction memory");
+        Stack32 stack(memory, 0x8000U, 16U);
+        const auto result = wincompat::cpu::run32FromMemory(
+            memory, stack, 0x1000U, 8U);
+        ok &= expect(
+            result.reason == StopReason::memoryAccessViolation &&
+                result.memoryFault.has_value() &&
+                result.memoryFault->instructionAddress == 0x1000U &&
+                result.memoryFault->faultAddress == 0x1000U &&
+                result.memoryFault->access ==
+                    wincompat::cpu::MemoryAccessKind32::execute,
+            "records instruction-fetch faults as execute accesses");
     }
 
     {
@@ -225,6 +270,13 @@ int main() {
             wincompat::cpu::run32(code, initial, memory, stack);
         ok &= expect(result.reason == StopReason::memoryAccessViolation,
                      "rejects effective addresses that overflow 32 bits");
+        ok &= expect(
+            result.memoryFault.has_value() &&
+                result.memoryFault->addressOverflow &&
+                result.memoryFault->faultAddress == 0xFFFFFFFFU &&
+                result.memoryFault->access ==
+                    wincompat::cpu::MemoryAccessKind32::read,
+            "marks 32-bit effective-address overflow in fault metadata");
     }
 
     {
