@@ -42,7 +42,15 @@ public:
     [[nodiscard]] bool loadExecutable(
         std::span<const std::uint8_t> executableBytes);
 
-    // Resolves the main executable IAT against exports already registered for\n    // this process. A failed bind leaves the IAT unchanged and may be retried.\n    [[nodiscard]] ImportBindResult bindImports(const ApiRegistry& registry);\n\n    [[nodiscard]] bool ready() const noexcept;\n    [[nodiscard]] bool executionReady() const noexcept;\n    [[nodiscard]] bool importsBound() const noexcept;\n    [[nodiscard]] std::size_t boundImportCount() const noexcept;\n    [[nodiscard]] bool loadAttempted() const noexcept;
+    // Resolves the main executable IAT against exports already registered for
+    // this process. A failed bind leaves the IAT unchanged and may be retried.
+    [[nodiscard]] ImportBindResult bindImports(const ApiRegistry& registry);
+
+    [[nodiscard]] bool ready() const noexcept;
+    [[nodiscard]] bool executionReady() const noexcept;
+    [[nodiscard]] bool importsBound() const noexcept;
+    [[nodiscard]] std::size_t boundImportCount() const noexcept;
+    [[nodiscard]] bool loadAttempted() const noexcept;
     [[nodiscard]] const std::string& error() const noexcept;
 
     [[nodiscard]] cpu::Memory32& memory() noexcept;
