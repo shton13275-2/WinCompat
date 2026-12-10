@@ -1,0 +1,276 @@
+#include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/Win32SyncObjects.hpp"
+#include "wincompat/runtime/Win32ThreadApi.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+using wincompat::cpu::CpuState32;
+using wincompat::cpu::Memory32;
+using wincompat::cpu::MemoryPermissions;
+using wincompat::cpu::Register32;
+using wincompat::cpu::Stack32;
+using wincompat::pe::ImportedSymbol;
+using wincompat::runtime::ApiLookupStatus;
+using wincompat::runtime::ApiRegistry;
+using wincompat::runtime::GuestApiDispatcher;
+using wincompat::runtime::GuestCodeRegion32;
+using wincompat::runtime::GuestEventManager;
+using wincompat::runtime::GuestThreadScheduler32;
+using wincompat::runtime::VirtualFileSystem;
+using wincompat::runtime::Win32ApiEnvironment;
+
+constexpr std::uint32_t kIatAddress = 0x3000U;
+constexpr std::uint32_t kChildIatAddress = 0x3004U;
+constexpr std::uint32_t kCallerCode = 0x4000U;
+constexpr std::uint32_t kOutputAddress = 0x5000U;
+constexpr std::uint32_t kChildCode = 0x6000U;
+constexpr std::uint32_t kCoreThunkBase = 0x7000U;
+constexpr std::uint32_t kFileThunkBase = 0x7200U;
+constexpr std::uint32_t kThreadThunkBase = 0x7400U;
+constexpr std::uint32_t kEventThunkBase = 0x7600U;
+constexpr std::uint32_t kStackBase = 0x8000U;
+constexpr std::uint32_t kStackSize = 4096U;
+constexpr std::uint32_t kStackTop = kStackBase + kStackSize;
+constexpr std::uint32_t kExpectedChildEventHandle = 0xF0000002U;
+
+bool expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+    }
+    return condition;
+}
+
+std::uint32_t reg(const CpuState32& state, Register32 value) {
+    return state.registers[static_cast<std::size_t>(value)];
+}
+
+std::uint32_t resolveAddress(const ApiRegistry& registry,
+                             const char* name) {
+    ImportedSymbol symbol{};
+    symbol.name = name;
+    const auto resolution = registry.resolve("kernel32.dll", symbol);
+    return resolution.status == ApiLookupStatus::found
+        ? resolution.guestAddress
+        : 0U;
+}
+
+bool mapCode(Memory32& memory,
+             std::uint32_t address,
+             const std::vector<std::uint8_t>& bytes) {
+    if (!memory.map(address, static_cast<std::uint32_t>(bytes.size()),
+                    MemoryPermissions{true, true, false}) ||
+        !memory.writeBytes(address, bytes)) {
+        return false;
+    }
+    return memory.protect(
+        address, static_cast<std::uint32_t>(bytes.size()),
+        MemoryPermissions{true, false, true});
+}
+
+wincompat::cpu::ExecutionResult invoke(
+    Memory32& memory,
+    Stack32& stack,
+    const GuestApiDispatcher& dispatcher,
+    std::uint32_t thunkAddress,
+    const std::vector<std::uint32_t>& arguments = {}) {
+    wincompat::cpu::ExecutionResult failed{};
+    if (thunkAddress == 0U ||
+        !memory.write32(kIatAddress, thunkAddress) ||
+        !stack.setStackPointer(kStackTop)) {
+        failed.reason = wincompat::cpu::StopReason::invalidState;
+        failed.error = "Could not prepare API invocation";
+        return failed;
+    }
+    for (auto argument = arguments.rbegin();
+         argument != arguments.rend(); ++argument) {
+        if (!stack.push32(*argument)) {
+            failed.reason = wincompat::cpu::StopReason::stackFault;
+            failed.error = "Could not push API arguments";
+            return failed;
+        }
+    }
+    return wincompat::runtime::run32WithApiDispatch(
+        memory, stack, kCallerCode, 7U, CpuState32{}, dispatcher);
+}
+
+} // namespace
+
+int main() {
+    bool ok = true;
+    Memory32 memory(4U * 1024U * 1024U);
+    Stack32 callerStack(memory, kStackBase, kStackSize);
+    ApiRegistry registry;
+    GuestApiDispatcher dispatcher;
+    Win32ApiEnvironment environment(4242U, 77U);
+    VirtualFileSystem fileSystem;
+    GuestEventManager eventManager;
+
+    const std::vector<std::uint8_t> callerCode{
+        0xFFU, 0x15U, 0x00U, 0x30U, 0x00U, 0x00U, // call [0x3000]
+        0x90U
+    };
+    // The third event handle is deliberately embedded as a known bounded
+    // guest value. The child calls SetEvent and returns through RET 4.
+    const std::vector<std::uint8_t> childCode{
+        0x68U, 0x02U, 0x00U, 0x00U, 0xF0U,        // push 0xF0000002
+        0xFFU, 0x15U, 0x04U, 0x30U, 0x00U, 0x00U, // call [0x3004]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+
+    ok &= expect(memory.map(kIatAddress, 8U,
+                            MemoryPermissions{true, true, false}),
+                 "maps main and child IAT slots");
+    ok &= expect(memory.map(kOutputAddress, 16U,
+                            MemoryPermissions{true, true, false}),
+                 "maps writable output storage");
+    ok &= expect(mapCode(memory, kCallerCode, callerCode),
+                 "maps the API caller code");
+    ok &= expect(mapCode(memory, kChildCode, childCode),
+                 "maps the event-signaling child routine");
+
+    const GuestCodeRegion32 childRegion{
+        kChildCode, static_cast<std::uint32_t>(childCode.size())};
+    GuestThreadScheduler32 scheduler(
+        memory, dispatcher,
+        std::span<const GuestCodeRegion32>(&childRegion, 1U),
+        77U, 64U * 1024U, 0x70000000U);
+    ok &= expect(scheduler.valid(), "creates the guest thread scheduler");
+
+    const auto core = wincompat::runtime::registerCoreWin32Apis(
+        registry, dispatcher, memory, environment, kCoreThunkBase);
+    ok &= expect(core.success, "installs core Win32 APIs");
+    const auto files = wincompat::runtime::registerFileWin32Apis(
+        registry, dispatcher, memory, environment, fileSystem,
+        kFileThunkBase, &scheduler, &eventManager);
+    ok &= expect(files.success, "installs shared CloseHandle routing");
+    const auto threads = wincompat::runtime::registerThreadWin32Apis(
+        registry, dispatcher, memory, environment, scheduler,
+        kThreadThunkBase, &eventManager);
+    ok &= expect(threads.success, "connects WaitForSingleObject to events");
+    const auto events = wincompat::runtime::registerEventWin32Apis(
+        registry, dispatcher, memory, environment, eventManager,
+        kEventThunkBase);
+    ok &= expect(events.success && events.apiCount == 3U,
+                 "registers CreateEventA, SetEvent and ResetEvent");
+
+    const auto createEvent = resolveAddress(registry, "CreateEventA");
+    const auto setEvent = resolveAddress(registry, "SetEvent");
+    const auto resetEvent = resolveAddress(registry, "ResetEvent");
+    const auto waitForObject = resolveAddress(registry, "WaitForSingleObject");
+    const auto createThread = resolveAddress(registry, "CreateThread");
+    const auto closeHandle = resolveAddress(registry, "CloseHandle");
+    ok &= expect(createEvent != 0U && setEvent != 0U && resetEvent != 0U &&
+                     waitForObject != 0U && createThread != 0U &&
+                     closeHandle != 0U,
+                 "resolves event, wait, thread and handle APIs");
+
+    auto result = invoke(
+        memory, callerStack, dispatcher, createEvent, {0U, 1U, 0U, 0U});
+    const auto manualEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() &&
+                     manualEvent == 0xF0000000U &&
+                     eventManager.eventCount() == 1U,
+                 "creates an initially nonsignaled manual-reset event");
+
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {manualEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "zero-timeout wait polls an unsignaled event");
+
+    result = invoke(memory, callerStack, dispatcher, setEvent, {manualEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "SetEvent signals the manual-reset event");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {manualEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "manual-reset event satisfies a wait");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {manualEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "manual-reset event remains signaled after a wait");
+
+    result = invoke(memory, callerStack, dispatcher, resetEvent, {manualEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "ResetEvent clears the manual-reset event");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {manualEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "reset event no longer satisfies a wait");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createEvent, {0U, 0U, 1U, 0U});
+    const auto autoEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && autoEvent == 0xF0000001U,
+                 "creates an initially signaled auto-reset event");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {autoEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "auto-reset event satisfies its first wait");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {autoEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitTimeout,
+                 "auto-reset event clears its signal after one waiter");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createEvent, {0U, 1U, 0U, 0U});
+    const auto childEvent = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() &&
+                     childEvent == kExpectedChildEventHandle,
+                 "creates the event used by the child-thread signal test");
+
+    ok &= expect(memory.write32(kChildIatAddress, setEvent),
+                 "binds the child SetEvent import");
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kChildCode, 0U, 0U, 0U});
+    const auto childThread = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && childThread != 0U,
+                 "creates a child thread that will signal an event");
+
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {childEvent, wincompat::runtime::kGuestInfiniteWait});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "infinite event wait schedules the child that signals it");
+
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {childEvent});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "CloseHandle closes event object handles");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {childEvent, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitFailed &&
+                     environment.lastError() ==
+                         wincompat::runtime::kGuestErrorInvalidHandle,
+                 "closed event handles are rejected by wait APIs");
+
+    result = invoke(memory, callerStack, dispatcher, setEvent, {0x12345678U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kEventErrorInvalidHandle,
+                 "SetEvent rejects unknown event handles");
+
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
