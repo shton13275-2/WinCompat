@@ -1,9 +1,11 @@
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/GuestSeh.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <span>
 #include <string>
 
 namespace {
