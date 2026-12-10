@@ -80,7 +80,7 @@ std::vector<std::uint8_t> makeStaticTlsPE32() {
     writeSection(sectionOffset + 80U, ".data", 0x3000U, 0x0600U, 0xC0000040U);
 
     // IMAGE_TLS_DIRECTORY32: four template bytes, index at RVA 0x3050,
-    // no callbacks, and four additional zero-fill bytes per thread.
+    // two process TLS callbacks, and four additional zero-fill bytes per thread.
     write32(0x400U, imageBase + 0x3040U);
     write32(0x404U, imageBase + 0x3044U);
     write32(0x408U, imageBase + 0x3050U);
