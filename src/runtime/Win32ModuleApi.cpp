@@ -479,6 +479,15 @@ bool GuestModuleManager::loadLibrary(
             if (!tlsCallbacksSucceeded || !entrySucceeded || !accepted) {
                 if (tlsCallbacksSucceeded) {
                     std::uint32_t ignoredError = 0U;
+                    // A DLL whose PROCESS_ATTACH entry point explicitly
+                    // returns FALSE still receives PROCESS_DETACH before
+                    // its TLS callbacks are detached and its image is rolled back.
+                    if (!accepted && loaded->image.hasEntryPoint) {
+                        bool ignoredDetachAccepted = true;
+                        static_cast<void>(runDllEntryPoint(
+                            *loaded, kDllProcessDetach,
+                            ignoredDetachAccepted, ignoredError));
+                    }
                     static_cast<void>(runDllTlsCallbacks(
                         *loaded, kDllProcessDetach, false, ignoredError));
                 }
