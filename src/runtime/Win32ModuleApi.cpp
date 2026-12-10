@@ -525,6 +525,42 @@ bool GuestModuleManager::loadLibrary(
         ++loaded->referenceCount;
     }
     if (!transactionModules.empty()) {
+        // Threads that were already alive when LoadLibrary ran do not receive
+        // THREAD_ATTACH, but Windows can still deliver THREAD_DETACH to them
+        // when they later exit. Track these newly loaded modules for cleanup.
+        try {
+            for (auto moduleName = transactionModules.rbegin();
+                 moduleName != transactionModules.rend(); ++moduleName) {
+                const auto* module = findByName(*moduleName);
+                if (module == nullptr ||
+                    (!module->image.hasEntryPoint &&
+                     module->tlsDirectory.callbackRvas.empty())) {
+                    continue;
+                }
+                for (auto& [threadId, modulesForThread] :
+                     threadAttachedModuleBases_) {
+                    static_cast<void>(threadId);
+                    modulesForThread.push_back(module->image.imageBase);
+                }
+            }
+        } catch (...) {
+            if (moduleHandle != kBuiltinKernel32Handle &&
+                moduleHandle != kBuiltinKernelbaseHandle) {
+                auto loadedModule = std::find_if(
+                    modules_.begin(), modules_.end(),
+                    [moduleHandle](const LoadedModule& module) {
+                        return module.image.imageBase == moduleHandle;
+                    });
+                if (loadedModule != modules_.end() &&
+                    loadedModule->referenceCount > 0U) {
+                    --loadedModule->referenceCount;
+                }
+            }
+            error = 8U;
+            rollbackTransaction();
+            moduleHandle = 0U;
+            return false;
+        }
         notifyModuleListChanged();
     }
     return true;
