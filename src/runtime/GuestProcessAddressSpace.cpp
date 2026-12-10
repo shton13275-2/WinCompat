@@ -104,7 +104,7 @@ bool GuestProcessAddressSpace32::ready() const noexcept {
 }
 
 bool GuestProcessAddressSpace32::executionReady() const noexcept {
-    return ready() && importsBound_;
+    return ready() && mainImage_.hasEntryPoint && importsBound_;
 }
 
 bool GuestProcessAddressSpace32::importsBound() const noexcept {
