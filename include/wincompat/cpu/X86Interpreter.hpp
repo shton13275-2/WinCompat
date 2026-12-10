@@ -29,6 +29,8 @@ struct CpuState32 {
     std::array<std::uint32_t, 8> registers{};
     std::uint32_t eip{0};
     std::uint32_t eflags{flags::reserved};
+    // Base address of the active x86 FS segment (the TEB for Win32 threads).
+    std::uint32_t fsBase{0U};
 };
 
 enum class StopReason {
