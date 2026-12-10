@@ -15,6 +15,7 @@
 #include <array>
 #include <cstdint>
 #include <unordered_map>
+#include <vector>
 #include <span>
 #include <string>
 #include <string_view>
