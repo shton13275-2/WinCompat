@@ -1093,8 +1093,15 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
     }
 
     auto state = initialState;
-    for (std::size_t index = 0U;
-         index < plan.removedFrameCount; ++index) {
+    struct CollidedTransition32 {
+        std::size_t handlerIndex{0U};
+        std::size_t dispatcherFrameIndex{0U};
+    };
+    std::array<CollidedTransition32, kGuestSehMaximumFrames32>
+        collidedTransitions{};
+    std::size_t collidedTransitionCount = 0U;
+    std::size_t index = 0U;
+    while (index < plan.removedFrameCount) {
         if (result.instructionsExecuted >= instructionLimit) {
             result.state = state;
             return fail(
@@ -1119,15 +1126,65 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
             return result;
         }
         ++result.handlersInvoked;
-        if (invocation.disposition !=
+        state = invocation.state;
+
+        if (invocation.disposition ==
             GuestSehHandlerDisposition32::continueSearch) {
+            ++index;
+            continue;
+        }
+        if (invocation.disposition !=
+            GuestSehHandlerDisposition32::collidedUnwind) {
             result.status =
                 GuestSehUnwindExecutionStatus32::unsupportedDisposition;
             result.error =
-                "Only ExceptionContinueSearch is supported during bounded unwind callbacks";
+                "Only ExceptionContinueSearch or a validated ExceptionCollidedUnwind is supported during bounded unwind callbacks";
             return result;
         }
-        state = invocation.state;
+
+        std::size_t dispatcherFrameIndex = plan.removedFrameCount;
+        for (std::size_t candidate = 0U;
+             candidate < plan.removedFrameCount; ++candidate) {
+            if (plan.chainFrames[candidate].frameAddress ==
+                invocation.dispatcherValue) {
+                dispatcherFrameIndex = candidate;
+                break;
+            }
+        }
+        if (dispatcherFrameIndex == plan.removedFrameCount) {
+            result.status =
+                GuestSehUnwindExecutionStatus32::invalidDispatcherState;
+            result.error =
+                "ExceptionCollidedUnwind returned a dispatcher frame outside the removed SEH unwind range";
+            return result;
+        }
+
+        for (std::size_t prior = 0U;
+             prior < collidedTransitionCount; ++prior) {
+            if (collidedTransitions[prior].handlerIndex == index &&
+                collidedTransitions[prior].dispatcherFrameIndex ==
+                    dispatcherFrameIndex) {
+                result.status =
+                    GuestSehUnwindExecutionStatus32::invalidDispatcherState;
+                result.error =
+                    "The collided-unwind dispatcher repeated a previously visited transition";
+                return result;
+            }
+        }
+        if (collidedTransitionCount >= collidedTransitions.size()) {
+            result.status =
+                GuestSehUnwindExecutionStatus32::invalidDispatcherState;
+            result.error =
+                "The collided-unwind restart limit was exceeded";
+            return result;
+        }
+        collidedTransitions[collidedTransitionCount++] =
+            CollidedTransition32{index, dispatcherFrameIndex};
+        ++result.collidedUnwindRestarts;
+
+        // The dispatcher pointer identifies a registration whose unwind was
+        // already active. Continue immediately after that frame.
+        index = dispatcherFrameIndex + 1U;
     }
 
     if (!applyGuestSehUnwind32(memory, plan, result.error)) {

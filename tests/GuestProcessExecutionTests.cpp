@@ -469,6 +469,121 @@ int main() {
     }
 
     {
+        // ExceptionNestedException marks only the bounded registration region
+        // named through DispatcherContext.RegistrationPointer.
+        std::vector<std::uint8_t> code(0x200U, 0x90U);
+        const std::array<std::uint8_t, 18U> mainCode{
+            0xB8U, 0xEFU, 0xBEU, 0xADU, 0xDEU, // mov eax, 0xDEADBEEF
+            0xBBU, 0x01U, 0x00U, 0x00U, 0x00U, // mov ebx, 1
+            0x89U, 0x18U,                     // mov [eax], ebx (write AV)
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // mov eax, 42
+            0xC3U
+        };
+        std::copy(mainCode.begin(), mainCode.end(), code.begin());
+
+        constexpr std::uint32_t firstHandlerAddress = 0x00401100U;
+        constexpr std::uint32_t nestedBoundaryHandlerAddress = 0x00401120U;
+        constexpr std::uint32_t outerHandlerAddress = 0x00401160U;
+        const std::array<std::uint8_t, 19U> nestedDispositionHandler{
+            0x8BU, 0x44U, 0x24U, 0x10U,             // mov eax, [esp+16] (dispatcher slot)
+            0xBBU, 0x10U, 0x01U, 0xF0U, 0x7FU,     // mov ebx, nested boundary frame
+            0x89U, 0x18U,                            // mov [eax], ebx
+            0xB8U, 0x02U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionNestedException
+            0xC2U, 0x10U, 0x00U                     // ret 16
+        };
+        const std::array<std::uint8_t, 27U> verifyNestedFlagHandler{
+            0x8BU, 0x44U, 0x24U, 0x04U,             // mov eax, [esp+4] (record)
+            0x8BU, 0x58U, 0x04U,                    // mov ebx, [eax+4] (flags)
+            0x85U, 0xDBU,                            // test ebx, ebx
+            0x74U, 0x08U,                            // jz fail: nested flag was not set
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionContinueSearch
+            0xC2U, 0x10U, 0x00U,                    // ret 16
+            0xB8U, 0xFFU, 0xFFU, 0xFFU, 0xFFU,     // fail with invalid disposition
+            0xC2U, 0x10U, 0x00U
+        };
+        const std::array<std::uint8_t, 42U> verifyClearedFlagAndRecoverHandler{
+            0x8BU, 0x44U, 0x24U, 0x04U,             // mov eax, [esp+4] (record)
+            0x8BU, 0x58U, 0x04U,                    // mov ebx, [eax+4] (flags)
+            0x85U, 0xDBU,                            // test ebx, ebx
+            0x75U, 0x17U,                            // jnz fail: nested flag was not cleared
+            0x8BU, 0x44U, 0x24U, 0x0CU,             // mov eax, [esp+12] (CONTEXT*)
+            0xBBU, 0x0CU, 0x10U, 0x40U, 0x00U,     // mov ebx, main recovery at 0x0040100C
+            0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U, // mov [eax+184], ebx
+            0xB8U, 0x00U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionContinueExecution
+            0xC2U, 0x10U, 0x00U,                    // ret 16
+            0xB8U, 0xFFU, 0xFFU, 0xFFU, 0xFFU,     // fail with invalid disposition
+            0xC2U, 0x10U, 0x00U
+        };
+        std::copy(
+            nestedDispositionHandler.begin(), nestedDispositionHandler.end(),
+            code.begin() + 0x100);
+        std::copy(
+            verifyNestedFlagHandler.begin(), verifyNestedFlagHandler.end(),
+            code.begin() + 0x120);
+        std::copy(
+            verifyClearedFlagAndRecoverHandler.begin(),
+            verifyClearedFlagAndRecoverHandler.end(), code.begin() + 0x160);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x7FF00000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 addressSpace(addressOptions);
+        const auto executable = makePE32(code);
+        ok &= expect(addressSpace.loadExecutable(executable),
+                     "maps an executable for ExceptionNestedException dispatch");
+
+        std::vector<wincompat::runtime::GuestCodeRegion32> regions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back({section.base, section.mappedSize});
+            }
+        }
+        wincompat::runtime::VirtualFileSystem fileSystem;
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5153U;
+        runtimeOptions.primaryThreadId = 91U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            regions, runtimeOptions);
+        ok &= expect(initializeProcess(addressSpace, runtime),
+                     "initializes the ExceptionNestedException test process");
+
+        const auto tebAddress = runtime.processEnvironment().threadTebAddress(91U);
+        auto& memory = addressSpace.memory();
+        const auto firstFrame = addressSpace.primaryStack()->base() + 0x100U;
+        const auto nestedBoundaryFrame = addressSpace.primaryStack()->base() + 0x110U;
+        const auto outerFrame = addressSpace.primaryStack()->base() + 0x120U;
+        ok &= expect(
+            memory.write32(
+                tebAddress + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                firstFrame) &&
+                memory.write32(firstFrame, nestedBoundaryFrame) &&
+                memory.write32(firstFrame + 4U, firstHandlerAddress) &&
+                memory.write32(nestedBoundaryFrame, outerFrame) &&
+                memory.write32(
+                    nestedBoundaryFrame + 4U, nestedBoundaryHandlerAddress) &&
+                memory.write32(outerFrame,
+                    wincompat::runtime::kGuestSehNoExceptionList32) &&
+                memory.write32(outerFrame + 4U, outerHandlerAddress),
+            "registers the nested-exception boundary and outer recovery handlers");
+
+        const auto execution = runtime.runMainExecutable(addressSpace, 500U);
+        ok &= expect(
+            execution.completed() &&
+                execution.state.eip ==
+                    wincompat::runtime::kGuestMainExecutableReturnAddress32 &&
+                execution.state.registers[
+                    static_cast<std::size_t>(wincompat::cpu::Register32::eax)] == 42U,
+            "sets and clears EXCEPTION_NESTED_CALL around the designated registration region");
+        ok &= expect(
+            addressSpace.primaryStack()->stackPointer() ==
+                addressSpace.primaryStack()->top(),
+            "restores the primary stack after ExceptionNestedException dispatch");
+    }
+
+    {
         const std::array<std::uint8_t, 2> loop{0xEBU, 0xFEU};
         wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
         addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
