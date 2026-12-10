@@ -87,6 +87,7 @@ GuestProcessRuntime32::~GuestProcessRuntime32() {
     threadScheduler_.setCurrentThreadChangedCallback({});
     threadScheduler_.setThreadCreatedCallback({});
     threadScheduler_.setThreadTerminatedCallback({});
+    threadScheduler_.setTlsValueChangedCallback({});
     environment_.setLastErrorChangedCallback({});
 }
 
@@ -214,6 +215,24 @@ bool GuestProcessRuntime32::initialize() {
             syncObjects_.abandonMutexesOwnedBy(threadId);
             processEnvironment_.releaseThreadTeb(threadId);
             environment_.releaseThreadContext(threadId);
+        });
+    threadScheduler_.setTlsValueChangedCallback(
+        [this](
+            std::uint32_t threadId,
+            std::uint32_t index,
+            std::uint32_t value) {
+            if (memory_ == nullptr ||
+                index >= kGuestTlsMaximumSlots) {
+                return;
+            }
+            const auto tebAddress =
+                processEnvironment_.threadTebAddress(threadId);
+            if (tebAddress == 0U) {
+                return;
+            }
+            const auto slotAddress =
+                tebAddress + kGuestTeb32TlsSlotsOffset + index * 4U;
+            static_cast<void>(memory_->write32(slotAddress, value));
         });
 
     if (!moduleManager_.configureDllEntryExecution(

@@ -88,7 +88,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
         "CreateThread", "ExitThread", "GetExitCodeThread",
         "WaitForSingleObject", "WaitForSingleObjectEx",
         "WaitForMultipleObjects", "WaitForMultipleObjectsEx",
-        "SwitchToThread", "Sleep", "QueueUserAPC", "SleepEx"
+        "SwitchToThread", "Sleep", "QueueUserAPC", "SleepEx",
+        "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -870,6 +871,63 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
+    const auto tlsAlloc = [&scheduler, &environment](
+        CpuState32& state, Memory32&, const Stack32&) {
+        std::uint32_t index = kGuestTlsOutOfIndexes;
+        if (!scheduler.allocateTlsIndex(index)) {
+            environment.setLastError(kThreadErrorNoMoreItems);
+            setEax(state, kGuestTlsOutOfIndexes);
+            return true;
+        }
+        setEax(state, index);
+        return true;
+    };
+
+    const auto tlsFree = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t index = 0U;
+        if (!readArgument(guestMemory, stack, 0U, index) ||
+            !scheduler.freeTlsIndex(index)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
+    const auto tlsGetValue = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t index = 0U;
+        std::uint32_t value = 0U;
+        if (!readArgument(guestMemory, stack, 0U, index) ||
+            !scheduler.getTlsValue(index, value)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        // TlsGetValue clears LastError on success so a null value can be
+        // distinguished from an invalid TLS index.
+        environment.setLastError(0U);
+        setEax(state, value);
+        return true;
+    };
+
+    const auto tlsSetValue = [&scheduler, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t index = 0U;
+        std::uint32_t value = 0U;
+        if (!readArgument(guestMemory, stack, 0U, index) ||
+            !readArgument(guestMemory, stack, 1U, value) ||
+            !scheduler.setTlsValue(index, value)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, 1U);
+        return true;
+    };
+
     const std::array<Definition, kThreadWin32ApiCount> definitions{{
         {"CreateThread", 24U, createThread},
         {"ExitThread", 4U, exitThread, true},
@@ -881,7 +939,11 @@ Win32ApiInstallResult registerThreadWin32Apis(
         {"SwitchToThread", 0U, switchToThread},
         {"Sleep", 4U, sleep},
         {"QueueUserAPC", 12U, queueUserApc},
-        {"SleepEx", 8U, sleepEx}
+        {"SleepEx", 8U, sleepEx},
+        {"TlsAlloc", 0U, tlsAlloc},
+        {"TlsFree", 4U, tlsFree},
+        {"TlsGetValue", 4U, tlsGetValue},
+        {"TlsSetValue", 8U, tlsSetValue}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

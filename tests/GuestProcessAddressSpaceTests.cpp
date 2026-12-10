@@ -687,6 +687,34 @@ int main() {
                 !process.memory().canExecute(pebProcessHeap, 0x1000U),
             "connects PEB.ProcessHeap to the same mapped heap used by GetProcessHeap");
 
+        std::uint32_t runtimeTlsIndex =
+            wincompat::runtime::kGuestTlsOutOfIndexes;
+        std::uint32_t primaryTebTlsValue = 0U;
+        std::uint32_t clearedPrimaryTebTlsValue = 1U;
+        const bool runtimeTlsAllocated =
+            runtime.threadScheduler().allocateTlsIndex(runtimeTlsIndex);
+        const bool runtimeTlsStored = runtimeTlsAllocated &&
+            runtime.threadScheduler().setTlsValue(
+                runtimeTlsIndex, 0xA1B2C3D4U);
+        const bool primaryTebTlsMirrored = runtimeTlsStored &&
+            process.memory().read32(
+                primaryTeb +
+                    wincompat::runtime::kGuestTeb32TlsSlotsOffset +
+                    runtimeTlsIndex * 4U,
+                primaryTebTlsValue) &&
+            primaryTebTlsValue == 0xA1B2C3D4U;
+        const bool runtimeTlsFreed = runtimeTlsAllocated &&
+            runtime.threadScheduler().freeTlsIndex(runtimeTlsIndex);
+        const bool primaryTebTlsCleared = runtimeTlsFreed &&
+            process.memory().read32(
+                primaryTeb +
+                    wincompat::runtime::kGuestTeb32TlsSlotsOffset +
+                    runtimeTlsIndex * 4U,
+                clearedPrimaryTebTlsValue) &&
+            clearedPrimaryTebTlsValue == 0U;
+        ok &= expect(primaryTebTlsMirrored && primaryTebTlsCleared,
+                     "mirrors TLS values into the primary TEB and clears freed slots");
+
         wincompat::pe::ImportedSymbol setLastErrorSymbol{};
         setLastErrorSymbol.name = "SetLastError";
         wincompat::pe::ImportedSymbol getLastErrorSymbol{};
