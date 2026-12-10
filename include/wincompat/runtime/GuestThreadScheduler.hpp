@@ -15,7 +15,8 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::uint32_t kGuestThreadReturnAddress = 0xFFFFFFFCU;
+inline constexpr std::uint32_t kGuestThreadReturnAddress =
+    kGuestApiThreadExitAddress;
 inline constexpr std::uint32_t kGuestInfiniteWait = 0xFFFFFFFFU;
 inline constexpr std::uint32_t kGuestStillActive = 259U;
 inline constexpr std::uint32_t kGuestErrorInvalidHandle = 6U;
