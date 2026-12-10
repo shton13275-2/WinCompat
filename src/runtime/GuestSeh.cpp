@@ -89,9 +89,18 @@ bool unwindGuestSehChainToStackPointer32(
     std::uint32_t newHead = kGuestSehNoExceptionList32;
     for (std::size_t index = 0U; index < chain.frameCount; ++index) {
         const auto& frame = chain.frames[index];
+        const auto frameEnd =
+            static_cast<std::uint64_t>(frame.frameAddress) +
+            2U * sizeof(std::uint32_t);
         if (frame.frameAddress < restoredStackPointer) {
+            if (frameEnd > restoredStackPointer) {
+                error = "The restored stack pointer overlaps an SEH registration record";
+                removedFrames = 0U;
+                return false;
+            }
             if (retainedFrameSeen) {
                 error = "The SEH chain is not ordered by descending stack lifetime";
+                removedFrames = 0U;
                 return false;
             }
             ++removedFrames;
