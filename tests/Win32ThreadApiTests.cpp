@@ -29,10 +29,14 @@ constexpr std::uint32_t kIatAddress = 0x3000U;
 constexpr std::uint32_t kChildIatAddress = 0x3004U;
 constexpr std::uint32_t kCurrentThreadIatAddress = 0x3008U;
 constexpr std::uint32_t kChildSwitchIatAddress = 0x300CU;
+constexpr std::uint32_t kSleepExIatAddress = 0x3010U;
+constexpr std::uint32_t kSetLastErrorIatAddress = 0x3014U;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kNormalThreadCode = 0x6000U;
 constexpr std::uint32_t kExitThreadCode = 0x6010U;
 constexpr std::uint32_t kSwitchThreadCode = 0x6020U;
+constexpr std::uint32_t kSleepExThreadCode = 0x6040U;
+constexpr std::uint32_t kApcCallbackCode = 0x6050U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
@@ -129,7 +133,18 @@ int main() {
         0xB8U, 0x7BU, 0x00U, 0x00U, 0x00U,        // mov eax,123
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
-    ok &= expect(memory.map(kIatAddress, 16U,
+    const std::vector<std::uint8_t> sleepExThreadCode{
+        0x6AU, 0x01U,                              // push TRUE (alertable)
+        0x68U, 0xE8U, 0x03U, 0x00U, 0x00U,        // push 1000 ms
+        0xFFU, 0x15U, 0x10U, 0x30U, 0x00U, 0x00U, // call [0x3010]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+    const std::vector<std::uint8_t> apcCallbackCode{
+        0x6AU, 0x2AU,                              // push 42
+        0xFFU, 0x15U, 0x14U, 0x30U, 0x00U, 0x00U, // call [0x3014]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+    ok &= expect(memory.map(kIatAddress, 24U,
                             MemoryPermissions{true, true, false}),
                  "maps caller and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -143,11 +158,17 @@ int main() {
                  "maps an ExitThread start routine");
     ok &= expect(mapCode(memory, kSwitchThreadCode, switchThreadCode),
                  "maps a SwitchToThread start routine");
+    ok &= expect(mapCode(memory, kSleepExThreadCode, sleepExThreadCode),
+                 "maps a SleepEx start routine");
+    ok &= expect(mapCode(memory, kApcCallbackCode, apcCallbackCode),
+                 "maps an APC callback routine");
 
-    const std::array<GuestCodeRegion32, 3U> threadCodeRegions{{
+    const std::array<GuestCodeRegion32, 5U> threadCodeRegions{{
         {kNormalThreadCode, static_cast<std::uint32_t>(normalThreadCode.size())},
         {kExitThreadCode, static_cast<std::uint32_t>(exitThreadCode.size())},
-        {kSwitchThreadCode, static_cast<std::uint32_t>(switchThreadCode.size())}
+        {kSwitchThreadCode, static_cast<std::uint32_t>(switchThreadCode.size())},
+        {kSleepExThreadCode, static_cast<std::uint32_t>(sleepExThreadCode.size())},
+        {kApcCallbackCode, static_cast<std::uint32_t>(apcCallbackCode.size())}
     }};
     GuestThreadScheduler32 scheduler(
         memory, dispatcher, threadCodeRegions, 77U, 64U * 1024U, 0x70000000U);
@@ -163,8 +184,8 @@ int main() {
     ok &= expect(files.success, "installs shared CloseHandle with thread support");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler, kThreadThunkBase);
-    ok &= expect(threads.success && threads.apiCount == 7U,
-                 "installs seven thread-control and scheduling APIs");
+    ok &= expect(threads.success && threads.apiCount == 9U,
+                 "installs thread, scheduling, and APC APIs");
 
     const auto createThread = resolveAddress(registry, "CreateThread");
     const auto exitThread = resolveAddress(registry, "ExitThread");
@@ -173,12 +194,20 @@ int main() {
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
     const auto switchToThread = resolveAddress(registry, "SwitchToThread");
     const auto sleep = resolveAddress(registry, "Sleep");
+    const auto queueUserApc = resolveAddress(registry, "QueueUserAPC");
+    const auto sleepEx = resolveAddress(registry, "SleepEx");
+    const auto setLastError = resolveAddress(registry, "SetLastError");
     const auto getCurrentThreadId = resolveAddress(registry, "GetCurrentThreadId");
     ok &= expect(createThread != 0U && exitThread != 0U &&
                      getExitCode != 0U && waitForObject != 0U &&
                      closeHandle != 0U && getCurrentThreadId != 0U &&
-                     switchToThread != 0U && sleep != 0U,
-                 "resolves thread, scheduling, and shared CloseHandle APIs");
+                     switchToThread != 0U && sleep != 0U &&
+                     queueUserApc != 0U && sleepEx != 0U &&
+                     setLastError != 0U,
+                 "resolves thread, scheduling, APC, and core APIs");
+    ok &= expect(memory.write32(kSleepExIatAddress, sleepEx) &&
+                     memory.write32(kSetLastErrorIatAddress, setLastError),
+                 "binds SleepEx and APC callback API slots");
 
     ok &= expect(memory.write32(
                      kCurrentThreadIatAddress, getCurrentThreadId),
@@ -308,6 +337,40 @@ int main() {
                      finiteWaitInfo.state ==
                          wincompat::runtime::GuestThreadState32::terminated,
                  "finite thread wait schedules the target until it exits");
+
+    // QueueUserAPC must not execute immediately. The callback runs on the
+    // target guest thread only when it enters SleepEx(alertable=TRUE).
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kSleepExThreadCode, 0U, 0U, 0U});
+    const auto apcTargetHandle = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && apcTargetHandle != 0U,
+                 "creates a guest thread that enters an alertable SleepEx");
+
+    const auto lastErrorBeforeApc = environment.lastError();
+    const auto queueApcResult = invoke(
+        memory, callerStack, dispatcher, queueUserApc,
+        {kApcCallbackCode, apcTargetHandle, 0x1234U});
+    ok &= expect(queueApcResult.completed() &&
+                     reg(queueApcResult.state, Register32::eax) == 1U &&
+                     environment.lastError() == lastErrorBeforeApc,
+                 "QueueUserAPC queues callback without running it inline");
+
+    const auto apcWaitResult = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {apcTargetHandle, wincompat::runtime::kGuestInfiniteWait});
+    GuestThreadInfo32 apcTargetInfo{};
+    ok &= expect(apcWaitResult.completed() &&
+                     reg(apcWaitResult.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0 &&
+                     scheduler.getThreadInfo(
+                         apcTargetHandle, apcTargetInfo, threadError) &&
+                     apcTargetInfo.state ==
+                         wincompat::runtime::GuestThreadState32::terminated &&
+                     apcTargetInfo.exitCode ==
+                         wincompat::runtime::kWaitIoCompletion &&
+                     environment.lastError() == 42U,
+                 "SleepEx dispatches the APC on the target thread and returns WAIT_IO_COMPLETION");
 
     result = invoke(memory, callerStack, dispatcher, closeHandle,
                     {finiteWaitThreadHandle});
