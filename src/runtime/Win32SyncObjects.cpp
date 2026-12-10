@@ -68,7 +68,7 @@ bool GuestSyncObjectManager::createEvent(
     std::uint32_t& error) noexcept {
     eventHandle = 0U;
     error = 0U;
-    if (events_.size() + mutexes_.size() + semaphores_.size() >= kMaximumSyncObjects) {
+    if (events_.size() + mutexes_.size() + semaphores_.size() + criticalSections_.size() >= kMaximumSyncObjects) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
@@ -174,7 +174,7 @@ bool GuestSyncObjectManager::createMutex(
     mutexHandle = 0U;
     error = 0U;
     if ((initialOwner && ownerThreadId == 0U) ||
-        events_.size() + mutexes_.size() + semaphores_.size() >= kMaximumSyncObjects) {
+        events_.size() + mutexes_.size() + semaphores_.size() + criticalSections_.size() >= kMaximumSyncObjects) {
         error = initialOwner && ownerThreadId == 0U
             ? kEventErrorInvalidParameter
             : kEventErrorNotEnoughMemory;
@@ -317,7 +317,7 @@ bool GuestSyncObjectManager::createSemaphore(
         error = kEventErrorInvalidParameter;
         return false;
     }
-    if (events_.size() + mutexes_.size() + semaphores_.size() >=
+    if (events_.size() + mutexes_.size() + semaphores_.size() + criticalSections_.size() >=
         kMaximumSyncObjects) {
         error = kEventErrorNotEnoughMemory;
         return false;
@@ -401,6 +401,181 @@ bool GuestSyncObjectManager::releaseSemaphore(
 
 std::size_t GuestSyncObjectManager::semaphoreCount() const noexcept {
     return semaphores_.size();
+}
+
+bool GuestSyncObjectManager::initializeCriticalSection(
+    cpu::Memory32& memory,
+    std::uint32_t guestAddress,
+    std::uint32_t spinCount,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    constexpr std::uint32_t kCriticalSectionSize = 24U;
+    constexpr std::uint32_t kNoOwnerLockCount = 0xFFFFFFFFU;
+    if (guestAddress == 0U ||
+        !memory.canWrite(guestAddress, kCriticalSectionSize)) {
+        error = 998U;
+        return false;
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    if (criticalSections_.find(guestAddress) != criticalSections_.end()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+
+    try {
+        const auto inserted = criticalSections_.emplace(
+            guestAddress, CriticalSection{0U, 0U, spinCount});
+        if (!inserted.second) {
+            error = kEventErrorInvalidParameter;
+            return false;
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+
+    // x86 CRITICAL_SECTION fields: DebugInfo, LockCount, RecursionCount,
+    // OwningThread, LockSemaphore and SpinCount.
+    const bool written =
+        memory.write32(guestAddress, 0U) &&
+        memory.write32(guestAddress + 4U, kNoOwnerLockCount) &&
+        memory.write32(guestAddress + 8U, 0U) &&
+        memory.write32(guestAddress + 12U, 0U) &&
+        memory.write32(guestAddress + 16U, 0U) &&
+        memory.write32(guestAddress + 20U, spinCount);
+    if (!written) {
+        criticalSections_.erase(guestAddress);
+        error = 998U;
+        return false;
+    }
+    return true;
+}
+
+bool GuestSyncObjectManager::isCriticalSectionAvailable(
+    std::uint32_t guestAddress,
+    std::uint32_t threadId) const noexcept {
+    const auto found = criticalSections_.find(guestAddress);
+    return found != criticalSections_.end() &&
+        (found->second.ownerThreadId == 0U ||
+         found->second.ownerThreadId == threadId);
+}
+
+bool GuestSyncObjectManager::tryEnterCriticalSection(
+    cpu::Memory32& memory,
+    std::uint32_t guestAddress,
+    std::uint32_t threadId,
+    bool& acquired,
+    std::uint32_t& error) noexcept {
+    acquired = false;
+    error = 0U;
+    if (threadId == 0U) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    const auto found = criticalSections_.find(guestAddress);
+    if (found == criticalSections_.end()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+
+    auto& section = found->second;
+    if (section.ownerThreadId != 0U &&
+        section.ownerThreadId != threadId) {
+        return true;
+    }
+    if (section.recursionCount == std::numeric_limits<std::uint32_t>::max()) {
+        error = kMutexErrorTooManyPosts;
+        return false;
+    }
+    if (section.ownerThreadId == 0U) {
+        section.ownerThreadId = threadId;
+    }
+    ++section.recursionCount;
+
+    const auto lockCount = section.recursionCount - 1U;
+    if (!memory.write32(guestAddress + 4U, lockCount) ||
+        !memory.write32(guestAddress + 8U, section.recursionCount) ||
+        !memory.write32(guestAddress + 12U, section.ownerThreadId)) {
+        --section.recursionCount;
+        if (section.recursionCount == 0U) {
+            section.ownerThreadId = 0U;
+        }
+        error = 998U;
+        return false;
+    }
+    acquired = true;
+    return true;
+}
+
+bool GuestSyncObjectManager::leaveCriticalSection(
+    cpu::Memory32& memory,
+    std::uint32_t guestAddress,
+    std::uint32_t threadId,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = criticalSections_.find(guestAddress);
+    if (found == criticalSections_.end()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    auto& section = found->second;
+    if (threadId == 0U || section.ownerThreadId != threadId ||
+        section.recursionCount == 0U) {
+        error = kMutexErrorNotOwner;
+        return false;
+    }
+
+    --section.recursionCount;
+    if (section.recursionCount == 0U) {
+        section.ownerThreadId = 0U;
+    }
+    const auto lockCount = section.recursionCount == 0U
+        ? 0xFFFFFFFFU
+        : section.recursionCount - 1U;
+    if (!memory.write32(guestAddress + 4U, lockCount) ||
+        !memory.write32(guestAddress + 8U, section.recursionCount) ||
+        !memory.write32(guestAddress + 12U, section.ownerThreadId)) {
+        error = 998U;
+        return false;
+    }
+    return true;
+}
+
+bool GuestSyncObjectManager::deleteCriticalSection(
+    cpu::Memory32& memory,
+    std::uint32_t guestAddress,
+    std::uint32_t& error) noexcept {
+    error = 0U;
+    const auto found = criticalSections_.find(guestAddress);
+    if (found == criticalSections_.end()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    if (found->second.ownerThreadId != 0U ||
+        found->second.recursionCount != 0U) {
+        error = kCriticalSectionErrorBusy;
+        return false;
+    }
+    if (!memory.canWrite(guestAddress, 24U)) {
+        error = 998U;
+        return false;
+    }
+    criticalSections_.erase(found);
+    for (std::uint32_t offset = 0U; offset < 24U; offset += 4U) {
+        if (!memory.write32(guestAddress + offset, 0U)) {
+            error = 998U;
+            return false;
+        }
+    }
+    return true;
+}
+
+std::size_t GuestSyncObjectManager::criticalSectionCount() const noexcept {
+    return criticalSections_.size();
 }
 
 bool GuestSyncObjectManager::closeHandle(
