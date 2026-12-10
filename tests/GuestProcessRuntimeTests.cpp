@@ -436,6 +436,20 @@ int main() {
             mainExecution.completed() &&
                 runtime.environment().lastError() == 0x2222U,
             "runs TLS process-attach callbacks before the main entry point");
+        std::uint32_t mainTlsCallbackA = 0U;
+        std::uint32_t mainTlsCallbackB = 0U;
+        std::uint32_t mainTlsCallbackSnapshot = 0U;
+        ok &= expect(
+            addressSpace.memory().read32(
+                image.imageBase + 0x3070U, mainTlsCallbackA) &&
+                mainTlsCallbackA == 0x1001U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3074U, mainTlsCallbackB) &&
+                mainTlsCallbackB == 0x2001U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
+                mainTlsCallbackSnapshot == 0x1001U,
+            "runs main EXE process-attach callbacks in TLS-array order");
 
         const auto indexAddress =
             image.imageBase +
@@ -483,6 +497,17 @@ int main() {
         ok &= expect(readThreadTls(childHandle, childArray, childBlock) &&
                          childBlock != primaryBlock,
                      "allocates an independent static TLS block for a new thread");
+        ok &= expect(
+            addressSpace.memory().read32(
+                image.imageBase + 0x3070U, mainTlsCallbackA) &&
+                mainTlsCallbackA == 0x1002U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3074U, mainTlsCallbackB) &&
+                mainTlsCallbackB == 0x2002U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
+                mainTlsCallbackSnapshot == 0x1002U,
+            "runs main EXE TLS THREAD_ATTACH callbacks on the new thread");
         std::uint8_t primaryFirstByte = 0U;
         ok &= expect(addressSpace.memory().write8(childBlock, 0x5AU) &&
                          addressSpace.memory().read8(
@@ -579,6 +604,17 @@ int main() {
             "releases the child TEB and all main/DLL static TLS blocks on thread exit");
         ok &= expect(
             addressSpace.memory().read32(
+                image.imageBase + 0x3070U, mainTlsCallbackA) &&
+                mainTlsCallbackA == 0x1003U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3074U, mainTlsCallbackB) &&
+                mainTlsCallbackB == 0x2003U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
+                mainTlsCallbackSnapshot == 0x1003U,
+            "runs main EXE TLS THREAD_DETACH callbacks in TLS-array order");
+        ok &= expect(
+            addressSpace.memory().read32(
                 dllModuleHandle + 0x3074U, dllMainReason) &&
                 dllMainReason == 3U &&
                 addressSpace.memory().read32(
@@ -630,6 +666,17 @@ int main() {
                     dllMainObservedCallbackMarker) &&
                 dllMainObservedCallbackMarker == 0xB002U,
             "runs DLL_THREAD_ATTACH callbacks before DllMain on the new thread");
+        ok &= expect(
+            addressSpace.memory().read32(
+                image.imageBase + 0x3070U, mainTlsCallbackA) &&
+                mainTlsCallbackA == 0x1002U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3074U, mainTlsCallbackB) &&
+                mainTlsCallbackB == 0x2002U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
+                mainTlsCallbackSnapshot == 0x1002U,
+            "runs main EXE TLS THREAD_ATTACH callbacks alongside DLL notifications");
 
         ok &= expect(
             runtime.threadScheduler().closeThread(
@@ -656,6 +703,17 @@ int main() {
                 dllMainObservedCallbackMarker == 0xB002U &&
                 !addressSpace.memory().canRead(lateThreadDllBlock, 1U),
             "runs DllMain detach before reverse-order TLS callbacks and then frees the thread TLS block");
+        ok &= expect(
+            addressSpace.memory().read32(
+                image.imageBase + 0x3070U, mainTlsCallbackA) &&
+                mainTlsCallbackA == 0x1003U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3074U, mainTlsCallbackB) &&
+                mainTlsCallbackB == 0x2003U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
+                mainTlsCallbackSnapshot == 0x1003U,
+            "runs main EXE TLS THREAD_DETACH callbacks before releasing the thread TEB");
 
         std::uint32_t dllSlotAfterUnload = 0xFFFFFFFFU;
         ok &= expect(
@@ -672,7 +730,16 @@ int main() {
             runtime.releaseMainExecutableDependencies(
                 addressSpace, releaseError) &&
                 releaseError == 0U &&
-                runtime.environment().lastError() == 0x2222U,
+                runtime.environment().lastError() == 0x2222U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3070U, mainTlsCallbackA) &&
+                mainTlsCallbackA == 0x1000U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3074U, mainTlsCallbackB) &&
+                mainTlsCallbackB == 0x2000U &&
+                addressSpace.memory().read32(
+                    image.imageBase + 0x3078U, mainTlsCallbackSnapshot) &&
+                mainTlsCallbackSnapshot == 0x1000U,
             "runs TLS process-detach callbacks in table order before unload");
         std::uint32_t releasedTlsIndex = 0xFFFFFFFFU;
         ok &= expect(
