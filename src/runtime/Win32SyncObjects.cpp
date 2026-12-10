@@ -66,23 +66,134 @@ bool GuestSyncObjectManager::createEvent(
     bool manualReset,
     bool initialState,
     std::uint32_t& eventHandle,
-    std::uint32_t& error) noexcept {
+    std::uint32_t& error,
+    const std::string& name,
+    bool* alreadyExists) noexcept {
     eventHandle = 0U;
     error = 0U;
-    if (events_.size() + mutexes_.size() + semaphores_.size() + criticalSections_.size() >= kMaximumSyncObjects) {
+    if (alreadyExists != nullptr) {
+        *alreadyExists = false;
+    }
+    if (!name.empty()) {
+        const auto mutexName = mutexNames_.find(name);
+        if (mutexName != mutexNames_.end()) {
+            if (!mutexName->second.expired()) {
+                error = kEventErrorInvalidHandle;
+                return false;
+            }
+            mutexNames_.erase(mutexName);
+        }
+        const auto semaphoreName = semaphoreNames_.find(name);
+        if (semaphoreName != semaphoreNames_.end()) {
+            if (!semaphoreName->second.expired()) {
+                error = kEventErrorInvalidHandle;
+                return false;
+            }
+            semaphoreNames_.erase(semaphoreName);
+        }
+        const auto named = eventNames_.find(name);
+        if (named != eventNames_.end()) {
+            auto existing = named->second.lock();
+            if (existing) {
+                if (events_.size() + mutexes_.size() + semaphores_.size() +
+                        criticalSections_.size() >= kMaximumSyncObjects) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                const auto candidate = allocateHandle();
+                if (candidate == 0U) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                try {
+                    if (!events_.emplace(candidate, std::move(existing)).second) {
+                        error = kEventErrorNotEnoughMemory;
+                        return false;
+                    }
+                } catch (...) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                eventHandle = candidate;
+                if (alreadyExists != nullptr) {
+                    *alreadyExists = true;
+                }
+                return true;
+            }
+            eventNames_.erase(named);
+        }
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
-
     const auto candidate = allocateHandle();
     if (candidate == 0U) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
     try {
-        const auto inserted = events_.emplace(
-            candidate, Event{manualReset, initialState});
-        if (!inserted.second) {
+        auto object = std::make_shared<Event>(Event{manualReset, initialState});
+        if (!events_.emplace(candidate, object).second) {
+            error = kEventErrorNotEnoughMemory;
+            return false;
+        }
+        if (!name.empty()) {
+            try {
+                eventNames_.insert_or_assign(name, object);
+            } catch (...) {
+                events_.erase(candidate);
+                throw;
+            }
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    eventHandle = candidate;
+    return true;
+}
+
+bool GuestSyncObjectManager::openEvent(
+    const std::string& name,
+    std::uint32_t& eventHandle,
+    std::uint32_t& error) noexcept {
+    eventHandle = 0U;
+    error = 0U;
+    if (name.empty()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    const auto found = eventNames_.find(name);
+    if (found == eventNames_.end()) {
+        const auto mutexName = mutexNames_.find(name);
+        const auto semaphoreName = semaphoreNames_.find(name);
+        error = (mutexName != mutexNames_.end() && !mutexName->second.expired()) ||
+                (semaphoreName != semaphoreNames_.end() &&
+                 !semaphoreName->second.expired())
+            ? kEventErrorInvalidHandle
+            : kEventErrorFileNotFound;
+        return false;
+    }
+    auto object = found->second.lock();
+    if (!object) {
+        eventNames_.erase(found);
+        error = kEventErrorFileNotFound;
+        return false;
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    const auto candidate = allocateHandle();
+    if (candidate == 0U) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        if (!events_.emplace(candidate, std::move(object)).second) {
             error = kEventErrorNotEnoughMemory;
             return false;
         }
@@ -103,7 +214,7 @@ bool GuestSyncObjectManager::setEvent(
         error = kEventErrorInvalidHandle;
         return false;
     }
-    found->second.signaled = true;
+    found->second->signaled = true;
     return true;
 }
 
@@ -116,7 +227,7 @@ bool GuestSyncObjectManager::resetEvent(
         error = kEventErrorInvalidHandle;
         return false;
     }
-    found->second.signaled = false;
+    found->second->signaled = false;
     return true;
 }
 
@@ -141,7 +252,7 @@ bool GuestSyncObjectManager::isEventHandle(
 bool GuestSyncObjectManager::isSignaled(
     std::uint32_t eventHandle) const noexcept {
     const auto found = events_.find(eventHandle);
-    return found != events_.end() && found->second.signaled;
+    return found != events_.end() && found->second->signaled;
 }
 
 bool GuestSyncObjectManager::waitEvent(
@@ -156,9 +267,9 @@ bool GuestSyncObjectManager::waitEvent(
         return false;
     }
 
-    signaled = found->second.signaled;
-    if (signaled && !found->second.manualReset) {
-        found->second.signaled = false;
+    signaled = found->second->signaled;
+    if (signaled && !found->second->manualReset) {
+        found->second->signaled = false;
     }
     return true;
 }
@@ -171,29 +282,141 @@ bool GuestSyncObjectManager::createMutex(
     bool initialOwner,
     std::uint32_t ownerThreadId,
     std::uint32_t& mutexHandle,
-    std::uint32_t& error) noexcept {
+    std::uint32_t& error,
+    const std::string& name,
+    bool* alreadyExists) noexcept {
     mutexHandle = 0U;
     error = 0U;
-    if ((initialOwner && ownerThreadId == 0U) ||
-        events_.size() + mutexes_.size() + semaphores_.size() + criticalSections_.size() >= kMaximumSyncObjects) {
-        error = initialOwner && ownerThreadId == 0U
-            ? kEventErrorInvalidParameter
-            : kEventErrorNotEnoughMemory;
+    if (alreadyExists != nullptr) {
+        *alreadyExists = false;
+    }
+    if (initialOwner && ownerThreadId == 0U) {
+        error = kEventErrorInvalidParameter;
         return false;
     }
-
+    if (!name.empty()) {
+        const auto eventName = eventNames_.find(name);
+        if (eventName != eventNames_.end()) {
+            if (!eventName->second.expired()) {
+                error = kEventErrorInvalidHandle;
+                return false;
+            }
+            eventNames_.erase(eventName);
+        }
+        const auto semaphoreName = semaphoreNames_.find(name);
+        if (semaphoreName != semaphoreNames_.end()) {
+            if (!semaphoreName->second.expired()) {
+                error = kEventErrorInvalidHandle;
+                return false;
+            }
+            semaphoreNames_.erase(semaphoreName);
+        }
+        const auto named = mutexNames_.find(name);
+        if (named != mutexNames_.end()) {
+            auto existing = named->second.lock();
+            if (existing) {
+                if (events_.size() + mutexes_.size() + semaphores_.size() +
+                        criticalSections_.size() >= kMaximumSyncObjects) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                const auto candidate = allocateHandle();
+                if (candidate == 0U) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                try {
+                    if (!mutexes_.emplace(candidate, std::move(existing)).second) {
+                        error = kEventErrorNotEnoughMemory;
+                        return false;
+                    }
+                } catch (...) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                mutexHandle = candidate;
+                if (alreadyExists != nullptr) {
+                    *alreadyExists = true;
+                }
+                return true;
+            }
+            mutexNames_.erase(named);
+        }
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
     const auto candidate = allocateHandle();
     if (candidate == 0U) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
     try {
-        const auto inserted = mutexes_.emplace(
-            candidate,
-            Mutex{initialOwner ? ownerThreadId : 0U,
-                  initialOwner ? 1U : 0U,
-                  false});
-        if (!inserted.second) {
+        auto object = std::make_shared<Mutex>(Mutex{
+            initialOwner ? ownerThreadId : 0U,
+            initialOwner ? 1U : 0U,
+            false});
+        if (!mutexes_.emplace(candidate, object).second) {
+            error = kEventErrorNotEnoughMemory;
+            return false;
+        }
+        if (!name.empty()) {
+            try {
+                mutexNames_.insert_or_assign(name, object);
+            } catch (...) {
+                mutexes_.erase(candidate);
+                throw;
+            }
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    mutexHandle = candidate;
+    return true;
+}
+
+bool GuestSyncObjectManager::openMutex(
+    const std::string& name,
+    std::uint32_t& mutexHandle,
+    std::uint32_t& error) noexcept {
+    mutexHandle = 0U;
+    error = 0U;
+    if (name.empty()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    const auto found = mutexNames_.find(name);
+    if (found == mutexNames_.end()) {
+        const auto eventName = eventNames_.find(name);
+        const auto semaphoreName = semaphoreNames_.find(name);
+        error = (eventName != eventNames_.end() && !eventName->second.expired()) ||
+                (semaphoreName != semaphoreNames_.end() &&
+                 !semaphoreName->second.expired())
+            ? kEventErrorInvalidHandle
+            : kEventErrorFileNotFound;
+        return false;
+    }
+    auto object = found->second.lock();
+    if (!object) {
+        mutexNames_.erase(found);
+        error = kEventErrorFileNotFound;
+        return false;
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    const auto candidate = allocateHandle();
+    if (candidate == 0U) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        if (!mutexes_.emplace(candidate, std::move(object)).second) {
             error = kEventErrorNotEnoughMemory;
             return false;
         }
@@ -215,8 +438,8 @@ bool GuestSyncObjectManager::isMutexAvailable(
     std::uint32_t threadId) const noexcept {
     const auto found = mutexes_.find(mutexHandle);
     return found != mutexes_.end() &&
-        (found->second.ownerThreadId == 0U ||
-         found->second.ownerThreadId == threadId);
+        (found->second->ownerThreadId == 0U ||
+         found->second->ownerThreadId == threadId);
 }
 
 bool GuestSyncObjectManager::acquireMutex(
@@ -239,7 +462,7 @@ bool GuestSyncObjectManager::acquireMutex(
         return false;
     }
 
-    auto& mutex = found->second;
+    auto& mutex = *found->second;
     if (mutex.ownerThreadId == 0U) {
         mutex.ownerThreadId = threadId;
         mutex.recursionCount = 1U;
@@ -270,7 +493,7 @@ bool GuestSyncObjectManager::releaseMutex(
         error = kEventErrorInvalidHandle;
         return false;
     }
-    auto& mutex = found->second;
+    auto& mutex = *found->second;
     if (threadId == 0U || mutex.ownerThreadId != threadId ||
         mutex.recursionCount == 0U) {
         error = kMutexErrorNotOwner;
@@ -290,10 +513,10 @@ void GuestSyncObjectManager::abandonMutexesOwnedBy(
     }
     for (auto& [handle, mutex] : mutexes_) {
         static_cast<void>(handle);
-        if (mutex.ownerThreadId == threadId) {
-            mutex.ownerThreadId = 0U;
-            mutex.recursionCount = 0U;
-            mutex.abandoned = true;
+        if (mutex->ownerThreadId == threadId) {
+            mutex->ownerThreadId = 0U;
+            mutex->recursionCount = 0U;
+            mutex->abandoned = true;
         }
     }
 }
@@ -306,33 +529,140 @@ bool GuestSyncObjectManager::createSemaphore(
     std::uint32_t initialCount,
     std::uint32_t maximumCount,
     std::uint32_t& semaphoreHandle,
-    std::uint32_t& error) noexcept {
+    std::uint32_t& error,
+    const std::string& name,
+    bool* alreadyExists) noexcept {
     semaphoreHandle = 0U;
     error = 0U;
-    // Win32 semaphore counts are signed LONG values and must be positive
-    // for the maximum; reject values with the sign bit set as well.
+    if (alreadyExists != nullptr) {
+        *alreadyExists = false;
+    }
     constexpr std::uint32_t kMaximumSignedCount = 0x7FFFFFFFU;
-    if (maximumCount == 0U ||
-        maximumCount > kMaximumSignedCount ||
+    if (maximumCount == 0U || maximumCount > kMaximumSignedCount ||
         initialCount > maximumCount) {
         error = kEventErrorInvalidParameter;
         return false;
     }
-    if (events_.size() + mutexes_.size() + semaphores_.size() + criticalSections_.size() >=
-        kMaximumSyncObjects) {
+    if (!name.empty()) {
+        const auto eventName = eventNames_.find(name);
+        if (eventName != eventNames_.end()) {
+            if (!eventName->second.expired()) {
+                error = kEventErrorInvalidHandle;
+                return false;
+            }
+            eventNames_.erase(eventName);
+        }
+        const auto mutexName = mutexNames_.find(name);
+        if (mutexName != mutexNames_.end()) {
+            if (!mutexName->second.expired()) {
+                error = kEventErrorInvalidHandle;
+                return false;
+            }
+            mutexNames_.erase(mutexName);
+        }
+        const auto named = semaphoreNames_.find(name);
+        if (named != semaphoreNames_.end()) {
+            auto existing = named->second.lock();
+            if (existing) {
+                if (events_.size() + mutexes_.size() + semaphores_.size() +
+                        criticalSections_.size() >= kMaximumSyncObjects) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                const auto candidate = allocateHandle();
+                if (candidate == 0U) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                try {
+                    if (!semaphores_.emplace(candidate, std::move(existing)).second) {
+                        error = kEventErrorNotEnoughMemory;
+                        return false;
+                    }
+                } catch (...) {
+                    error = kEventErrorNotEnoughMemory;
+                    return false;
+                }
+                semaphoreHandle = candidate;
+                if (alreadyExists != nullptr) {
+                    *alreadyExists = true;
+                }
+                return true;
+            }
+            semaphoreNames_.erase(named);
+        }
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
-
     const auto candidate = allocateHandle();
     if (candidate == 0U) {
         error = kEventErrorNotEnoughMemory;
         return false;
     }
     try {
-        const auto inserted = semaphores_.emplace(
-            candidate, Semaphore{initialCount, maximumCount});
-        if (!inserted.second) {
+        auto object = std::make_shared<Semaphore>(
+            Semaphore{initialCount, maximumCount});
+        if (!semaphores_.emplace(candidate, object).second) {
+            error = kEventErrorNotEnoughMemory;
+            return false;
+        }
+        if (!name.empty()) {
+            try {
+                semaphoreNames_.insert_or_assign(name, object);
+            } catch (...) {
+                semaphores_.erase(candidate);
+                throw;
+            }
+        }
+    } catch (...) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    semaphoreHandle = candidate;
+    return true;
+}
+
+bool GuestSyncObjectManager::openSemaphore(
+    const std::string& name,
+    std::uint32_t& semaphoreHandle,
+    std::uint32_t& error) noexcept {
+    semaphoreHandle = 0U;
+    error = 0U;
+    if (name.empty()) {
+        error = kEventErrorInvalidParameter;
+        return false;
+    }
+    const auto found = semaphoreNames_.find(name);
+    if (found == semaphoreNames_.end()) {
+        const auto eventName = eventNames_.find(name);
+        const auto mutexName = mutexNames_.find(name);
+        error = (eventName != eventNames_.end() && !eventName->second.expired()) ||
+                (mutexName != mutexNames_.end() && !mutexName->second.expired())
+            ? kEventErrorInvalidHandle
+            : kEventErrorFileNotFound;
+        return false;
+    }
+    auto object = found->second.lock();
+    if (!object) {
+        semaphoreNames_.erase(found);
+        error = kEventErrorFileNotFound;
+        return false;
+    }
+    if (events_.size() + mutexes_.size() + semaphores_.size() +
+            criticalSections_.size() >= kMaximumSyncObjects) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    const auto candidate = allocateHandle();
+    if (candidate == 0U) {
+        error = kEventErrorNotEnoughMemory;
+        return false;
+    }
+    try {
+        if (!semaphores_.emplace(candidate, std::move(object)).second) {
             error = kEventErrorNotEnoughMemory;
             return false;
         }
@@ -352,7 +682,7 @@ bool GuestSyncObjectManager::isSemaphoreHandle(
 bool GuestSyncObjectManager::isSemaphoreAvailable(
     std::uint32_t semaphoreHandle) const noexcept {
     const auto found = semaphores_.find(semaphoreHandle);
-    return found != semaphores_.end() && found->second.currentCount > 0U;
+    return found != semaphores_.end() && found->second->currentCount > 0U;
 }
 
 bool GuestSyncObjectManager::acquireSemaphore(
@@ -366,10 +696,10 @@ bool GuestSyncObjectManager::acquireSemaphore(
         error = kEventErrorInvalidHandle;
         return false;
     }
-    if (found->second.currentCount == 0U) {
+    if (found->second->currentCount == 0U) {
         return true;
     }
-    --found->second.currentCount;
+    --found->second->currentCount;
     acquired = true;
     return true;
 }
@@ -390,13 +720,13 @@ bool GuestSyncObjectManager::releaseSemaphore(
         error = kEventErrorInvalidParameter;
         return false;
     }
-    if (releaseCount > found->second.maximumCount -
-            found->second.currentCount) {
+    if (releaseCount > found->second->maximumCount -
+            found->second->currentCount) {
         error = kSemaphoreErrorTooManyPosts;
         return false;
     }
-    previousCount = found->second.currentCount;
-    found->second.currentCount += releaseCount;
+    previousCount = found->second->currentCount;
+    found->second->currentCount += releaseCount;
     return true;
 }
 
@@ -461,8 +791,8 @@ bool GuestSyncObjectManager::isCriticalSectionAvailable(
     std::uint32_t threadId) const noexcept {
     const auto found = criticalSections_.find(guestAddress);
     return found != criticalSections_.end() &&
-        (found->second.ownerThreadId == 0U ||
-         found->second.ownerThreadId == threadId);
+        (found->second->ownerThreadId == 0U ||
+         found->second->ownerThreadId == threadId);
 }
 
 bool GuestSyncObjectManager::tryEnterCriticalSection(
@@ -564,8 +894,8 @@ bool GuestSyncObjectManager::deleteCriticalSection(
         error = kEventErrorInvalidParameter;
         return false;
     }
-    if (found->second.ownerThreadId != 0U ||
-        found->second.recursionCount != 0U) {
+    if (found->second->ownerThreadId != 0U ||
+        found->second->recursionCount != 0U) {
         error = kCriticalSectionErrorBusy;
         return false;
     }
@@ -590,7 +920,10 @@ std::size_t GuestSyncObjectManager::criticalSectionCount() const noexcept {
 bool GuestSyncObjectManager::closeHandle(
     std::uint32_t handle,
     std::uint32_t& error) noexcept {
-    if (closeEvent(handle, error)) {
+    const auto event = events_.find(handle);
+    if (event != events_.end()) {
+        events_.erase(event);
+        error = 0U;
         return true;
     }
     const auto mutex = mutexes_.find(handle);
