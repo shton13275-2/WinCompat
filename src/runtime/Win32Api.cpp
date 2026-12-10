@@ -92,6 +92,10 @@ std::uint32_t Win32ApiEnvironment::threadId() const noexcept {
     return threadId_;
 }
 
+void Win32ApiEnvironment::setThreadId(std::uint32_t value) noexcept {
+    threadId_ = value == 0U ? 1U : value;
+}
+
 std::uint64_t Win32ApiEnvironment::elapsedMilliseconds() const noexcept {
     const auto elapsed = std::chrono::steady_clock::now() - startTime_;
     const auto milliseconds =
