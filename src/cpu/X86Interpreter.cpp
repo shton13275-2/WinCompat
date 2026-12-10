@@ -288,6 +288,21 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
     return result;
 }
 
+[[nodiscard]] ExecutionResult memoryFailure(
+    CpuState32 state,
+    std::uint64_t executed,
+    const char* message,
+    std::uint32_t instructionAddress,
+    std::uint32_t faultAddress,
+    MemoryAccessKind32 access,
+    bool addressOverflow = false) {
+    auto result = failure(
+        state, StopReason::memoryAccessViolation, executed, message);
+    result.memoryFault = MemoryAccessFault32{
+        instructionAddress, faultAddress, access, addressOverflow};
+    return result;
+}
+
 [[nodiscard]] ExecutionResult run32Impl(
     std::span<const std::uint8_t> code,
     CpuState32 initialState,
@@ -427,8 +442,12 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     static_cast<std::uint64_t>(state.fsBase) + address;
                 if (segmentedAddress >
                     std::numeric_limits<std::uint32_t>::max()) {
-                    return failure(state, StopReason::memoryAccessViolation,
-                                   executed, "FS-segmented address overflows 32 bits");
+                    return memoryFailure(
+                        state, executed, "FS-segmented address overflows 32 bits",
+                        state.eip, std::numeric_limits<std::uint32_t>::max(),
+                        opcode == 0xA1U ? MemoryAccessKind32::read
+                                        : MemoryAccessKind32::write,
+                        true);
                 }
                 address = static_cast<std::uint32_t>(segmentedAddress);
             }
@@ -443,8 +462,11 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 success = memory->write32(address, state.registers[kEax]);
             }
             if (!success) {
-                return failure(state, StopReason::memoryAccessViolation,
-                               executed, "Guest memory access was denied");
+                return memoryFailure(
+                    state, executed, "Guest memory access was denied",
+                    state.eip, address,
+                    opcode == 0xA1U ? MemoryAccessKind32::read
+                                    : MemoryAccessKind32::write);
             }
             cursor += 4U;
             state.eip = codeBase + static_cast<std::uint32_t>(cursor);
@@ -465,8 +487,10 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                                executed, "Truncated ModRM/SIB operand");
             }
             if (decodeStatus == DecodeStatus::invalidAddress) {
-                return failure(state, StopReason::memoryAccessViolation,
-                               executed, "Effective guest address overflows 32 bits");
+                return memoryFailure(
+                    state, executed, "Effective guest address overflows 32 bits",
+                    state.eip, std::numeric_limits<std::uint32_t>::max(),
+                    MemoryAccessKind32::read, true);
             }
             if (fsSegmentOverride && !rmOperand.isRegister) {
                 const auto segmentedAddress =
@@ -474,8 +498,12 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     rmOperand.address;
                 if (segmentedAddress >
                     std::numeric_limits<std::uint32_t>::max()) {
-                    return failure(state, StopReason::memoryAccessViolation,
-                                   executed, "FS-segmented address overflows 32 bits");
+                    return memoryFailure(
+                        state, executed, "FS-segmented address overflows 32 bits",
+                        state.eip, std::numeric_limits<std::uint32_t>::max(),
+                        opcode == 0x89U ? MemoryAccessKind32::write
+                                        : MemoryAccessKind32::read,
+                        true);
                 }
                 rmOperand.address =
                     static_cast<std::uint32_t>(segmentedAddress);
@@ -498,13 +526,21 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                 if (opcode == 0x89U) {
                     left = state.registers[regIndex];
                     if (!writeOperand(rmOperand, state, memory, stack, left)) {
+                        if (!rmOperand.isRegister) {
+                            return memoryFailure(
+                                state, executed, "MOV destination was not writable",
+                                state.eip, rmOperand.address,
+                                MemoryAccessKind32::write);
+                        }
                         return failure(state, StopReason::memoryAccessViolation,
                                        executed, "MOV destination was not writable");
                     }
                 } else {
                     if (!readOperand(rmOperand, state, memory, right)) {
-                        return failure(state, StopReason::memoryAccessViolation,
-                                       executed, "MOV source was not readable");
+                        return memoryFailure(
+                            state, executed, "MOV source was not readable",
+                            state.eip, rmOperand.address,
+                            MemoryAccessKind32::read);
                     }
                     if (!writeOperand(regOperand, state, memory, stack, right)) {
                         return failure(state, StopReason::invalidState, executed,
@@ -514,8 +550,10 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             } else {
                 if (!readOperand(destination, state, memory, left) ||
                     !readOperand(source, state, memory, right)) {
-                    return failure(state, StopReason::memoryAccessViolation,
-                                   executed, "ModRM memory operand was not readable");
+                    return memoryFailure(
+                        state, executed, "ModRM memory operand was not readable",
+                        state.eip, rmOperand.address,
+                        MemoryAccessKind32::read);
                 }
 
                 std::uint32_t result = 0;
@@ -543,6 +581,12 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
 
                 if (!isTest && opcode != 0x39U && opcode != 0x3BU) {
                     if (!writeOperand(destination, state, memory, stack, result)) {
+                        if (!destination.isRegister) {
+                            return memoryFailure(
+                                state, executed, "ModRM destination was not writable",
+                                state.eip, destination.address,
+                                MemoryAccessKind32::write);
+                        }
                         return failure(state, StopReason::memoryAccessViolation,
                                        executed, "ModRM destination was not writable");
                     }
@@ -712,8 +756,10 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                                executed, "Truncated indirect CALL/JMP operand");
             }
             if (decodeStatus == DecodeStatus::invalidAddress) {
-                return failure(state, StopReason::memoryAccessViolation,
-                               executed, "Indirect CALL/JMP address overflows 32 bits");
+                return memoryFailure(
+                    state, executed, "Indirect CALL/JMP address overflows 32 bits",
+                    state.eip, std::numeric_limits<std::uint32_t>::max(),
+                    MemoryAccessKind32::read, true);
             }
             if (fsSegmentOverride && !operand.isRegister) {
                 const auto segmentedAddress =
@@ -721,8 +767,10 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
                     operand.address;
                 if (segmentedAddress >
                     std::numeric_limits<std::uint32_t>::max()) {
-                    return failure(state, StopReason::memoryAccessViolation,
-                                   executed, "FS-segmented indirect target overflows 32 bits");
+                    return memoryFailure(
+                        state, executed, "FS-segmented indirect target overflows 32 bits",
+                        state.eip, std::numeric_limits<std::uint32_t>::max(),
+                        MemoryAccessKind32::read, true);
                 }
                 operand.address =
                     static_cast<std::uint32_t>(segmentedAddress);
@@ -737,8 +785,9 @@ void updateLogicFlags(CpuState32& state, std::uint32_t result) noexcept {
             }
             std::uint32_t target = 0U;
             if (!readOperand(operand, state, memory, target)) {
-                return failure(state, StopReason::memoryAccessViolation,
-                               executed, "Indirect CALL/JMP target was not readable");
+                return memoryFailure(
+                    state, executed, "Indirect CALL/JMP target was not readable",
+                    state.eip, operand.address, MemoryAccessKind32::read);
             }
             const auto returnAddress =
                 codeBase + static_cast<std::uint32_t>(cursor);
@@ -917,11 +966,11 @@ ExecutionResult run32(std::span<const std::uint8_t> code,
 }
 
 ExecutionResult run32FromMemory(Memory32& memory,
-                                Stack32& stack,
-                                std::uint32_t codeBase,
-                                std::uint32_t codeSize,
-                                CpuState32 initialState,
-                                std::uint64_t instructionLimit) {
+                                 Stack32& stack,
+                                 std::uint32_t codeBase,
+                                 std::uint32_t codeSize,
+                                 CpuState32 initialState,
+                                 std::uint64_t instructionLimit) {
     if (codeSize == 0U ||
         static_cast<std::uint64_t>(codeBase) + codeSize >
             std::numeric_limits<std::uint32_t>::max()) {
@@ -929,8 +978,13 @@ ExecutionResult run32FromMemory(Memory32& memory,
                        "Executable guest code range is invalid");
     }
     if (!memory.canExecute(codeBase, codeSize)) {
-        return failure(initialState, StopReason::memoryAccessViolation, 0,
-                       "Guest instruction fetch requires executable mapped memory");
+        const auto instructionAddress =
+            initialState.eip == 0U ? codeBase : initialState.eip;
+        return memoryFailure(
+            initialState, 0U,
+            "Guest instruction fetch requires executable mapped memory",
+            instructionAddress, instructionAddress,
+            MemoryAccessKind32::execute);
     }
     if (!stack.valid() || !stack.usesMemory(memory)) {
         return failure(initialState, StopReason::invalidState, 0,
@@ -943,8 +997,11 @@ ExecutionResult run32FromMemory(Memory32& memory,
     try {
         std::vector<std::uint8_t> code(codeSize);
         if (!memory.readExecutableBytes(codeBase, code)) {
-            return failure(initialState, StopReason::memoryAccessViolation, 0,
-                           "Guest instruction fetch requires executable mapped memory");
+            return memoryFailure(
+                initialState, 0U,
+                "Guest instruction fetch requires executable mapped memory",
+                initialState.eip, initialState.eip,
+                MemoryAccessKind32::execute);
         }
         return run32Impl(code, initialState, instructionLimit,
                          &memory, &stack, codeBase, true);
