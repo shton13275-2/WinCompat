@@ -162,7 +162,7 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
 
     // DllMain reads TEB.ThreadLocalStoragePointer[1], records the notification
     // reason, and snapshots the last TLS callback value to verify ordering.
-    const std::array<std::uint8_t, 43U> dllMainCode{
+    const std::array<std::uint8_t, 51U> dllMainCode{
         0x64U, 0xA1U, 0x2CU, 0x00U, 0x00U, 0x00U, // mov eax, fs:[0x2C]
         0x8BU, 0x40U, 0x04U,                     // mov eax, [eax + 4]
         0x8BU, 0x00U,                            // mov eax, [eax]
@@ -171,7 +171,10 @@ std::vector<std::uint8_t> makeStaticTlsDllPE32() {
         0xA3U, 0x74U, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x3074], eax
         0xA1U, 0x78U, 0x30U, 0x60U, 0x00U,       // mov eax, [imageBase+0x3078]
         0xA3U, 0x7CU, 0x30U, 0x60U, 0x00U,       // mov [imageBase+0x307C], eax
-        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // mov eax, 1
+        0x8BU, 0x44U, 0x24U, 0x08U,             // mov eax, [esp+8]
+        0x3DU, 0x02U, 0x00U, 0x00U, 0x00U,       // cmp eax, DLL_THREAD_ATTACH
+        0x75U, 0x02U,                            // jne return
+        0x31U, 0xC0U,                            // xor eax, eax (FALSE for thread attach)
         0xC2U, 0x0CU, 0x00U                      // ret 12
     };
     std::copy(
