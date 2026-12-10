@@ -74,7 +74,7 @@ public:
     // runtime is destroyed.
     [[nodiscard]] bool releaseMainExecutableDependencies(
         GuestProcessAddressSpace32& addressSpace,
-        std::uint32_t& error) noexcept;
+        std::uint32_t& error);
 
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] const std::string& initializationError() const noexcept;
