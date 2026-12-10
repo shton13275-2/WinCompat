@@ -81,6 +81,17 @@ public:
     [[nodiscard]] GuestThreadStep32 runNextQuantum(
         std::uint64_t instructionBudget = 1000U);
 
+    // Yields one bounded quantum to another ready guest thread, if any.
+    [[nodiscard]] bool yieldCurrentThread(
+        std::uint64_t instructionBudget,
+        bool& anotherThreadRan);
+
+    // Sleeps against the host monotonic clock while cooperatively scheduling
+    // other guest threads. INFINITE is intentionally rejected.
+    [[nodiscard]] bool sleepCurrentThread(
+        std::uint32_t milliseconds,
+        std::uint64_t totalInstructionBudget);
+
     // Cooperatively runs other ready threads until condition becomes true or
     // no runnable thread / the global instruction budget is exhausted.
     [[nodiscard]] bool runUntilCondition(
