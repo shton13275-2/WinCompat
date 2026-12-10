@@ -413,17 +413,35 @@ int main() {
         auto importedExecutable = makePE32WithImports();
         std::fill(importedExecutable.begin() + 0x340,
                   importedExecutable.begin() + 0x360, 0U);
-        const std::string missingDllName = "missing.dll";
-        for (std::size_t index = 0U; index < missingDllName.size(); ++index) {
+        const std::string firstDllName = "sample.dll";
+        for (std::size_t index = 0U; index < firstDllName.size(); ++index) {
             importedExecutable[0x340U + index] =
-                static_cast<std::uint8_t>(missingDllName[index]);
+                static_cast<std::uint8_t>(firstDllName[index]);
         }
         writeU32(importedExecutable, 0x384U, 0U);
+        const std::string importedFunction = "SampleFunction";
         std::fill(importedExecutable.begin() + 0x3A2,
                   importedExecutable.begin() + 0x3C0, 0U);
-        const std::string importedFunction = "SampleFunction";
         for (std::size_t index = 0U; index < importedFunction.size(); ++index) {
             importedExecutable[0x3A2U + index] =
+                static_cast<std::uint8_t>(importedFunction[index]);
+        }
+
+        // Append a second import descriptor that is intentionally missing.
+        writeU32(importedExecutable, kOptionalOffset + 96U + 12U, 60U);
+        writeU32(importedExecutable, 0x314U, 0x1190U);
+        writeU32(importedExecutable, 0x31CU, 0x1150U);
+        writeU32(importedExecutable, 0x320U, 0x1170U);
+        const std::string missingDllName = "missing.dll";
+        for (std::size_t index = 0U; index < missingDllName.size(); ++index) {
+            importedExecutable[0x350U + index] =
+                static_cast<std::uint8_t>(missingDllName[index]);
+        }
+        writeU32(importedExecutable, 0x390U, 0x11B0U);
+        writeU32(importedExecutable, 0x394U, 0U);
+        writeU16(importedExecutable, 0x3B0U, 0U);
+        for (std::size_t index = 0U; index < importedFunction.size(); ++index) {
+            importedExecutable[0x3B2U + index] =
                 static_cast<std::uint8_t>(importedFunction[index]);
         }
 
@@ -431,21 +449,42 @@ int main() {
         ok &= expect(process.loadExecutable(importedExecutable),
                      "maps an executable with a missing DLL dependency");
         wincompat::runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        const auto dllBytes = makeExportingDll();
+        std::uint32_t fileHandle = 0U;
+        std::uint32_t fileError = 0U;
+        ok &= expect(fileSystem.createFile(
+                         "C:\\Apps\\sample.dll",
+                         wincompat::runtime::kGenericRead |
+                             wincompat::runtime::kGenericWrite,
+                         wincompat::runtime::kCreateAlways,
+                         fileHandle, fileError),
+                     "creates the first DLL before the missing dependency");
+        std::uint32_t bytesWritten = 0U;
+        ok &= expect(fileSystem.writeFile(
+                         fileHandle, dllBytes, bytesWritten, fileError) &&
+                         bytesWritten == dllBytes.size() &&
+                         fileSystem.closeHandle(fileHandle, fileError),
+                     "stores the first DLL for the rollback test");
+
         wincompat::runtime::ApiRegistry registry;
         wincompat::runtime::GuestModuleManager modules(
             process.memory(), fileSystem, registry);
         const auto binding = process.loadDependenciesAndBindImports(
             fileSystem, modules, "C:\\Apps\\Missing.exe", registry);
-        std::uint32_t originalIat = 1U;
+        std::uint32_t firstIat = 1U;
+        std::uint32_t secondIat = 1U;
         ok &= expect(!binding.valid &&
                          binding.error.find("missing.dll") != std::string::npos &&
                          modules.loadedModuleCount() == 0U &&
                          process.memory().read32(
                              process.mainImage().imageBase + 0x1160U,
-                             originalIat) &&
-                         originalIat == 0U &&
+                             firstIat) &&
+                         process.memory().read32(
+                             process.mainImage().imageBase + 0x1170U,
+                             secondIat) &&
+                         firstIat == 0U && secondIat == 0U &&
                          !process.executionReady(),
-                     "rejects a missing DLL without partially binding the IAT");
+                     "rolls back an earlier DLL and leaves every IAT slot unchanged");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
