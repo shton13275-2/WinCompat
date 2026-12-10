@@ -20,7 +20,7 @@ using wincompat::runtime::ApiLookupStatus;
 using wincompat::runtime::ApiRegistry;
 using wincompat::runtime::GuestApiDispatcher;
 using wincompat::runtime::GuestCodeRegion32;
-using wincompat::runtime::GuestEventManager;
+using wincompat::runtime::GuestSyncObjectManager;
 using wincompat::runtime::GuestThreadScheduler32;
 using wincompat::runtime::VirtualFileSystem;
 using wincompat::runtime::Win32ApiEnvironment;
@@ -109,7 +109,7 @@ int main() {
     GuestApiDispatcher dispatcher;
     Win32ApiEnvironment environment(4242U, 77U);
     VirtualFileSystem fileSystem;
-    GuestEventManager eventManager;
+    GuestSyncObjectManager syncObjects;
 
     const std::vector<std::uint8_t> callerCode{
         0xFFU, 0x15U, 0x00U, 0x30U, 0x00U, 0x00U, // call [0x3000]
@@ -147,14 +147,14 @@ int main() {
     ok &= expect(core.success, "installs core Win32 APIs");
     const auto files = wincompat::runtime::registerFileWin32Apis(
         registry, dispatcher, memory, environment, fileSystem,
-        kFileThunkBase, &scheduler, &eventManager);
+        kFileThunkBase, &scheduler, &syncObjects);
     ok &= expect(files.success, "installs shared CloseHandle routing");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler,
-        kThreadThunkBase, &eventManager);
+        kThreadThunkBase, &syncObjects);
     ok &= expect(threads.success, "connects WaitForSingleObject to events");
-    const auto events = wincompat::runtime::registerEventWin32Apis(
-        registry, dispatcher, memory, environment, eventManager,
+    const auto events = wincompat::runtime::registerSyncObjectWin32Apis(
+        registry, dispatcher, memory, environment, syncObjects,
         kEventThunkBase);
     ok &= expect(events.success && events.apiCount == 3U,
                  "registers CreateEventA, SetEvent and ResetEvent");
@@ -175,7 +175,7 @@ int main() {
     const auto manualEvent = reg(result.state, Register32::eax);
     ok &= expect(result.completed() &&
                      manualEvent == 0xF0000000U &&
-                     eventManager.eventCount() == 1U,
+                     syncObjects.eventCount() == 1U,
                  "creates an initially nonsignaled manual-reset event");
 
     result = invoke(memory, callerStack, dispatcher, waitForObject,
