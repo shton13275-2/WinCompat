@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 namespace {
 
@@ -186,6 +187,40 @@ int main() {
     }
     ok &= expect(memory.regionCount() == initialRegionCount,
                  "unmaps the PEB, TEB and process-parameters pages when the owner is destroyed");
+
+    {
+        GuestProcessEnvironment32 environment(memory);
+        const std::string unicodeImagePath =
+            std::string("C:\\Apps\\") +
+            "\\xE3\\x83\\x86\\xE3\\x82\\xB9\\xE3\\x83\\x88.exe";
+        std::uint32_t error = 0U;
+        std::uint32_t imagePathBuffer = 0U;
+        ok &= expect(environment.initialize(
+                         0x00400000U, 2U, 2U, stack,
+                         unicodeImagePath, unicodeImagePath, "C:\\Apps", error) &&
+                         error == 0U &&
+                         memory.read32(
+                             environment.processParametersAddress() +
+                                 wincompat::runtime::kGuestProcessParameters32ImagePathOffset +
+                                 wincompat::runtime::kGuestUnicodeString32BufferOffset,
+                             imagePathBuffer) &&
+                         readU16(memory, imagePathBuffer + 16U) == 0x30C6U &&
+                         readU16(memory, imagePathBuffer + 18U) == 0x30B9U &&
+                         readU16(memory, imagePathBuffer + 20U) == 0x30C8U,
+                     "encodes non-ASCII image paths as UTF-16 surrogate-safe code units");
+    }
+
+    {
+        GuestProcessEnvironment32 environment(memory);
+        const std::string invalidUtf8("\\xC0\\xAF", 2U);
+        std::uint32_t error = 0U;
+        ok &= expect(!environment.initialize(
+                         0x00400000U, 3U, 3U, stack,
+                         invalidUtf8, invalidUtf8, {}, error) &&
+                         error == 87U &&
+                         memory.regionCount() == initialRegionCount,
+                     "rejects invalid UTF-8 before mapping process environment pages");
+    }
 
     {
         GuestProcessEnvironmentOptions32 collisionOptions{};
