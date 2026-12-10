@@ -216,10 +216,6 @@ bool buildGuestAccessViolationPacket32(
     // Win32 x86 CONTEXT layout. Fields not represented by CpuState32,
     // including floating-point, debug, and extended registers, are zeroed.
     constexpr std::size_t kContextFlagsOffset = 0U;
-    constexpr std::size_t kSegGsOffset = 140U;
-    constexpr std::size_t kSegFsOffset = 144U;
-    constexpr std::size_t kSegEsOffset = 148U;
-    constexpr std::size_t kSegDsOffset = 152U;
     constexpr std::size_t kEdiOffset = 156U;
     constexpr std::size_t kEsiOffset = 160U;
     constexpr std::size_t kEbxOffset = 164U;
@@ -228,18 +224,12 @@ bool buildGuestAccessViolationPacket32(
     constexpr std::size_t kEaxOffset = 176U;
     constexpr std::size_t kEbpOffset = 180U;
     constexpr std::size_t kEipOffset = 184U;
-    constexpr std::size_t kSegCsOffset = 188U;
     constexpr std::size_t kEFlagsOffset = 192U;
     constexpr std::size_t kEspOffset = 196U;
-    constexpr std::size_t kSegSsOffset = 200U;
 
     std::array<std::uint8_t, kGuestContext32Size> context{};
     writeLittleEndian32(
-        context, kContextFlagsOffset, kGuestContextI386Full32);
-    writeLittleEndian32(context, kSegGsOffset, 0U);
-    writeLittleEndian32(context, kSegFsOffset, 0U);
-    writeLittleEndian32(context, kSegEsOffset, 0U);
-    writeLittleEndian32(context, kSegDsOffset, 0U);
+        context, kContextFlagsOffset, kGuestContextI386ControlInteger32);
     writeLittleEndian32(
         context, kEdiOffset,
         execution.state.registers[
@@ -271,13 +261,11 @@ bool buildGuestAccessViolationPacket32(
     writeLittleEndian32(
         context, kEipOffset,
         execution.memoryFault->instructionAddress);
-    writeLittleEndian32(context, kSegCsOffset, 0U);
     writeLittleEndian32(context, kEFlagsOffset, execution.state.eflags);
     writeLittleEndian32(
         context, kEspOffset,
         execution.state.registers[
             static_cast<std::size_t>(cpu::Register32::esp)]);
-    writeLittleEndian32(context, kSegSsOffset, 0U);
 
     // Preflight checks ensure both writes target complete writable regions.
     // Write the context first so the record is not published before its
