@@ -33,6 +33,9 @@ constexpr std::uint32_t kSleepExIatAddress = 0x3010U;
 constexpr std::uint32_t kSetLastErrorIatAddress = 0x3014U;
 constexpr std::uint32_t kWaitSingleExIatAddress = 0x3018U;
 constexpr std::uint32_t kWaitMultipleExIatAddress = 0x301CU;
+constexpr std::uint32_t kTlsGetValueIatAddress = 0x3020U;
+constexpr std::uint32_t kTlsSetValueIatAddress = 0x3024U;
+constexpr std::uint32_t kTlsThreadCode = 0x6100U;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kNormalThreadCode = 0x6000U;
 constexpr std::uint32_t kExitThreadCode = 0x6010U;
@@ -165,7 +168,16 @@ int main() {
         0xFFU, 0x15U, 0x1CU, 0x30U, 0x00U, 0x00U, // call [0x301c]
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
-    ok &= expect(memory.map(kIatAddress, 32U,
+    const std::vector<std::uint8_t> tlsThreadCode{
+        0x8BU, 0x4CU, 0x24U, 0x04U,               // mov ecx,[esp+4] (TLS index)
+        0x68U, 0x22U, 0x22U, 0x00U, 0x00U,        // push 0x2222 (thread-local value)
+        0x51U,                                    // push ecx (index)
+        0xFFU, 0x15U, 0x24U, 0x30U, 0x00U, 0x00U, // call [TlsSetValue]
+        0x51U,                                    // push ecx (index)
+        0xFFU, 0x15U, 0x20U, 0x30U, 0x00U, 0x00U, // call [TlsGetValue]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
+    ok &= expect(memory.map(kIatAddress, 64U,
                             MemoryPermissions{true, true, false}),
                  "maps caller and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -187,15 +199,18 @@ int main() {
                  "maps a WaitForSingleObjectEx start routine");
     ok &= expect(mapCode(memory, kWaitMultipleExThreadCode, waitMultipleExThreadCode),
                  "maps a WaitForMultipleObjectsEx start routine");
+    ok &= expect(mapCode(memory, kTlsThreadCode, tlsThreadCode),
+                 "maps a child routine that writes and reads its TLS slot");
 
-    const std::array<GuestCodeRegion32, 7U> threadCodeRegions{{
+    const std::array<GuestCodeRegion32, 8U> threadCodeRegions{{
         {kNormalThreadCode, static_cast<std::uint32_t>(normalThreadCode.size())},
         {kExitThreadCode, static_cast<std::uint32_t>(exitThreadCode.size())},
         {kSwitchThreadCode, static_cast<std::uint32_t>(switchThreadCode.size())},
         {kSleepExThreadCode, static_cast<std::uint32_t>(sleepExThreadCode.size())},
         {kApcCallbackCode, static_cast<std::uint32_t>(apcCallbackCode.size())},
         {kWaitSingleExThreadCode, static_cast<std::uint32_t>(waitSingleExThreadCode.size())},
-        {kWaitMultipleExThreadCode, static_cast<std::uint32_t>(waitMultipleExThreadCode.size())}
+        {kWaitMultipleExThreadCode, static_cast<std::uint32_t>(waitMultipleExThreadCode.size())},
+        {kTlsThreadCode, static_cast<std::uint32_t>(tlsThreadCode.size())}
     }};
     GuestThreadScheduler32 scheduler(
         memory, dispatcher, threadCodeRegions, 77U, 64U * 1024U, 0x70000000U);
@@ -211,7 +226,7 @@ int main() {
     ok &= expect(files.success, "installs shared CloseHandle with thread support");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler, kThreadThunkBase);
-    ok &= expect(threads.success && threads.apiCount == 11U,
+    ok &= expect(threads.success && threads.apiCount == 15U,
                  "installs thread, scheduling, APC, and alertable wait APIs");
 
     const auto createThread = resolveAddress(registry, "CreateThread");
@@ -225,6 +240,10 @@ int main() {
     const auto sleepEx = resolveAddress(registry, "SleepEx");
     const auto waitSingleEx = resolveAddress(registry, "WaitForSingleObjectEx");
     const auto waitMultipleEx = resolveAddress(registry, "WaitForMultipleObjectsEx");
+    const auto tlsAlloc = resolveAddress(registry, "TlsAlloc");
+    const auto tlsFree = resolveAddress(registry, "TlsFree");
+    const auto tlsGetValue = resolveAddress(registry, "TlsGetValue");
+    const auto tlsSetValue = resolveAddress(registry, "TlsSetValue");
     const auto setLastError = resolveAddress(registry, "SetLastError");
     const auto getCurrentThreadId = resolveAddress(registry, "GetCurrentThreadId");
     ok &= expect(createThread != 0U && exitThread != 0U &&
@@ -233,6 +252,8 @@ int main() {
                      switchToThread != 0U && sleep != 0U &&
                      queueUserApc != 0U && sleepEx != 0U &&
                      waitSingleEx != 0U && waitMultipleEx != 0U &&
+                     tlsAlloc != 0U && tlsFree != 0U &&
+                     tlsGetValue != 0U && tlsSetValue != 0U &&
                      setLastError != 0U,
                  "resolves thread, scheduling, APC, and core APIs");
     ok &= expect(memory.write32(kSleepExIatAddress, sleepEx) &&
@@ -515,6 +536,76 @@ int main() {
                      environment.lastError() ==
                          wincompat::runtime::kGuestErrorInvalidHandle,
                  "closed thread handles are rejected by wait APIs");
+
+    // TLS indexes are shared by the process, but values are private to
+    // each guest thread. The child writes a distinct value and reads it back.
+    ok &= expect(memory.write32(kTlsGetValueIatAddress, tlsGetValue) &&
+                     memory.write32(kTlsSetValueIatAddress, tlsSetValue),
+                 "binds the TlsGetValue and TlsSetValue child IAT slots");
+    auto tlsAllocResult = invoke(memory, callerStack, dispatcher, tlsAlloc);
+    const auto tlsIndex = reg(tlsAllocResult.state, Register32::eax);
+    ok &= expect(tlsAllocResult.completed() &&
+                     tlsIndex != wincompat::runtime::kGuestTlsOutOfIndexes,
+                 "TlsAlloc reserves an available process-wide TLS index");
+
+    auto tlsSetPrimary = invoke(
+        memory, callerStack, dispatcher, tlsSetValue, {tlsIndex, 0x1111U});
+    ok &= expect(tlsSetPrimary.completed() &&
+                     reg(tlsSetPrimary.state, Register32::eax) == 1U,
+                 "TlsSetValue stores a value for the primary thread");
+
+    environment.setLastError(123U);
+    auto tlsGetPrimary = invoke(
+        memory, callerStack, dispatcher, tlsGetValue, {tlsIndex});
+    ok &= expect(tlsGetPrimary.completed() &&
+                     reg(tlsGetPrimary.state, Register32::eax) == 0x1111U &&
+                     environment.lastError() == 0U,
+                 "TlsGetValue returns the current thread's value and clears LastError");
+
+    auto tlsChildCreate = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kTlsThreadCode, tlsIndex, 0U, 0U});
+    const auto tlsChildHandle = reg(tlsChildCreate.state, Register32::eax);
+    bool tlsChildSignaled = false;
+    ok &= expect(tlsChildCreate.completed() && tlsChildHandle != 0U &&
+                     scheduler.waitForThread(
+                         tlsChildHandle, wincompat::runtime::kGuestInfiniteWait,
+                         1000U, tlsChildSignaled, threadError) &&
+                     tlsChildSignaled,
+                 "runs the child thread's TLS set/get sequence to completion");
+    GuestThreadInfo32 tlsChildInfo{};
+    ok &= expect(scheduler.getThreadInfo(
+                     tlsChildHandle, tlsChildInfo, threadError) &&
+                     tlsChildInfo.state ==
+                         wincompat::runtime::GuestThreadState32::terminated &&
+                     tlsChildInfo.exitCode == 0x2222U,
+                 "child thread reads back its own independent TLS value");
+
+    tlsGetPrimary = invoke(
+        memory, callerStack, dispatcher, tlsGetValue, {tlsIndex});
+    ok &= expect(tlsGetPrimary.completed() &&
+                     reg(tlsGetPrimary.state, Register32::eax) == 0x1111U,
+                 "child TLS writes do not overwrite the primary thread's value");
+
+    auto tlsFreeResult = invoke(
+        memory, callerStack, dispatcher, tlsFree, {tlsIndex});
+    ok &= expect(tlsFreeResult.completed() &&
+                     reg(tlsFreeResult.state, Register32::eax) == 1U,
+                 "TlsFree releases the process-wide TLS index");
+    auto invalidTlsRead = invoke(
+        memory, callerStack, dispatcher, tlsGetValue, {tlsIndex});
+    ok &= expect(invalidTlsRead.completed() &&
+                     reg(invalidTlsRead.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kWin32ErrorInvalidParameter,
+                 "TlsGetValue rejects a freed index with ERROR_INVALID_PARAMETER");
+
+    auto reusedTlsResult = invoke(memory, callerStack, dispatcher, tlsAlloc);
+    ok &= expect(reusedTlsResult.completed() &&
+                     reg(reusedTlsResult.state, Register32::eax) == tlsIndex,
+                 "TlsAlloc reuses a freed TLS index");
+    static_cast<void>(invoke(
+        memory, callerStack, dispatcher, tlsFree, {tlsIndex}));
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
