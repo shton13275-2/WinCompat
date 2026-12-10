@@ -233,7 +233,6 @@ int main() {
         const auto mainLoadCount = readU16(memory, mainEntry + 0x38U);
         constexpr std::uint32_t ldrLoadHeadOffset = 0x0CU;
         constexpr std::uint32_t ldrInitHeadOffset = 0x1CU;
-        constexpr std::uint32_t ldrEntrySize = 0x3CU;
         const auto loadHead = ldrAddress + ldrLoadHeadOffset;
         const auto initHead = ldrAddress + ldrInitHeadOffset;
         ok &= expect(
