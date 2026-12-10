@@ -447,6 +447,8 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                 return false;
             }
 
+            const auto previousThreadId = environment_.threadId();
+            bool environmentThreadSwitched = false;
             try {
                 std::uint32_t tebAddress = 0U;
                 if (!processEnvironment_.createThreadTeb(
@@ -468,11 +470,12 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                     return false;
                 }
 
-                const auto previousThreadId = environment_.threadId();
                 environment_.setThreadId(threadId);
+                environmentThreadSwitched = true;
                 const bool dllAttachSucceeded =
                     moduleManager_.notifyThreadAttached(threadId, error);
                 environment_.setThreadId(previousThreadId);
+                environmentThreadSwitched = false;
                 if (!dllAttachSucceeded) {
                     staticTlsManager_.releaseThread(threadId);
                     processEnvironment_.releaseThreadTeb(threadId);
@@ -484,6 +487,10 @@ GuestProcessRuntime32::GuestProcessRuntime32(
                 }
                 return true;
             } catch (...) {
+                if (environmentThreadSwitched) {
+                    environment_.setThreadId(previousThreadId);
+                }
+                staticTlsManager_.releaseThread(threadId);
                 processEnvironment_.releaseThreadTeb(threadId);
                 environment_.releaseThreadContext(threadId);
                 error = kGuestErrorNotEnoughMemory;
