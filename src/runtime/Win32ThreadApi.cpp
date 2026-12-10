@@ -37,6 +37,21 @@ bool readArgument(const Memory32& memory,
         memory.read32(static_cast<std::uint32_t>(address), value);
 }
 
+template <typename Condition>
+bool runWaitForCondition(
+    GuestThreadScheduler32& scheduler,
+    std::uint32_t timeoutMilliseconds,
+    const Condition& condition,
+    bool& conditionSatisfied) {
+    if (timeoutMilliseconds == kGuestInfiniteWait) {
+        return scheduler.runUntilCondition(
+            condition, kWaitInstructionBudget, conditionSatisfied);
+    }
+    return scheduler.runUntilConditionFor(
+        condition, timeoutMilliseconds,
+        kWaitInstructionBudget, conditionSatisfied);
+}
+
 struct Definition {
     const char* name;
     std::uint32_t cleanup;
@@ -236,13 +251,14 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 setEax(state, kWaitFailed);
                 return true;
             }
-            if (!signaled && timeout == kGuestInfiniteWait) {
+            if (!signaled && timeout != 0U) {
                 bool conditionSatisfied = false;
-                if (!scheduler.runUntilCondition(
+                if (!runWaitForCondition(
+                        scheduler, timeout,
                         [syncObjects, threadHandle]() {
                             return syncObjects->isSignaled(threadHandle);
                         },
-                        kWaitInstructionBudget, conditionSatisfied)) {
+                        conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
                     setEax(state, kWaitFailed);
                     return true;
@@ -265,19 +281,21 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 setEax(state, kWaitFailed);
                 return true;
             }
-            if (!acquired && timeout == kGuestInfiniteWait) {
+            if (!acquired && timeout != 0U) {
                 bool conditionSatisfied = false;
-                if (!scheduler.runUntilCondition(
+                if (!runWaitForCondition(
+                        scheduler, timeout,
                         [syncObjects, threadHandle, waitingThreadId]() {
                             return syncObjects->isMutexAvailable(
                                 threadHandle, waitingThreadId);
                         },
-                        kWaitInstructionBudget, conditionSatisfied)) {
+                        conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
                     setEax(state, kWaitFailed);
                     return true;
                 }
-                if (!syncObjects->acquireMutex(
+                if (conditionSatisfied &&
+                    !syncObjects->acquireMutex(
                         threadHandle, waitingThreadId,
                         acquired, abandoned, error)) {
                     environment.setLastError(error);
@@ -298,18 +316,20 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 setEax(state, kWaitFailed);
                 return true;
             }
-            if (!acquired && timeout == kGuestInfiniteWait) {
+            if (!acquired && timeout != 0U) {
                 bool conditionSatisfied = false;
-                if (!scheduler.runUntilCondition(
+                if (!runWaitForCondition(
+                        scheduler, timeout,
                         [syncObjects, threadHandle]() {
                             return syncObjects->isSemaphoreAvailable(threadHandle);
                         },
-                        kWaitInstructionBudget, conditionSatisfied)) {
+                        conditionSatisfied)) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
                     setEax(state, kWaitFailed);
                     return true;
                 }
-                if (!syncObjects->acquireSemaphore(
+                if (conditionSatisfied &&
+                    !syncObjects->acquireSemaphore(
                         threadHandle, acquired, error)) {
                     environment.setLastError(error);
                     setEax(state, kWaitFailed);
@@ -454,9 +474,9 @@ Win32ApiInstallResult registerThreadWin32Apis(
         };
 
         bool conditionSatisfied = evaluateReady();
-        if (!conditionSatisfied && timeout == kGuestInfiniteWait) {
-            if (!scheduler.runUntilCondition(
-                    evaluateReady, kWaitInstructionBudget,
+        if (!conditionSatisfied && timeout != 0U) {
+            if (!runWaitForCondition(
+                    scheduler, timeout, evaluateReady,
                     conditionSatisfied)) {
                 environment.setLastError(kWin32ErrorInvalidParameter);
                 setEax(state, kWaitFailed);
