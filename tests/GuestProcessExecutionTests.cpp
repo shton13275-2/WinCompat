@@ -379,7 +379,7 @@ int main() {
             0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,     // original exception: ContinueSearch
             0xC2U, 0x10U, 0x00U                     // ret 16
         };
-        const std::array<std::uint8_t, 19U> outerHandler{
+        const std::array<std::uint8_t, 24U> outerHandler{
             0x8BU, 0x44U, 0x24U, 0x0CU,             // mov eax, [esp+12] (CONTEXT*)
             0xBBU, 0x0CU, 0x10U, 0x40U, 0x00U,     // mov ebx, main recovery at 0x0040100C
             0x89U, 0x98U, 0xB8U, 0x00U, 0x00U, 0x00U, // mov [eax+184], ebx
