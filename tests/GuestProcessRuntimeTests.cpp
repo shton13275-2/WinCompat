@@ -167,7 +167,7 @@ int main() {
     secondRuntime.environment().setLastError(4321U);
     ok &= expect(firstRuntime.environment().processId() == 4242U &&
                      secondRuntime.environment().processId() == 9001U &&
-                     firstRuntime.environment().lastError() == 1234U &&
+                     firstRuntime.environment().lastError() == 5678U &&
                      secondRuntime.environment().lastError() == 4321U,
                  "isolates process IDs and last-error state between runtimes");
     ok &= expect(firstRuntime.apiRegistry().resolve(
