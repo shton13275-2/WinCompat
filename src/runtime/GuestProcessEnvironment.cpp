@@ -1,7 +1,13 @@
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <string>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace wincompat::runtime {
 namespace {
@@ -10,6 +16,8 @@ constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
 constexpr std::uint32_t kErrorNoAccess = 998U;
 constexpr std::uint32_t kNoExceptionList = 0xFFFFFFFFU;
+constexpr std::uint32_t kProcessParametersStringOffset = 0x100U;
+constexpr std::size_t kMaximumInputUtf8Bytes = 2048U;
 
 bool validPageAddress(std::uint32_t address) noexcept {
     const auto end = static_cast<std::uint64_t>(address) +
@@ -17,6 +25,196 @@ bool validPageAddress(std::uint32_t address) noexcept {
     return (address % kGuestEnvironmentPageSize32) == 0U &&
         end <= static_cast<std::uint64_t>(
             std::numeric_limits<std::uint32_t>::max()) + 1ULL;
+}
+
+void store16(std::span<std::uint8_t> bytes,
+             std::size_t offset,
+             std::uint16_t value) noexcept {
+    bytes[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+    bytes[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+}
+
+void store32(std::span<std::uint8_t> bytes,
+             std::size_t offset,
+             std::uint32_t value) noexcept {
+    for (std::size_t index = 0U; index < 4U; ++index) {
+        bytes[offset + index] = static_cast<std::uint8_t>(
+            (value >> (index * 8U)) & 0xFFU);
+    }
+}
+
+bool encodeUtf8ToUtf16(std::string_view input,
+                       std::vector<std::uint8_t>& output) {
+    output.clear();
+    if (input.size() > kMaximumInputUtf8Bytes) {
+        return false;
+    }
+
+    for (std::size_t index = 0U; index < input.size();) {
+        const auto first = static_cast<std::uint8_t>(input[index]);
+        std::uint32_t codePoint = 0U;
+        std::size_t sequenceLength = 0U;
+        if (first <= 0x7FU) {
+            codePoint = first;
+            sequenceLength = 1U;
+        } else if (first >= 0xC2U && first <= 0xDFU) {
+            codePoint = first & 0x1FU;
+            sequenceLength = 2U;
+        } else if (first >= 0xE0U && first <= 0xEFU) {
+            codePoint = first & 0x0FU;
+            sequenceLength = 3U;
+        } else if (first >= 0xF0U && first <= 0xF4U) {
+            codePoint = first & 0x07U;
+            sequenceLength = 4U;
+        } else {
+            return false;
+        }
+
+        if (sequenceLength > input.size() - index) {
+            return false;
+        }
+        for (std::size_t continuation = 1U;
+             continuation < sequenceLength; ++continuation) {
+            const auto byte = static_cast<std::uint8_t>(
+                input[index + continuation]);
+            if ((byte & 0xC0U) != 0x80U) {
+                return false;
+            }
+            codePoint = (codePoint << 6U) | (byte & 0x3FU);
+        }
+
+        const bool overlong =
+            (sequenceLength == 2U && codePoint < 0x80U) ||
+            (sequenceLength == 3U && codePoint < 0x800U) ||
+            (sequenceLength == 4U && codePoint < 0x10000U);
+        if (overlong || codePoint == 0U || codePoint > 0x10FFFFU ||
+            (codePoint >= 0xD800U && codePoint <= 0xDFFFU)) {
+            return false;
+        }
+
+        if (codePoint <= 0xFFFFU) {
+            output.push_back(static_cast<std::uint8_t>(codePoint & 0xFFU));
+            output.push_back(static_cast<std::uint8_t>(codePoint >> 8U));
+        } else {
+            codePoint -= 0x10000U;
+            const auto high = static_cast<std::uint16_t>(
+                0xD800U + (codePoint >> 10U));
+            const auto low = static_cast<std::uint16_t>(
+                0xDC00U + (codePoint & 0x3FFU));
+            output.push_back(static_cast<std::uint8_t>(high & 0xFFU));
+            output.push_back(static_cast<std::uint8_t>(high >> 8U));
+            output.push_back(static_cast<std::uint8_t>(low & 0xFFU));
+            output.push_back(static_cast<std::uint8_t>(low >> 8U));
+        }
+        index += sequenceLength;
+    }
+    return true;
+}
+
+bool appendUnicodeString(
+    std::span<std::uint8_t> page,
+    std::uint32_t guestPageBase,
+    std::uint32_t descriptorOffset,
+    std::string_view value,
+    std::uint32_t& cursor) {
+    if (value.empty()) {
+        return true;
+    }
+
+    std::vector<std::uint8_t> utf16;
+    if (!encodeUtf8ToUtf16(value, utf16) ||
+        utf16.size() + 2U > std::numeric_limits<std::uint16_t>::max()) {
+        return false;
+    }
+    const auto maximumLength =
+        static_cast<std::uint16_t>(utf16.size() + 2U);
+    const auto length = static_cast<std::uint16_t>(utf16.size());
+
+    cursor = (cursor + 1U) & ~1U;
+    const auto end = static_cast<std::uint64_t>(cursor) + maximumLength;
+    if (end > page.size()) {
+        return false;
+    }
+    const auto bufferAddress =
+        static_cast<std::uint64_t>(guestPageBase) + cursor;
+    if (bufferAddress > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+
+    store16(page, descriptorOffset, length);
+    store16(page, descriptorOffset + 2U, maximumLength);
+    store32(
+        page, descriptorOffset + kGuestUnicodeString32BufferOffset,
+        static_cast<std::uint32_t>(bufferAddress));
+    std::copy(utf16.begin(), utf16.end(), page.begin() + cursor);
+    cursor = static_cast<std::uint32_t>(end);
+    // The page is zero-initialized, so the reserved WCHAR is the terminator.
+    return true;
+}
+
+std::string deriveCurrentDirectory(std::string_view imagePath) {
+    const auto separator = imagePath.find_last_of("/\\");
+    if (separator == std::string_view::npos) {
+        return {};
+    }
+    const auto length = separator == 2U &&
+            imagePath.size() >= 3U && imagePath[1U] == ':'
+        ? separator + 1U
+        : separator;
+    return std::string(imagePath.substr(0U, length));
+}
+
+bool buildProcessParametersPage(
+    std::uint32_t guestPageBase,
+    std::string_view imagePath,
+    std::string_view commandLine,
+    std::string_view currentDirectory,
+    std::array<std::uint8_t, kGuestEnvironmentPageSize32>& page) {
+    page.fill(0U);
+    std::uint32_t cursor = kProcessParametersStringOffset;
+
+    const auto effectiveCommandLine =
+        commandLine.empty() ? imagePath : commandLine;
+    if (!appendUnicodeString(
+            page, guestPageBase,
+            kGuestProcessParameters32CurrentDirectoryOffset,
+            currentDirectory, cursor) ||
+        !appendUnicodeString(
+            page, guestPageBase,
+            kGuestProcessParameters32ImagePathOffset,
+            imagePath, cursor) ||
+        !appendUnicodeString(
+            page, guestPageBase,
+            kGuestProcessParameters32CommandLineOffset,
+            effectiveCommandLine, cursor)) {
+        return false;
+    }
+
+    // Length covers the fixed structure and its inline UNICODE_STRING
+    // buffers. Environment is separately referenced and excluded from Length.
+    const auto processParametersLength = cursor;
+
+    // An empty Windows environment block consists of two UTF-16 NULs.
+    cursor = (cursor + 1U) & ~1U;
+    if (static_cast<std::uint64_t>(cursor) + 4U > page.size()) {
+        return false;
+    }
+    const auto environmentAddress =
+        static_cast<std::uint64_t>(guestPageBase) + cursor;
+    if (environmentAddress > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    store32(
+        page, kGuestProcessParameters32EnvironmentOffset,
+        static_cast<std::uint32_t>(environmentAddress));
+    store32(
+        page, kGuestProcessParameters32MaximumLengthOffset,
+        kGuestEnvironmentPageSize32);
+    store32(page, kGuestProcessParameters32LengthOffset, processParametersLength);
+    store32(
+        page, kGuestProcessParameters32FlagsOffset,
+        kGuestProcessParameters32Normalized);
+    return true;
 }
 
 } // namespace
@@ -32,6 +230,12 @@ GuestProcessEnvironment32::~GuestProcessEnvironment32() {
 
 void GuestProcessEnvironment32::releaseMappings() noexcept {
     if (memory_ != nullptr) {
+        if (processParametersMapped_) {
+            static_cast<void>(memory_->unmap(
+                options_.processParametersAddress,
+                kGuestEnvironmentPageSize32));
+            processParametersMapped_ = false;
+        }
         if (tebMapped_) {
             static_cast<void>(memory_->unmap(
                 options_.primaryTebAddress, kGuestEnvironmentPageSize32));
@@ -52,10 +256,43 @@ bool GuestProcessEnvironment32::initialize(
     std::uint32_t primaryThreadId,
     const cpu::Stack32& primaryStack,
     std::uint32_t& error) {
+    return initialize(
+        imageBase, processId, primaryThreadId, primaryStack,
+        {}, {}, {}, error);
+}
+
+bool GuestProcessEnvironment32::initialize(
+    std::uint32_t imageBase,
+    std::uint32_t processId,
+    std::uint32_t primaryThreadId,
+    const cpu::Stack32& primaryStack,
+    std::string_view imagePath,
+    std::string_view commandLine,
+    std::string_view currentDirectory,
+    std::uint32_t& error) {
     error = 0U;
+
+    std::string effectiveCurrentDirectory;
+    std::string effectiveCommandLine;
+    try {
+        effectiveCurrentDirectory = currentDirectory.empty()
+            ? deriveCurrentDirectory(imagePath)
+            : std::string(currentDirectory);
+        effectiveCommandLine = commandLine.empty()
+            ? std::string(imagePath)
+            : std::string(commandLine);
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not retain the process image and command-line paths";
+        return false;
+    }
+
     if (initialized_) {
         if (imageBase == imageBase_ && processId == processId_ &&
-            primaryThreadId == primaryThreadId_) {
+            primaryThreadId == primaryThreadId_ &&
+            imagePath == imagePath_ &&
+            effectiveCommandLine == commandLine_ &&
+            effectiveCurrentDirectory == currentDirectory_) {
             return true;
         }
         error = kErrorInvalidParameter;
@@ -69,9 +306,31 @@ bool GuestProcessEnvironment32::initialize(
         primaryStack.base() >= primaryStack.top() ||
         !validPageAddress(options_.pebAddress) ||
         !validPageAddress(options_.primaryTebAddress) ||
-        options_.pebAddress == options_.primaryTebAddress) {
+        !validPageAddress(options_.processParametersAddress) ||
+        options_.pebAddress == options_.primaryTebAddress ||
+        options_.pebAddress == options_.processParametersAddress ||
+        options_.primaryTebAddress == options_.processParametersAddress) {
         error = kErrorInvalidParameter;
-        error_ = "The guest PEB/TEB configuration or primary stack is invalid";
+        error_ = "The guest PEB/TEB/process-parameters configuration is invalid";
+        return false;
+    }
+
+    std::array<std::uint8_t, kGuestEnvironmentPageSize32> parameterPage{};
+    try {
+        if (!buildProcessParametersPage(
+                options_.processParametersAddress, imagePath,
+                effectiveCommandLine, effectiveCurrentDirectory,
+                parameterPage)) {
+            error = kErrorInvalidParameter;
+            error_ = "The UTF-16 process parameters exceed the bounded guest page or contain invalid UTF-8";
+            return false;
+        }
+        imagePath_.assign(imagePath.begin(), imagePath.end());
+        commandLine_ = effectiveCommandLine;
+        currentDirectory_ = effectiveCurrentDirectory;
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not build the guest process-parameters block";
         return false;
     }
 
@@ -94,11 +353,24 @@ bool GuestProcessEnvironment32::initialize(
     }
     tebMapped_ = true;
 
+    if (!memory_->map(
+            options_.processParametersAddress, kGuestEnvironmentPageSize32,
+            cpu::MemoryPermissions{true, true, false})) {
+        releaseMappings();
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not map the guest process-parameters page";
+        return false;
+    }
+    processParametersMapped_ = true;
+
     const auto pebInitialized =
         memory_->write8(
             options_.pebAddress + kGuestPeb32BeingDebuggedOffset, 0U) &&
         memory_->write32(
-            options_.pebAddress + kGuestPeb32ImageBaseOffset, imageBase);
+            options_.pebAddress + kGuestPeb32ImageBaseOffset, imageBase) &&
+        memory_->write32(
+            options_.pebAddress + kGuestPeb32ProcessParametersOffset,
+            options_.processParametersAddress);
     const auto tebInitialized =
         memory_->write32(
             options_.primaryTebAddress + kGuestTeb32ExceptionListOffset,
@@ -125,10 +397,12 @@ bool GuestProcessEnvironment32::initialize(
         memory_->write32(
             options_.primaryTebAddress + kGuestTeb32LastErrorValueOffset, 0U);
 
-    if (!pebInitialized || !tebInitialized) {
+    const auto parametersInitialized =
+        memory_->writeBytes(options_.processParametersAddress, parameterPage);
+    if (!pebInitialized || !tebInitialized || !parametersInitialized) {
         releaseMappings();
         error = kErrorNoAccess;
-        error_ = "Could not initialize the guest PEB/TEB fields";
+        error_ = "Could not initialize the guest PEB/TEB/process-parameters fields";
         return false;
     }
 
@@ -150,6 +424,10 @@ std::uint32_t GuestProcessEnvironment32::pebAddress() const noexcept {
 
 std::uint32_t GuestProcessEnvironment32::primaryTebAddress() const noexcept {
     return initialized_ ? options_.primaryTebAddress : 0U;
+}
+
+std::uint32_t GuestProcessEnvironment32::processParametersAddress() const noexcept {
+    return initialized_ ? options_.processParametersAddress : 0U;
 }
 
 const std::string& GuestProcessEnvironment32::error() const noexcept {

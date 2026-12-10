@@ -516,12 +516,19 @@ int main() {
         ok &= expect(runtime.initialize(),
                      "initializes the process-local Win32 runtime before imports");
         const auto binding = runtime.loadMainExecutableDependencies(
-            process, "C:\\Apps\\Demo.exe");
+            process, "C:\\Apps\\Demo.exe",
+            "\"C:\\Apps\\Demo.exe\" --integration-test",
+            "C:\\Apps");
 
         const auto bindingPeb = runtime.processEnvironment().pebAddress();
         const auto primaryTeb =
             runtime.processEnvironment().primaryTebAddress();
+        const auto processParameters =
+            runtime.processEnvironment().processParametersAddress();
         std::uint32_t pebImageBase = 0U;
+        std::uint32_t pebProcessParameters = 0U;
+        std::uint32_t commandLineBuffer = 0U;
+        std::uint8_t commandLineFirstCharacter = 0U;
         std::uint32_t tebSelf = 0U;
         std::uint32_t tebProcessId = 0U;
         std::uint32_t tebThreadId = 0U;
@@ -542,6 +549,20 @@ int main() {
                         wincompat::runtime::kGuestPeb32ImageBaseOffset,
                     pebImageBase) &&
                 pebImageBase == process.mainImage().imageBase &&
+                processParameters != 0U &&
+                process.memory().read32(
+                    bindingPeb +
+                        wincompat::runtime::kGuestPeb32ProcessParametersOffset,
+                    pebProcessParameters) &&
+                pebProcessParameters == processParameters &&
+                process.memory().read32(
+                    processParameters +
+                        wincompat::runtime::kGuestProcessParameters32CommandLineOffset +
+                        wincompat::runtime::kGuestUnicodeString32BufferOffset,
+                    commandLineBuffer) &&
+                process.memory().read8(
+                    commandLineBuffer, commandLineFirstCharacter) &&
+                commandLineFirstCharacter == '"' &&
                 process.memory().read32(
                     primaryTeb + wincompat::runtime::kGuestTeb32SelfOffset,
                     tebSelf) &&
