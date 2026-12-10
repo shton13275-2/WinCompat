@@ -30,6 +30,7 @@ constexpr std::uint32_t kChildIatAddress = 0x3004U;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kChildCode = 0x6000U;
+constexpr std::uint32_t kMutexOwnerCode = 0x6020U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
 constexpr std::uint32_t kThreadThunkBase = 0x7400U;
@@ -38,6 +39,8 @@ constexpr std::uint32_t kStackBase = 0x8000U;
 constexpr std::uint32_t kStackSize = 4096U;
 constexpr std::uint32_t kStackTop = kStackBase + kStackSize;
 constexpr std::uint32_t kExpectedChildEventHandle = 0xF0000002U;
+constexpr std::uint32_t kExpectedOwnedMutexHandle = 0xF0000003U;
+constexpr std::uint32_t kExpectedAbandonedMutexHandle = 0xF0000004U;
 
 bool expect(bool condition, const char* message) {
     if (!condition) {
@@ -122,8 +125,14 @@ int main() {
         0xFFU, 0x15U, 0x04U, 0x30U, 0x00U, 0x00U, // call [0x3004]
         0xC2U, 0x04U, 0x00U                       // ret 4
     };
+    const std::vector<std::uint8_t> mutexOwnerCode{
+        0x68U, 0xFFU, 0xFFU, 0xFFU, 0xFFU,        // push INFINITE
+        0x68U, 0x04U, 0x00U, 0x00U, 0xF0U,        // push mutex handle
+        0xFFU, 0x15U, 0x08U, 0x30U, 0x00U, 0x00U, // call [0x3008]
+        0xC2U, 0x04U, 0x00U                       // ret 4
+    };
 
-    ok &= expect(memory.map(kIatAddress, 8U,
+    ok &= expect(memory.map(kIatAddress, 12U,
                             MemoryPermissions{true, true, false}),
                  "maps main and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -133,12 +142,15 @@ int main() {
                  "maps the API caller code");
     ok &= expect(mapCode(memory, kChildCode, childCode),
                  "maps the event-signaling child routine");
+    ok &= expect(mapCode(memory, kMutexOwnerCode, mutexOwnerCode),
+                 "maps the mutex-owning child routine");
 
-    const GuestCodeRegion32 childRegion{
-        kChildCode, static_cast<std::uint32_t>(childCode.size())};
+    const std::array<GuestCodeRegion32, 2U> childRegions{{
+        {kChildCode, static_cast<std::uint32_t>(childCode.size())},
+        {kMutexOwnerCode, static_cast<std::uint32_t>(mutexOwnerCode.size())}
+    }};
     GuestThreadScheduler32 scheduler(
-        memory, dispatcher,
-        std::span<const GuestCodeRegion32>(&childRegion, 1U),
+        memory, dispatcher, childRegions,
         77U, 64U * 1024U, 0x70000000U);
     ok &= expect(scheduler.valid(), "creates the guest thread scheduler");
 
@@ -156,8 +168,8 @@ int main() {
     const auto events = wincompat::runtime::registerSyncObjectWin32Apis(
         registry, dispatcher, memory, environment, syncObjects,
         kEventThunkBase);
-    ok &= expect(events.success && events.apiCount == 3U,
-                 "registers CreateEventA, SetEvent and ResetEvent");
+    ok &= expect(events.success && events.apiCount == 5U,
+                 "registers event and mutex APIs");
 
     const auto createEvent = resolveAddress(registry, "CreateEventA");
     const auto setEvent = resolveAddress(registry, "SetEvent");
@@ -165,9 +177,12 @@ int main() {
     const auto waitForObject = resolveAddress(registry, "WaitForSingleObject");
     const auto createThread = resolveAddress(registry, "CreateThread");
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
+    const auto createMutex = resolveAddress(registry, "CreateMutexA");
+    const auto releaseMutex = resolveAddress(registry, "ReleaseMutex");
     ok &= expect(createEvent != 0U && setEvent != 0U && resetEvent != 0U &&
                      waitForObject != 0U && createThread != 0U &&
-                     closeHandle != 0U,
+                     closeHandle != 0U && createMutex != 0U &&
+                     releaseMutex != 0U,
                  "resolves event, wait, thread and handle APIs");
 
     auto result = invoke(
@@ -271,6 +286,70 @@ int main() {
                      environment.lastError() ==
                          wincompat::runtime::kEventErrorInvalidHandle,
                  "SetEvent rejects unknown event handles");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createMutex, {0U, 1U, 0U});
+    const auto ownedMutex = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() &&
+                     ownedMutex == kExpectedOwnedMutexHandle,
+                 "CreateMutexA can grant initial ownership to the creator");
+    result = invoke(memory, callerStack, dispatcher, waitForObject,
+                    {ownedMutex, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "an owner can recursively acquire its mutex");
+    result = invoke(memory, callerStack, dispatcher, releaseMutex, {ownedMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "ReleaseMutex decrements recursive ownership");
+    result = invoke(memory, callerStack, dispatcher, releaseMutex, {ownedMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "ReleaseMutex releases the final recursive ownership");
+    result = invoke(memory, callerStack, dispatcher, releaseMutex, {ownedMutex});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) == 0U &&
+                     environment.lastError() ==
+                         wincompat::runtime::kMutexErrorNotOwner,
+                 "a non-owner cannot release a mutex");
+
+    result = invoke(
+        memory, callerStack, dispatcher, createMutex, {0U, 0U, 0U});
+    const auto abandonedMutex = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() &&
+                     abandonedMutex == kExpectedAbandonedMutexHandle,
+                 "creates an unowned mutex for the abandoned-owner test");
+
+    ok &= expect(memory.write32(kChildIatAddress, setEvent) &&
+                     memory.write32(0x3008U, waitForObject),
+                 "binds child SetEvent and WaitForSingleObject imports");
+    result = invoke(
+        memory, callerStack, dispatcher, createThread,
+        {0U, 0U, kMutexOwnerCode, 0U, 0U, 0U});
+    const auto mutexOwnerThread = reg(result.state, Register32::eax);
+    ok &= expect(result.completed() && mutexOwnerThread != 0U,
+                 "starts a guest thread that takes ownership of a mutex");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {mutexOwnerThread, wincompat::runtime::kGuestInfiniteWait});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitObject0,
+                 "waits for the mutex-owning thread to exit");
+    result = invoke(
+        memory, callerStack, dispatcher, waitForObject,
+        {abandonedMutex, 0U});
+    ok &= expect(result.completed() &&
+                     reg(result.state, Register32::eax) ==
+                         wincompat::runtime::kWaitAbandoned0,
+                 "reports WAIT_ABANDONED when a mutex owner exits");
+    result = invoke(
+        memory, callerStack, dispatcher, releaseMutex, {abandonedMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "the new owner can release an abandoned mutex");
+
+    result = invoke(memory, callerStack, dispatcher, closeHandle, {ownedMutex});
+    ok &= expect(result.completed() && reg(result.state, Register32::eax) == 1U,
+                 "CloseHandle closes mutex objects through shared routing");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
