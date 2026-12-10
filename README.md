@@ -92,6 +92,19 @@ implemented x86 instruction set and Win32 API handlers. Static TLS allocation
 and callback execution, child-process creation, PE32+ execution, and general
 Windows application compatibility are not implied by this milestone.
 
+## Child-thread SEH dispatch
+
+The process runtime can intercept bounded PE32 child-thread access violations
+from the scheduler, inspect the faulting thread's own TEB exception chain,
+invoke its registered frame handlers on that thread's own guest stack, and
+resume validated `CONTEXT` state for `ExceptionContinueExecution`.
+`ExceptionContinueSearch` advances through the same thread's chain, and
+`ExceptionNestedException` exposes the bounded nested-call flag region.
+Unhandled faults and invalid handler state fail the child thread. Handler-raised
+nested exceptions, automatic dispatch on the process-runner-owned primary
+thread through the scheduler, language-specific C++ exception handlers, and
+complete Windows exception/unwind semantics remain outside this milestone.
+
 ## Build
 
 Requires CMake 3.20+ and a C++20 compiler.
