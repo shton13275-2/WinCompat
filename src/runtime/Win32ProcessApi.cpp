@@ -252,7 +252,7 @@ Win32ApiInstallResult registerProcessWin32Apis(
         return result;
     }
 
-    const auto getCurrentProcess = [&processManager](
+    const auto getCurrentProcess = [](
         CpuState32& state, Memory32&, const Stack32&) {
         setEax(state, kCurrentProcessPseudoHandle);
         return true;

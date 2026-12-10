@@ -34,7 +34,7 @@ constexpr std::uint32_t kStackTop = kStackBase + kStackSize;
 
 bool expect(bool condition, const char* message) {
     if (!condition) {
-        std::cerr << "FAILED: " << message << '\\n';
+        std::cerr << "FAILED: " << message << '\n';
     }
     return condition;
 }
