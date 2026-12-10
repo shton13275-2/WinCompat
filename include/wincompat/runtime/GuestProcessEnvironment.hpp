@@ -57,6 +57,7 @@ inline constexpr std::uint32_t kGuestTeb32ClientIdProcessOffset = 0x20U;
 inline constexpr std::uint32_t kGuestTeb32ClientIdThreadOffset = 0x24U;
 inline constexpr std::uint32_t kGuestTeb32ProcessEnvironmentBlockOffset = 0x30U;
 inline constexpr std::uint32_t kGuestTeb32LastErrorValueOffset = 0x34U;
+inline constexpr std::uint32_t kGuestTeb32TlsSlotsOffset = 0xE10U;
 
 struct GuestLoaderModule32 {
     std::string baseName;
