@@ -5,6 +5,7 @@
 #include "wincompat/runtime/Win32ModuleApi.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
