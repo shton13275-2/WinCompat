@@ -14,7 +14,7 @@ inline constexpr std::uint32_t kGuestSehNoExceptionList32 = 0xFFFFFFFFU;
 inline constexpr std::size_t kGuestSehMaximumFrames32 = 64U;
 
 inline constexpr std::uint32_t kGuestExceptionAccessViolation32 = 0xC0000005U;
-inline constexpr std::uint32_t kGuestContextI386Full32 = 0x00010007U;
+inline constexpr std::uint32_t kGuestContextI386ControlInteger32 = 0x00010003U;
 inline constexpr std::size_t kGuestExceptionRecord32Size = 80U;
 inline constexpr std::size_t kGuestContext32Size = 716U;
 
