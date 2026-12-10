@@ -35,19 +35,6 @@ GuestProcessRuntime32::GuestProcessRuntime32(
         [this]() { refreshProcessLoaderData(); });
     threadScheduler_.setCurrentThreadChangedCallback(
         [this](std::uint32_t threadId) {
-            const auto previousThreadId = environment_.threadId();
-            if (previousThreadId != threadId &&
-                previousThreadId != threadScheduler_.primaryThreadId()) {
-                GuestThreadInfo32 previousInfo{};
-                std::uint32_t ignoredError = 0U;
-                if (threadScheduler_.getThreadInfo(
-                        previousThreadId, previousInfo, ignoredError) &&
-                    (previousInfo.state == GuestThreadState32::terminated ||
-                     previousInfo.state == GuestThreadState32::failed)) {
-                    processEnvironment_.releaseThreadTeb(previousThreadId);
-                    environment_.releaseThreadContext(previousThreadId);
-                }
-            }
             environment_.setThreadId(threadId);
             static_cast<void>(processEnvironment_.setThreadLastError(
                 threadId, environment_.lastError()));
@@ -212,6 +199,22 @@ bool GuestProcessRuntime32::initialize() {
     if (!acceptInstall("Thread", result)) {
         return false;
     }
+
+    // Thread API registration installs synchronization cleanup callbacks.
+    // Reapply the process-runtime callbacks afterward so the scheduler keeps
+    // both mutex abandonment and per-thread TEB/LastError lifecycle handling.
+    threadScheduler_.setCurrentThreadChangedCallback(
+        [this](std::uint32_t threadId) {
+            environment_.setThreadId(threadId);
+            static_cast<void>(processEnvironment_.setThreadLastError(
+                threadId, environment_.lastError()));
+        });
+    threadScheduler_.setThreadTerminatedCallback(
+        [this](std::uint32_t threadId) {
+            syncObjects_.abandonMutexesOwnedBy(threadId);
+            processEnvironment_.releaseThreadTeb(threadId);
+            environment_.releaseThreadContext(threadId);
+        });
 
     if (!moduleManager_.configureDllEntryExecution(
             *primaryStack_, dispatcher_,
