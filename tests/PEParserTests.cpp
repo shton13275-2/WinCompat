@@ -83,6 +83,28 @@ std::vector<std::uint8_t> makePE(std::uint16_t machine,
     return bytes;
 }
 
+std::vector<std::uint8_t> makePEWithTlsDirectory() {
+    auto bytes = makePE(0x014CU, 0x010BU);
+    constexpr std::size_t tlsDirectoryEntry =
+        kX86DirectoryOffset + 9U * 8U;
+    writeU32(bytes, tlsDirectoryEntry, 0x1100U);
+    writeU32(bytes, tlsDirectoryEntry + 4U, 24U);
+
+    // IMAGE_TLS_DIRECTORY32 at RVA 0x1100 (file offset 0x300).
+    writeU32(bytes, 0x300U, 0x00401140U); // StartAddressOfRawData
+    writeU32(bytes, 0x304U, 0x00401144U); // EndAddressOfRawData
+    writeU32(bytes, 0x308U, 0x00401144U); // AddressOfIndex
+    writeU32(bytes, 0x30CU, 0x00401148U); // AddressOfCallbacks
+    writeU32(bytes, 0x310U, 8U);          // SizeOfZeroFill
+    writeU32(bytes, 0x314U, 0U);          // Characteristics
+
+    writeU32(bytes, 0x340U, 0x04030201U); // Four-byte initial TLS template
+    writeU32(bytes, 0x344U, 0U);          // TLS index storage
+    writeU32(bytes, 0x348U, 0x00401020U); // Callback VA
+    writeU32(bytes, 0x34CU, 0U);          // Callback array terminator
+    return bytes;
+}
+
 bool expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "FAILED: " << message << '\n';
@@ -217,6 +239,75 @@ int main() {
         wincompat::pe::loadMetadata(outOfBoundsRawData);
     ok &= expect(!badRawData.valid,
                  "rejects section data outside the file");
+
+    const auto noTls = wincompat::pe::loadTlsDirectory(
+        x86Bytes, x86Image.image);
+    ok &= expect(noTls.valid && !noTls.present,
+                 "accepts a PE32 image without a TLS directory");
+
+    const auto tlsBytes = makePEWithTlsDirectory();
+    const auto tlsMetadata = wincompat::pe::loadMetadata(tlsBytes);
+    const auto tls = tlsMetadata.valid
+        ? wincompat::pe::loadTlsDirectory(tlsBytes, tlsMetadata.image)
+        : wincompat::pe::TlsDirectoryResult{};
+    ok &= expect(tls.valid && tls.present,
+                 "parses a valid PE32 TLS directory");
+    if (tls.valid && tls.present) {
+        ok &= expect(tls.tls.rawDataRva == 0x1140U &&
+                         tls.tls.rawDataSize == 4U &&
+                         tls.tls.addressOfIndexRva == 0x1144U &&
+                         tls.tls.addressOfCallbacksRva == 0x1148U &&
+                         tls.tls.zeroFillSize == 8U,
+                     "converts TLS image VAs to RVAs and reads zero-fill metadata");
+        ok &= expect(tls.tls.callbackRvas.size() == 1U &&
+                         tls.tls.callbackRvas[0] == 0x1020U,
+                     "parses the null-terminated executable TLS callback list");
+    }
+
+    auto mismatchedTlsPair = tlsBytes;
+    writeU32(mismatchedTlsPair, kX86DirectoryOffset + 9U * 8U, 0U);
+    const auto mismatchedTlsMetadata =
+        wincompat::pe::loadMetadata(mismatchedTlsPair);
+    const auto mismatchedTls = wincompat::pe::loadTlsDirectory(
+        mismatchedTlsPair, mismatchedTlsMetadata.image);
+    ok &= expect(mismatchedTlsMetadata.valid && !mismatchedTls.valid,
+                 "rejects a TLS directory with a mismatched address/size pair");
+
+    auto shortTlsDirectory = tlsBytes;
+    writeU32(shortTlsDirectory, kX86DirectoryOffset + 9U * 8U + 4U, 20U);
+    const auto shortTlsMetadata = wincompat::pe::loadMetadata(shortTlsDirectory);
+    const auto shortTls = wincompat::pe::loadTlsDirectory(
+        shortTlsDirectory, shortTlsMetadata.image);
+    ok &= expect(shortTlsMetadata.valid && !shortTls.valid,
+                 "rejects a truncated IMAGE_TLS_DIRECTORY32");
+
+    auto invalidTlsIndex = tlsBytes;
+    writeU32(invalidTlsIndex, 0x308U, 0U);
+    const auto invalidTlsIndexMetadata =
+        wincompat::pe::loadMetadata(invalidTlsIndex);
+    const auto invalidTlsIndexResult = wincompat::pe::loadTlsDirectory(
+        invalidTlsIndex, invalidTlsIndexMetadata.image);
+    ok &= expect(invalidTlsIndexMetadata.valid &&
+                     !invalidTlsIndexResult.valid,
+                 "rejects a missing PE32 TLS index address");
+
+    auto nonExecutableTlsCallback = tlsBytes;
+    writeU32(nonExecutableTlsCallback, 0x348U, 0x00401F00U);
+    const auto badCallbackMetadata =
+        wincompat::pe::loadMetadata(nonExecutableTlsCallback);
+    const auto badCallback = wincompat::pe::loadTlsDirectory(
+        nonExecutableTlsCallback, badCallbackMetadata.image);
+    ok &= expect(badCallbackMetadata.valid && !badCallback.valid,
+                 "rejects a TLS callback outside executable image sections");
+
+    auto outOfBoundsTlsTemplate = tlsBytes;
+    writeU32(outOfBoundsTlsTemplate, 0x300U, 0x00500000U);
+    const auto badTemplateMetadata =
+        wincompat::pe::loadMetadata(outOfBoundsTlsTemplate);
+    const auto badTemplate = wincompat::pe::loadTlsDirectory(
+        outOfBoundsTlsTemplate, badTemplateMetadata.image);
+    ok &= expect(badTemplateMetadata.valid && !badTemplate.valid,
+                 "rejects a TLS initialization template outside the image");
 
     auto invalidEntryPoint = x86Bytes;
     writeU32(invalidEntryPoint, kX86OptionalOffset + 16, 0x3000);
