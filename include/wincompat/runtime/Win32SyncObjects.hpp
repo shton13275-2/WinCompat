@@ -5,29 +5,42 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <unordered_map>
 
 namespace wincompat::runtime {
 
 class GuestThreadScheduler32;
 
-inline constexpr std::size_t kSyncObjectWin32ApiCount = 16U;
+inline constexpr std::size_t kSyncObjectWin32ApiCount = 22U;
 inline constexpr std::uint32_t kEventErrorInvalidHandle = 6U;
 inline constexpr std::uint32_t kEventErrorInvalidParameter = 87U;
 inline constexpr std::uint32_t kEventErrorNotEnoughMemory = 8U;
 inline constexpr std::uint32_t kEventErrorNotSupported = 50U;
+inline constexpr std::uint32_t kEventErrorFileNotFound = 2U;
+inline constexpr std::uint32_t kEventErrorInvalidName = 123U;
+inline constexpr std::uint32_t kEventErrorAlreadyExists = 183U;
+inline constexpr std::uint32_t kEventErrorNoAccess = 998U;
 inline constexpr std::uint32_t kMutexErrorNotOwner = 288U;
 inline constexpr std::uint32_t kMutexErrorTooManyPosts = 298U;
 inline constexpr std::uint32_t kSemaphoreErrorTooManyPosts = 298U;
 inline constexpr std::uint32_t kCriticalSectionErrorBusy = 170U;
 
-// Bounded in-process event and mutex objects. Names and security descriptors
-// are not modeled; handles occupy a range distinct from file handles and IDs.
+// Bounded in-process synchronization objects. Named handles share object state
+// while at least one handle remains open. Security descriptors are not modeled.
 class GuestSyncObjectManager {
 public:
     [[nodiscard]] bool createEvent(
         bool manualReset,
         bool initialState,
+        std::uint32_t& eventHandle,
+        std::uint32_t& error,
+        const std::string& name = {},
+        bool* alreadyExists = nullptr) noexcept;
+
+    [[nodiscard]] bool openEvent(
+        const std::string& name,
         std::uint32_t& eventHandle,
         std::uint32_t& error) noexcept;
 
@@ -62,6 +75,13 @@ public:
         bool initialOwner,
         std::uint32_t ownerThreadId,
         std::uint32_t& mutexHandle,
+        std::uint32_t& error,
+        const std::string& name = {},
+        bool* alreadyExists = nullptr) noexcept;
+
+    [[nodiscard]] bool openMutex(
+        const std::string& name,
+        std::uint32_t& mutexHandle,
         std::uint32_t& error) noexcept;
 
     [[nodiscard]] bool isMutexHandle(
@@ -90,6 +110,13 @@ public:
     [[nodiscard]] bool createSemaphore(
         std::uint32_t initialCount,
         std::uint32_t maximumCount,
+        std::uint32_t& semaphoreHandle,
+        std::uint32_t& error,
+        const std::string& name = {},
+        bool* alreadyExists = nullptr) noexcept;
+
+    [[nodiscard]] bool openSemaphore(
+        const std::string& name,
         std::uint32_t& semaphoreHandle,
         std::uint32_t& error) noexcept;
 
@@ -175,9 +202,12 @@ private:
     static constexpr std::size_t kMaximumSyncObjects = 256U;
 
     std::uint32_t nextHandle_{kFirstEventHandle};
-    std::unordered_map<std::uint32_t, Event> events_;
-    std::unordered_map<std::uint32_t, Mutex> mutexes_;
-    std::unordered_map<std::uint32_t, Semaphore> semaphores_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<Event>> events_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<Mutex>> mutexes_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<Semaphore>> semaphores_;
+    std::unordered_map<std::string, std::weak_ptr<Event>> eventNames_;
+    std::unordered_map<std::string, std::weak_ptr<Mutex>> mutexNames_;
+    std::unordered_map<std::string, std::weak_ptr<Semaphore>> semaphoreNames_;
     std::unordered_map<std::uint32_t, CriticalSection> criticalSections_;
 };
 
