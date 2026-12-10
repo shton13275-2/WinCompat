@@ -606,7 +606,7 @@ int main() {
     ok &= expect(memory.read32(kFindDataW, wideFindAttributes) &&
                      wideFindAttributes == runtime::kFileAttributeDirectory &&
                      memory.readBytes(kFindDataW + 44U, wideFindName) &&
-                     wideFindName[0] == static_cast<std::uint8_t>('C') &&
+                     wideFindName[0] == static_cast<std::uint8_t>('c') &&
                      wideFindName[2] == static_cast<std::uint8_t>('h') &&
                      wideFindName[4] == static_cast<std::uint8_t>('i') &&
                      wideFindName[6] == static_cast<std::uint8_t>('l') &&
