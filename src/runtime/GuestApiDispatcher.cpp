@@ -30,6 +30,14 @@ bool GuestApiDispatcher::hasHandler(
     return handlers_.find(guestAddress) != handlers_.end();
 }
 
+bool GuestApiDispatcher::processTerminationRequested() const noexcept {
+    return processTerminationRequested_;
+}
+
+std::uint32_t GuestApiDispatcher::processExitCode() const noexcept {
+    return processExitCode_;
+}
+
 ApiDispatchResult GuestApiDispatcher::dispatch(
     std::uint32_t guestAddress,
     cpu::CpuState32& state,
@@ -75,6 +83,9 @@ ApiDispatchResult GuestApiDispatcher::dispatch(
     // process terminal address. The guest CALL must not return to its caller.
     if (found->second.terminatesProcess &&
         state.eip == kGuestApiProcessExitAddress) {
+        processTerminationRequested_ = true;
+        processExitCode_ = state.registers[
+            static_cast<std::size_t>(cpu::Register32::edx)];
         state.registers[static_cast<std::size_t>(cpu::Register32::esp)] =
             stack.stackPointer();
         return ApiDispatchResult{true, {}};

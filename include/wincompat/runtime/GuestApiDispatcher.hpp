@@ -40,6 +40,10 @@ public:
 
     [[nodiscard]] bool hasHandler(std::uint32_t guestAddress) const noexcept;
 
+    // A process-exit API invoked by any guest thread stops all guest threads.
+    [[nodiscard]] bool processTerminationRequested() const noexcept;
+    [[nodiscard]] std::uint32_t processExitCode() const noexcept;
+
     // Dispatches one external CALL. The handler must not change the guest
     // stack pointer. The dispatcher performs the RET and optional stdcall
     // argument cleanup after validating the return address.
@@ -58,6 +62,8 @@ private:
     };
 
     std::unordered_map<std::uint32_t, Registration> handlers_;
+    mutable bool processTerminationRequested_{false};
+    mutable std::uint32_t processExitCode_{0U};
 };
 
 // Runs one executable guest-memory region and services CALLs only through

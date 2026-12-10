@@ -352,6 +352,7 @@ Win32ApiInstallResult registerProcessWin32Apis(
             return true;
         }
         setEax(state, 1U);
+        state.registers[static_cast<std::size_t>(Register32::edx)] = exitCode;
         state.eip = kGuestApiProcessExitAddress;
         return true;
     };
@@ -371,6 +372,7 @@ Win32ApiInstallResult registerProcessWin32Apis(
             setEax(state, 0U);
             return true;
         }
+        state.registers[static_cast<std::size_t>(Register32::edx)] = exitCode;
         state.eip = kGuestApiProcessExitAddress;
         return true;
     };

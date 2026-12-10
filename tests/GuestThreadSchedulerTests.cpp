@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
+#include "wincompat/runtime/Win32ProcessApi.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -134,6 +135,66 @@ int main() {
                      0x9000U, 0U, invalidHandle, error) &&
                      error == wincompat::runtime::kGuestErrorInvalidParameter,
                  "rejects thread entry points outside executable guest code");
+
+    {
+        Memory32 processMemory(1024U * 1024U);
+        const std::vector<std::uint8_t> exitCode{
+            0x6AU, 0x2AU,                         // push 42
+            0xFFU, 0x15U, 0x00U, 0x30U, 0x00U, 0x00U, // call [0x3000]
+            0x90U                                // executable return address
+        };
+        ok &= expect(installCode(processMemory, 0x4000U, exitCode),
+                     "maps a guest routine that calls ExitProcess");
+        ok &= expect(processMemory.map(0x3000U, 4U, {true, true, false}),
+                     "maps the process API import slot");
+
+        GuestApiDispatcher processDispatcher;
+        wincompat::runtime::ApiRegistry processRegistry;
+        wincompat::runtime::Win32ApiEnvironment environment(700U, 77U);
+        wincompat::runtime::GuestProcessManager32 processManager(700U);
+        const auto installed = wincompat::runtime::registerProcessWin32Apis(
+            processRegistry, processDispatcher, processMemory, environment,
+            processManager, 0x6000U);
+        ok &= expect(installed.success &&
+                         processMemory.write32(0x3000U, 0x6050U),
+                     "registers and binds ExitProcess for the worker test");
+
+        const GuestCodeRegion32 processRegion{
+            0x4000U, static_cast<std::uint32_t>(exitCode.size())};
+        GuestThreadScheduler32 processScheduler(
+            processMemory, processDispatcher,
+            std::span<const GuestCodeRegion32>(&processRegion, 1U),
+            77U, 4096U, 0x70000000U);
+        std::uint32_t firstProcessThread = 0U;
+        std::uint32_t secondProcessThread = 0U;
+        std::uint32_t processError = 0U;
+        ok &= expect(processScheduler.createThread(
+                         0x4000U, 0U, firstProcessThread, processError) &&
+                         processScheduler.createThread(
+                             0x4000U, 0U, secondProcessThread, processError),
+                     "creates two worker threads in one guest process");
+
+        const auto processStep = processScheduler.runNextQuantum(100U);
+        GuestThreadInfo32 firstProcessInfo{};
+        GuestThreadInfo32 secondProcessInfo{};
+        ok &= expect(processStep.ranThread &&
+                         processDispatcher.processTerminationRequested() &&
+                         processDispatcher.processExitCode() == 42U &&
+                         processManager.terminationRequested() &&
+                         processManager.exitCode() == 42U,
+                     "ExitProcess publishes a process-wide termination request");
+        ok &= expect(processScheduler.getThreadInfo(
+                         firstProcessThread, firstProcessInfo, processError) &&
+                         processScheduler.getThreadInfo(
+                             secondProcessThread, secondProcessInfo, processError) &&
+                         firstProcessInfo.state == GuestThreadState32::terminated &&
+                         secondProcessInfo.state == GuestThreadState32::terminated &&
+                         firstProcessInfo.exitCode == 42U &&
+                         secondProcessInfo.exitCode == 42U,
+                     "terminates every scheduled guest thread with the process exit code");
+        ok &= expect(!processScheduler.runNextQuantum(100U).ranThread,
+                     "does not schedule guest threads after process termination");
+    }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

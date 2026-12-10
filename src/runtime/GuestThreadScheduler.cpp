@@ -560,7 +560,8 @@ bool GuestThreadScheduler32::sleepCurrentThreadEx(
 GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
     std::uint64_t instructionBudget) {
     GuestThreadStep32 step{};
-    if (!valid_ || instructionBudget == 0U || threads_.empty()) {
+    if (!valid_ || instructionBudget == 0U || threads_.empty() ||
+        dispatcher_->processTerminationRequested()) {
         return step;
     }
 
@@ -600,7 +601,21 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
     step.threadId = thread.id;
     step.instructionsExecuted = execution.instructionsExecuted;
 
-    if (execution.completed()) {
+    if (dispatcher_->processTerminationRequested()) {
+        const auto processExitCode = dispatcher_->processExitCode();
+        for (auto& processThread : threads_) {
+            if (isFinished(processThread.state)) {
+                continue;
+            }
+            processThread.state = GuestThreadState32::terminated;
+            processThread.exitCode = processExitCode;
+            processThread.error.clear();
+            if (!processThread.handleOpen) {
+                releaseStack(processThread);
+            }
+            notifyThreadTerminated(processThread.id);
+        }
+    } else if (execution.completed()) {
         thread.state = GuestThreadState32::terminated;
         thread.exitCode = execution.state.registers[
             static_cast<std::size_t>(cpu::Register32::eax)];
