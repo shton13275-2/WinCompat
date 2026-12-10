@@ -114,6 +114,8 @@ public:
     [[nodiscard]] std::size_t threadCount() const noexcept;
     void setCurrentThreadChangedCallback(
         std::function<void(std::uint32_t)> callback);
+    void setThreadTerminatedCallback(
+        std::function<void(std::uint32_t)> callback);
 
 private:
     struct Thread {
@@ -134,6 +136,7 @@ private:
     [[nodiscard]] bool isExecutableAddress(std::uint32_t address) const noexcept;
     void releaseStack(Thread& thread) noexcept;
     void notifyCurrentThreadChanged() noexcept;
+    void notifyThreadTerminated(std::uint32_t threadId) noexcept;
 
     cpu::Memory32* memory_{nullptr};
     const GuestApiDispatcher* dispatcher_{nullptr};
@@ -146,6 +149,7 @@ private:
     std::uint32_t currentThreadId_{1U};
     std::uint32_t primaryThreadId_{1U};
     std::function<void(std::uint32_t)> currentThreadChangedCallback_;
+    std::function<void(std::uint32_t)> threadTerminatedCallback_;
     std::string initializationError_;
     bool valid_{false};
 };
