@@ -491,7 +491,7 @@ int main() {
     {
         auto importedExecutable = makePE32WithImports();
         // Resolve ExitProcess by name through the process-local API registry.
-        writeU32(importedExecutable, 0x384U, 0x11A0U);
+        writeU32(importedExecutable, 0x384U, 0U);
 
         wincompat::runtime::GuestProcessAddressSpaceOptions32 processOptions{};
         processOptions.memoryCapacityBytes = 1024U * 1024U;
