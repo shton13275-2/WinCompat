@@ -77,11 +77,23 @@ Win32ApiEnvironment::Win32ApiEnvironment(std::uint32_t processId,
       startTime_(std::chrono::steady_clock::now()) {}
 
 std::uint32_t Win32ApiEnvironment::lastError() const noexcept {
-    return lastError_;
+    const auto found = threadLastErrors_.find(threadId_);
+    return found == threadLastErrors_.end() ? lastError_ : found->second;
 }
 
 void Win32ApiEnvironment::setLastError(std::uint32_t value) noexcept {
     lastError_ = value;
+    const auto found = threadLastErrors_.find(threadId_);
+    if (found != threadLastErrors_.end()) {
+        found->second = value;
+    }
+    if (lastErrorChangedCallback_) {
+        try {
+            lastErrorChangedCallback_(threadId_, value);
+        } catch (...) {
+            // Guest API error reporting must never unwind through dispatch.
+        }
+    }
 }
 
 std::uint32_t Win32ApiEnvironment::processId() const noexcept {
@@ -94,6 +106,49 @@ std::uint32_t Win32ApiEnvironment::threadId() const noexcept {
 
 void Win32ApiEnvironment::setThreadId(std::uint32_t value) noexcept {
     threadId_ = value == 0U ? 1U : value;
+    const auto found = threadLastErrors_.find(threadId_);
+    if (found != threadLastErrors_.end()) {
+        lastError_ = found->second;
+    }
+}
+
+bool Win32ApiEnvironment::registerThreadContext(
+    std::uint32_t threadId) noexcept {
+    if (threadId == 0U) {
+        return false;
+    }
+    try {
+        const auto initialValue = threadId == threadId_ ? lastError_ : 0U;
+        threadLastErrors_.try_emplace(threadId, initialValue);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void Win32ApiEnvironment::releaseThreadContext(
+    std::uint32_t threadId) noexcept {
+    const auto found = threadLastErrors_.find(threadId);
+    if (found != threadLastErrors_.end()) {
+        if (threadId == threadId_) {
+            lastError_ = found->second;
+        }
+        threadLastErrors_.erase(found);
+    }
+}
+
+std::uint32_t Win32ApiEnvironment::lastErrorForThread(
+    std::uint32_t threadId) const noexcept {
+    const auto found = threadLastErrors_.find(threadId);
+    if (found != threadLastErrors_.end()) {
+        return found->second;
+    }
+    return threadId == threadId_ ? lastError_ : 0U;
+}
+
+void Win32ApiEnvironment::setLastErrorChangedCallback(
+    std::function<void(std::uint32_t, std::uint32_t)> callback) {
+    lastErrorChangedCallback_ = std::move(callback);
 }
 
 std::uint64_t Win32ApiEnvironment::elapsedMilliseconds() const noexcept {
