@@ -1252,6 +1252,21 @@ GuestModuleManager::snapshotLoadedModules() const {
     return snapshot;
 }
 
+std::vector<GuestCodeRegion32>
+GuestModuleManager::snapshotExecutableCodeRegions() const {
+    std::vector<GuestCodeRegion32> regions;
+    for (const auto& module : modules_) {
+        for (const auto& section : module.image.sections) {
+            if ((section.characteristics & kSectionMemExecute) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back(
+                    GuestCodeRegion32{section.base, section.mappedSize});
+            }
+        }
+    }
+    return regions;
+}
+
 void GuestModuleManager::setModuleListChangedCallback(
     std::function<void()> callback) noexcept {
     moduleListChangedCallback_ = std::move(callback);

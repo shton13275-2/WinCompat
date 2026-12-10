@@ -98,6 +98,10 @@ if(BUILD_TESTING)
         tests/GuestProcessRuntimeTests.cpp)
     target_link_libraries(wincompat_process_runtime_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_process_execution_tests
+        tests/GuestProcessExecutionTests.cpp)
+    target_link_libraries(wincompat_process_execution_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_process_environment_tests
         tests/GuestProcessEnvironmentTests.cpp)
     target_link_libraries(wincompat_process_environment_tests PRIVATE wincompat_core)
@@ -116,7 +120,7 @@ if(BUILD_TESTING)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
-                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_environment_tests wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_cpu_tests wincompat_memory_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
@@ -126,7 +130,7 @@ if(BUILD_TESTING)
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
                        wincompat_win32_module_api_tests wincompat_win32_process_api_tests
-                       wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_environment_tests wincompat_cpu_tests
+                       wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_cpu_tests
                        wincompat_memory_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE
@@ -161,6 +165,8 @@ if(BUILD_TESTING)
              COMMAND wincompat_process_address_space_tests)
     add_test(NAME wincompat_process_runtime_tests
              COMMAND wincompat_process_runtime_tests)
+    add_test(NAME wincompat_process_execution_tests
+             COMMAND wincompat_process_execution_tests)
     add_test(NAME wincompat_process_environment_tests
              COMMAND wincompat_process_environment_tests)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)

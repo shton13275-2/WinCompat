@@ -63,6 +63,8 @@ public:
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
     [[nodiscard]] std::vector<GuestLoadedModuleInfo32>
     snapshotLoadedModules() const;
+    [[nodiscard]] std::vector<GuestCodeRegion32>
+    snapshotExecutableCodeRegions() const;
 
     // Called after a successful transaction changes the set of mapped DLLs.
     // Callback failures are isolated from the already-committed DLL operation.

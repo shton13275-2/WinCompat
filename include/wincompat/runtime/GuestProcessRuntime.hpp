@@ -21,6 +21,8 @@ namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kProcessRuntimeApiThunkSpacing32 = 0x1000U;
 inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 7U;
+inline constexpr std::uint32_t kGuestMainExecutableReturnAddress32 =
+    0xFFFFFFF0U;
 inline constexpr std::size_t kProcessRuntimeApiCount32 =
     kCoreWin32ApiCount +
     kMemoryWin32ApiCount +
@@ -89,6 +91,12 @@ public:
     [[nodiscard]] bool prepareCpuStateForCurrentThread(
         cpu::CpuState32& state) const noexcept;
 
+    // Runs the main PE32 entry point with bounded EXE/DLL code routing and
+    // registered Win32 API dispatch. Imports and process environment must be ready.
+    [[nodiscard]] cpu::ExecutionResult runMainExecutable(
+        GuestProcessAddressSpace32& addressSpace,
+        std::uint64_t instructionLimit = 1000000U);
+
     // Releases the main executable's imported DLL references before this
     // runtime is destroyed.
     [[nodiscard]] bool releaseMainExecutableDependencies(
@@ -142,6 +150,7 @@ private:
     std::size_t registeredApiCount_{0U};
     bool initializationAttempted_{false};
     bool initialized_{false};
+    bool mainExecutionAttempted_{false};
 };
 
 } // namespace wincompat::runtime

@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestProcessRuntime.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <utility>
@@ -431,6 +432,126 @@ bool GuestProcessRuntime32::prepareCpuStateForCurrentThread(
     }
     state.fsBase = tebAddress;
     return true;
+}
+
+cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
+    GuestProcessAddressSpace32& addressSpace,
+    std::uint64_t instructionLimit) {
+    const auto failure = [](
+        cpu::CpuState32 state,
+        cpu::StopReason reason,
+        std::string message) {
+        cpu::ExecutionResult result{};
+        result.state = state;
+        result.reason = reason;
+        result.error = std::move(message);
+        return result;
+    };
+
+    if (!initialized_ || memory_ == nullptr || primaryStack_ == nullptr ||
+        &addressSpace.memory() != memory_ ||
+        addressSpace.primaryStack() != primaryStack_ ||
+        !addressSpace.executionReady() ||
+        !processEnvironment_.initialized() ||
+        threadScheduler_.currentThreadId() !=
+            threadScheduler_.primaryThreadId() ||
+        instructionLimit == 0U || mainExecutionAttempted_ ||
+        dispatcher_.processTerminationRequested()) {
+        return failure(
+            {}, cpu::StopReason::invalidState,
+            "Main executable is not ready for a first bounded execution");
+    }
+
+    try {
+        constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
+        std::vector<GuestCodeRegion32> executableRegions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & kSectionMemExecute) != 0U &&
+                section.mappedSize != 0U) {
+                executableRegions.push_back(
+                    GuestCodeRegion32{section.base, section.mappedSize});
+            }
+        }
+        auto dllRegions = moduleManager_.snapshotExecutableCodeRegions();
+        executableRegions.insert(
+            executableRegions.end(), dllRegions.begin(), dllRegions.end());
+        std::sort(
+            executableRegions.begin(), executableRegions.end(),
+            [](const GuestCodeRegion32& left,
+               const GuestCodeRegion32& right) {
+                return left.base < right.base;
+            });
+
+        bool entryPointExecutable = false;
+        for (const auto& region : executableRegions) {
+            const auto end =
+                static_cast<std::uint64_t>(region.base) + region.size;
+            if (addressSpace.mainImage().entryPoint >= region.base &&
+                static_cast<std::uint64_t>(
+                    addressSpace.mainImage().entryPoint) < end) {
+                entryPointExecutable = true;
+            }
+            if (kGuestMainExecutableReturnAddress32 >= region.base &&
+                static_cast<std::uint64_t>(
+                    kGuestMainExecutableReturnAddress32) < end) {
+                return failure(
+                    {}, cpu::StopReason::invalidState,
+                    "Synthetic process return address overlaps guest code");
+            }
+        }
+        if (!entryPointExecutable) {
+            return failure(
+                {}, cpu::StopReason::memoryAccessViolation,
+                "Main executable entry point is not in an executable region");
+        }
+
+        auto initialState = addressSpace.initialCpuState();
+        if (!prepareCpuStateForCurrentThread(initialState)) {
+            return failure(
+                initialState, cpu::StopReason::invalidState,
+                "Could not initialize the primary thread FS/TEB context");
+        }
+
+        const auto savedStackPointer = primaryStack_->stackPointer();
+        if (!primaryStack_->push32(kGuestMainExecutableReturnAddress32)) {
+            return failure(
+                initialState, cpu::StopReason::stackFault,
+                "Could not place the process return continuation on the guest stack");
+        }
+        initialState.registers[
+            static_cast<std::size_t>(cpu::Register32::esp)] =
+            primaryStack_->stackPointer();
+
+        mainExecutionAttempted_ = true;
+        auto execution = run32WithApiDispatch(
+            *memory_, *primaryStack_, executableRegions, initialState,
+            dispatcher_, kGuestMainExecutableReturnAddress32,
+            instructionLimit);
+        if (!execution.completed()) {
+            return execution;
+        }
+
+        if (dispatcher_.processTerminationRequested()) {
+            if (execution.state.eip != kGuestApiProcessExitAddress) {
+                return failure(
+                    execution.state, cpu::StopReason::invalidState,
+                    "Process termination completed at an unexpected guest address");
+            }
+            return execution;
+        }
+
+        if (execution.state.eip != kGuestMainExecutableReturnAddress32 ||
+            primaryStack_->stackPointer() != savedStackPointer) {
+            return failure(
+                execution.state, cpu::StopReason::stackFault,
+                "Main executable did not return through its process continuation");
+        }
+        return execution;
+    } catch (...) {
+        return failure(
+            {}, cpu::StopReason::invalidState,
+            "Could not prepare bounded main executable execution");
+    }
 }
 
 bool GuestProcessRuntime32::releaseMainExecutableDependencies(

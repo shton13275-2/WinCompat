@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, parse normal import tables for both formats, map PE32 x86 images into bounded guest memory, apply PE32 HIGHLOW base relocations, bind PE32 imports to registered guest API thunk addresses, resolve forwarded PE exports by name or ordinal (including chains), and dispatch explicitly registered guest API handlers. Its bounded x86 interpreter can now fetch instructions from executable guest memory and supports CALL/RET. It has an initial set of ninety-nine Win32 APIs and can map supported PE32 DLLs from the guest virtual filesystem, recursively load dependencies, and run bounded DLL initialization entry points when an execution context is configured, but it does not yet load or run arbitrary Windows applications.
+**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, parse normal import tables for both formats, map PE32 x86 images into bounded guest memory, apply PE32 HIGHLOW base relocations, bind PE32 imports to registered guest API thunk addresses, resolve forwarded PE exports by name or ordinal (including chains), and dispatch explicitly registered guest API handlers. Its bounded x86 interpreter can now fetch instructions from executable guest memory and supports CALL/RET. The process runtime can execute a bounded PE32 main entry point, route control flow across executable EXE/DLL sections, and dispatch registered Win32 API thunks. It has an initial set of ninety-nine Win32 APIs and can map supported PE32 DLLs from the guest virtual filesystem, recursively load dependencies, and run bounded DLL initialization entry points when an execution context is configured, but this limited instruction/API subset does not yet run arbitrary Windows applications.
 
 ## Goals
 
@@ -39,7 +39,7 @@ The runtime now has a `GuestProcessAddressSpace32` owner for one PE32 process im
 
 The address-space object retains the original executable bytes and can bind its main executable's PE32 import address table against a process-local `ApiRegistry`. Import binding is all-or-nothing: unresolved exports leave the IAT unchanged, and a caller may register the missing exports and retry. Successful binding is idempotent. The runtime distinguishes a mapped address space from an execution-ready image: `executionReady()` becomes true only after a valid executable entry point, primary stack, and successful import binding are all present. The imported guest thunk addresses must already be mapped executable memory in that same process address space.
 
-This is still a process-image foundation, not a complete Windows process. The process runtime composes process-local Win32 APIs, memory, synchronization, thread, process-handle, file, and DLL managers. It now maps a minimal x86 PEB, the primary thread's TEB, and a normalized RTL_USER_PROCESS_PARAMETERS prefix containing the image path, command line, current directory, and an empty UTF-16 environment block. Initial PE32 loader lists are populated after dependency loading; the full `RTL_HEAP` layout, caller-supplied environment variables, child-process creation, and main entry-point execution remain future work. Child threads receive their own mapped TEB and LastErrorValue slot. `PEB.ProcessHeap` points to the same opaque mapped anchor returned by `GetProcessHeap`. `CreateProcessA/W` is not yet implemented.
+This is still a process-image foundation, not a complete Windows process. The process runtime composes process-local Win32 APIs, memory, synchronization, thread, process-handle, file, and DLL managers. It now maps a minimal x86 PEB, the primary thread's TEB, and a normalized RTL_USER_PROCESS_PARAMETERS prefix containing the image path, command line, current directory, and an empty UTF-16 environment block. Initial PE32 loader lists are populated after dependency loading; the full `RTL_HEAP` layout, caller-supplied environment variables, child-process creation, while main entry-point execution is now available as a bounded experimental path. Child threads receive their own mapped TEB and LastErrorValue slot. `PEB.ProcessHeap` points to the same opaque mapped anchor returned by `GetProcessHeap`. `CreateProcessA/W` is not yet implemented.
 
 ## Main executable DLL dependency loading
 
@@ -53,7 +53,7 @@ The process host initializes a `GuestProcessRuntime32` with the loaded address s
 
 Calling `initialize()` registers all seven implemented API families (95 API entries): core, memory, synchronization, process, file, module, and thread APIs. Each family receives a separate thunk range from a configurable, 4 KiB-spaced base address. The runtime wires shared handle closing and thread identity/termination callbacks, then configures bounded `DllMain` execution on the supplied primary stack. A separate runtime can use the same guest thunk virtual addresses because its registry, dispatcher, managers, and memory are process-local. The virtual file system remains host-supplied and may be shared between runtimes; its file namespace and open-handle table are therefore not yet isolated per process.
 
-Initialization is intentionally one-shot: if an API family fails after earlier families have installed their thunks, the partially initialized runtime cannot be retried. The caller must choose a free thunk range that does not overlap the process image, stack, or other guest allocations. The runtime initializes a minimal PEB/primary TEB and process-parameters prefix and, after initial dependency loading, a bounded snapshot of the EXE/DLL loader lists. A complete `RTL_HEAP` layout and main entry-point execution remain future work. Child-thread TEB pages and LastErrorValue are now managed per scheduler thread. The PEB heap pointer is currently only an opaque mapped anchor. `CreateProcessA/W` and child-process launch orchestration are not implemented.
+Initialization is intentionally one-shot: if an API family fails after earlier families have installed their thunks, the partially initialized runtime cannot be retried. The caller must choose a free thunk range that does not overlap the process image, stack, or other guest allocations. The runtime initializes a minimal PEB/primary TEB and process-parameters prefix and, after initial dependency loading, a bounded snapshot of the EXE/DLL loader lists. A complete `RTL_HEAP` layout remains future work; bounded main entry-point execution is exposed separately by the process runtime. Child-thread TEB pages and LastErrorValue are now managed per scheduler thread. The PEB heap pointer is currently only an opaque mapped anchor. `CreateProcessA/W` and child-process launch orchestration are not implemented.
 
 ## x86 PEB, TEB and process parameters
 
@@ -62,6 +62,23 @@ The process environment owner maps three base non-executable guest pages: a mini
 The process-parameters block stores CurrentDirectory.DosPath, ImagePathName, and CommandLine as absolute-pointer UNICODE_STRING values backed by UTF-16LE strings in the same bounded page. If the host omits a command line, the image path is used; if it omits the current directory, the directory is derived from the image path. The Environment pointer references an empty double-NUL UTF-16 block. Input strings are validated as UTF-8 and the aggregate data must fit the single 4 KiB page. The PEB_LDR_DATA contains circular load-order, memory-order, and initialization-order lists with x86 LDR_DATA_TABLE_ENTRY prefixes and UTF-16 module names. The runtime keeps these lists synchronized after successful dynamic PE32 DLL load/unload transactions; growth can relocate the loader-data block and updates PEB.Ldr. The PEB heap pointer references the opaque mapped anchor used by `GetProcessHeap`; its internal `RTL_HEAP` layout is not populated. The DLL search path, standard handles, custom environment variables, TLS slots and FS-segment-based TEB access are not populated.
 
 The documented winternl.h view of RTL_USER_PROCESS_PARAMETERS exposes only reserved fields plus image path and command line, and Microsoft notes that the structure may change. This implementation uses the fuller x86 prefix layout needed for current-directory and environment pointers, so it remains a deliberately limited compatibility structure rather than a guarantee for every Windows release.
+
+## Main PE32 entry-point execution
+
+After the address space has loaded the executable and the process runtime has
+initialized its Win32 APIs, PEB/TEB, DLL dependencies, and import table,
+`GuestProcessRuntime32::runMainExecutable` starts the main image at its PE
+entry-point address. The runner prepares the primary thread's FS base, places a
+bounded synthetic return continuation on the guest stack, and routes CALL/RET
+and relative branches across executable sections of the main EXE and currently
+loaded PE32 DLLs. Calls into registered Win32 API thunks are handled by the
+guest API dispatcher. A normal entry-point return completes at the synthetic
+continuation; `ExitProcess` completes through the process-exit sentinel.
+
+Execution is limited by one global instruction budget and by the currently
+implemented x86 instruction set and Win32 API handlers. Static TLS allocation
+and callback execution, child-process creation, PE32+ execution, and general
+Windows application compatibility are not implied by this milestone.
 
 ## Build
 
