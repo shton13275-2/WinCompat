@@ -913,6 +913,7 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
         } else {
             mainTlsCallbacksInitialized_ = false;
             mainTlsAttachedCallbackCount_ = 0U;
+            mainTlsDetachedCallbackCount_ = 0U;
         }
         return true;
     }
@@ -929,6 +930,7 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
     }
     if (reason == kDllProcessDetach &&
         mainTlsAttachedCallbackCount_ == 0U) {
+        mainTlsDetachedCallbackCount_ = 0U;
         mainTlsCallbacksInitialized_ = false;
         return true;
     }
@@ -1060,25 +1062,33 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
                     }
                     --mainTlsAttachedCallbackCount_;
                 }
+                mainTlsDetachedCallbackCount_ = 0U;
                 mainTlsCallbacksInitialized_ =
                     mainTlsAttachedCallbackCount_ == callbacks.size();
                 return false;
             }
             ++mainTlsAttachedCallbackCount_;
         }
+        mainTlsDetachedCallbackCount_ = 0U;
         mainTlsCallbacksInitialized_ = true;
         return true;
     }
 
-    while (mainTlsAttachedCallbackCount_ > 0U) {
-        const auto callbackIndex = mainTlsAttachedCallbackCount_ - 1U;
+    // The PE TLS callback array defines callback order for every reason,
+    // including PROCESS_DETACH. Remember progress so a failed detach can resume
+    // at the first callback that has not yet received its notification.
+    while (mainTlsDetachedCallbackCount_ <
+           mainTlsAttachedCallbackCount_) {
+        const auto callbackIndex = mainTlsDetachedCallbackCount_;
         if (!invokeCallback(
                 callbacks[callbackIndex], kDllProcessDetach)) {
             error = kWin32ErrorDllInitFailed;
             return false;
         }
-        --mainTlsAttachedCallbackCount_;
+        ++mainTlsDetachedCallbackCount_;
     }
+    mainTlsAttachedCallbackCount_ = 0U;
+    mainTlsDetachedCallbackCount_ = 0U;
     mainTlsCallbacksInitialized_ = false;
     return true;
 }
