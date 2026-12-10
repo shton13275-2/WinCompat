@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -47,11 +48,27 @@ enum class StopReason {
     apiDispatchFailed
 };
 
+enum class MemoryAccessKind32 {
+    read,
+    write,
+    execute
+};
+
+struct MemoryAccessFault32 {
+    std::uint32_t instructionAddress{0U};
+    std::uint32_t faultAddress{0U};
+    MemoryAccessKind32 access{MemoryAccessKind32::read};
+    // True when effective-address calculation exceeded the 32-bit guest
+    // address space; faultAddress is then the UINT32_MAX sentinel.
+    bool addressOverflow{false};
+};
+
 struct ExecutionResult {
     CpuState32 state{};
     StopReason reason{StopReason::completed};
     std::uint64_t instructionsExecuted{0};
     std::string error;
+    std::optional<MemoryAccessFault32> memoryFault;
 
     [[nodiscard]] bool completed() const noexcept {
         return reason == StopReason::completed;
