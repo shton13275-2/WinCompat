@@ -24,7 +24,14 @@ GuestProcessRuntime32::GuestProcessRuntime32(
           memory, dispatcher_, executableRegions, options.primaryThreadId,
           options.defaultThreadStackSize, options.firstThreadStackBase),
       moduleManager_(memory, fileSystem, registry_),
-      processEnvironment_(memory, options.processEnvironment) {}
+      processEnvironment_(memory, options.processEnvironment) {
+    moduleManager_.setModuleListChangedCallback(
+        [this]() { refreshProcessLoaderData(); });
+}
+
+GuestProcessRuntime32::~GuestProcessRuntime32() {
+    moduleManager_.setModuleListChangedCallback({});
+}
 
 bool GuestProcessRuntime32::fail(std::string message) {
     initializationError_ = std::move(message);
@@ -192,10 +199,7 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
             return result;
         }
 
-        std::vector<GuestLoaderModule32> loaderModules;
-        const auto loadedModules = moduleManager_.snapshotLoadedModules();
-        loaderModules.reserve(loadedModules.size() + 1U);
-        loaderModules.push_back(GuestLoaderModule32{
+        GuestLoaderModule32 mainModule{
             mainBaseName,
             mainFullName,
             addressSpace.mainImage().imageBase,
@@ -203,7 +207,11 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
                 ? addressSpace.mainImage().entryPoint : 0U,
             addressSpace.mainImageSize(),
             true
-        });
+        };
+        std::vector<GuestLoaderModule32> loaderModules;
+        const auto loadedModules = moduleManager_.snapshotLoadedModules();
+        loaderModules.reserve(loadedModules.size() + 1U);
+        loaderModules.push_back(mainModule);
         for (const auto& module : loadedModules) {
             loaderModules.push_back(GuestLoaderModule32{
                 module.baseName,
@@ -223,12 +231,48 @@ ImportBindResult GuestProcessRuntime32::loadMainExecutableDependencies(
                 std::to_string(environmentError) + ")";
             return result;
         }
+        mainExecutableLoaderModule_ = std::move(mainModule);
+        mainExecutableLoaderModuleSet_ = true;
+        loaderDataRefreshError_ = 0U;
     } catch (...) {
         result.valid = false;
         result.error = "Could not prepare the guest PEB loader-module snapshot";
         return result;
     }
     return result;
+}
+
+void GuestProcessRuntime32::refreshProcessLoaderData() noexcept {
+    if (!mainExecutableLoaderModuleSet_ ||
+        !processEnvironment_.loaderDataInitialized()) {
+        return;
+    }
+
+    try {
+        std::vector<GuestLoaderModule32> loaderModules;
+        const auto loadedModules = moduleManager_.snapshotLoadedModules();
+        loaderModules.reserve(loadedModules.size() + 1U);
+        loaderModules.push_back(mainExecutableLoaderModule_);
+        for (const auto& module : loadedModules) {
+            loaderModules.push_back(GuestLoaderModule32{
+                module.baseName,
+                module.fullName,
+                module.imageBase,
+                module.entryPoint,
+                module.imageSize,
+                false
+            });
+        }
+
+        std::uint32_t error = 0U;
+        if (!processEnvironment_.refreshLoaderData(loaderModules, error)) {
+            loaderDataRefreshError_ = error;
+            return;
+        }
+        loaderDataRefreshError_ = 0U;
+    } catch (...) {
+        loaderDataRefreshError_ = kWin32ErrorNotEnoughMemory;
+    }
 }
 
 bool GuestProcessRuntime32::initializeProcessEnvironment(
@@ -280,6 +324,10 @@ const std::string& GuestProcessRuntime32::initializationError() const noexcept {
 
 std::size_t GuestProcessRuntime32::registeredApiCount() const noexcept {
     return registeredApiCount_;
+}
+
+std::uint32_t GuestProcessRuntime32::loaderDataRefreshError() const noexcept {
+    return loaderDataRefreshError_;
 }
 
 ApiRegistry& GuestProcessRuntime32::apiRegistry() noexcept {
