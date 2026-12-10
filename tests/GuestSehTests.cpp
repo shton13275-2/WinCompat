@@ -24,7 +24,7 @@ bool expect(bool condition, const char* message) {
 
 int main() {
     bool ok = true;
-    Memory32 memory(64U * 1024U);
+    Memory32 memory(128U * 1024U);
     constexpr std::uint32_t teb = 0x7FFDD000U;
     constexpr std::uint32_t stackBase = 0x70010000U;
     constexpr std::uint32_t stackLimit = 0x70000000U;
