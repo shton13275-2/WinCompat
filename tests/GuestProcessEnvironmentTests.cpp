@@ -211,6 +211,10 @@ int main() {
         std::uint32_t fullNameBuffer = 0U;
         std::uint32_t mappedImageBase = 0U;
         std::uint32_t mappedImageSize = 0U;
+        const auto mainEntry = ldrAddress +
+            wincompat::runtime::kGuestPebLdrData32Length;
+        const auto dllEntry = mainEntry +
+            wincompat::runtime::kGuestLdrDataTableEntry32Size;
         const auto mainLoadCount = readU16(memory, mainEntry + 0x38U);
         ok &= expect(
             environment.initializeLoaderData(loaderModules, error) &&
@@ -230,9 +234,6 @@ int main() {
         constexpr std::uint32_t ldrLoadHeadOffset = 0x0CU;
         constexpr std::uint32_t ldrInitHeadOffset = 0x1CU;
         constexpr std::uint32_t ldrEntrySize = 0x3CU;
-        const auto mainEntry = ldrAddress +
-            wincompat::runtime::kGuestPebLdrData32Length;
-        const auto dllEntry = mainEntry + ldrEntrySize;
         const auto loadHead = ldrAddress + ldrLoadHeadOffset;
         const auto initHead = ldrAddress + ldrInitHeadOffset;
         ok &= expect(
