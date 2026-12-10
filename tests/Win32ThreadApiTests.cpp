@@ -25,6 +25,7 @@ using wincompat::runtime::Win32ApiEnvironment;
 
 constexpr std::uint32_t kIatAddress = 0x3000U;
 constexpr std::uint32_t kChildIatAddress = 0x3004U;
+constexpr std::uint32_t kCurrentThreadIatAddress = 0x3008U;
 constexpr std::uint32_t kCallerCode = 0x4000U;
 constexpr std::uint32_t kNormalThreadCode = 0x6000U;
 constexpr std::uint32_t kExitThreadCode = 0x6010U;
@@ -111,15 +112,15 @@ int main() {
         0x90U
     };
     const std::vector<std::uint8_t> normalThreadCode{
-        0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, // mov eax,42
-        0xC2U, 0x04U, 0x00U                // ret 4
+        0xFFU, 0x15U, 0x08U, 0x30U, 0x00U, 0x00U, // call [0x3008]
+        0xC2U, 0x04U, 0x00U                       // ret 4
     };
     const std::vector<std::uint8_t> exitThreadCode{
         0x6AU, 0x4DU,                             // push 77
         0xFFU, 0x15U, 0x04U, 0x30U, 0x00U, 0x00U, // call [0x3004]
         0x0FU, 0x0BU                              // ud2: must not run
     };
-    ok &= expect(memory.map(kIatAddress, 8U,
+    ok &= expect(memory.map(kIatAddress, 12U,
                             MemoryPermissions{true, true, false}),
                  "maps caller and child IAT slots");
     ok &= expect(memory.map(kOutputAddress, 16U,
@@ -158,11 +159,15 @@ int main() {
     const auto getExitCode = resolveAddress(registry, "GetExitCodeThread");
     const auto waitForObject = resolveAddress(registry, "WaitForSingleObject");
     const auto closeHandle = resolveAddress(registry, "CloseHandle");
+    const auto getCurrentThreadId = resolveAddress(registry, "GetCurrentThreadId");
     ok &= expect(createThread != 0U && exitThread != 0U &&
                      getExitCode != 0U && waitForObject != 0U &&
-                     closeHandle != 0U,
+                     closeHandle != 0U && getCurrentThreadId != 0U,
                  "resolves thread APIs and shared CloseHandle");
 
+    ok &= expect(memory.write32(
+                     kCurrentThreadIatAddress, getCurrentThreadId),
+                 "binds the child GetCurrentThreadId import");
     auto result = invoke(
         memory, callerStack, dispatcher, createThread,
         {0U, 0U, kNormalThreadCode, 0xBEEFU, 0U, kOutputAddress});
@@ -199,8 +204,8 @@ int main() {
                     {firstHandle, kOutputAddress});
     ok &= expect(result.completed() &&
                      memory.read32(kOutputAddress, exitCode) &&
-                     exitCode == 42U,
-                 "GetExitCodeThread returns the completed routine's EAX value");
+                     exitCode == firstHandle,
+                 "GetCurrentThreadId observes the currently scheduled guest thread");
 
     // The child thread calls ExitThread through its own IAT slot. The UD2
     // immediately after the call proves the dispatcher terminates the slice.
