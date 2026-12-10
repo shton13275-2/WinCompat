@@ -1658,7 +1658,6 @@ cpu::ExecutionResult GuestProcessRuntime32::runMainExecutable(
                                 invocation, nestedOutcome.state,
                                 executableRegions, dispatcher_, resumeLimit);
                             totalInstructions += invocation.instructionsExecuted;
-                            ++recordDepth;
                         }
 
                         if (!invocation.succeeded()) {
