@@ -118,6 +118,9 @@ int main() {
                         wincompat::runtime::kGuestPeb32ProcessParametersOffset,
                     pebParameters) &&
                 pebParameters == processParameters &&
+                !memory.canExecute(
+                    processParameters,
+                    wincompat::runtime::kGuestEnvironmentPageSize32) &&
                 memory.read32(
                     processParameters +
                         wincompat::runtime::kGuestProcessParameters32MaximumLengthOffset,
@@ -157,6 +160,8 @@ int main() {
                         wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
                     environmentBuffer) &&
                 memory.read32(environmentBuffer, emptyEnvironment) &&
+                environmentBuffer > processParameters &&
+                environmentBuffer - processParameters == processParameterLength &&
                 emptyEnvironment == 0U &&
                 memory.read8(currentDirectoryBuffer,
                              firstCurrentDirectoryCharacter) &&
