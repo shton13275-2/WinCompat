@@ -165,6 +165,9 @@ public:
         std::uint32_t threadId, std::uint32_t fsBase) noexcept;
     [[nodiscard]] std::uint32_t threadFsBase(
         std::uint32_t threadId) const noexcept;
+    // Returns the active scheduler-owned stack for a child thread.
+    [[nodiscard]] cpu::Stack32* threadStack(
+        std::uint32_t threadId) noexcept;
 
     // TLS indexes are process-wide while each guest thread owns independent
     // values. New threads observe zero until a value is assigned.
