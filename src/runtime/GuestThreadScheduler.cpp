@@ -634,19 +634,19 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
             processThread.state = GuestThreadState32::terminated;
             processThread.exitCode = processExitCode;
             processThread.error.clear();
+            notifyThreadTerminated(processThread.id);
             if (!processThread.handleOpen) {
                 releaseStack(processThread);
             }
-            notifyThreadTerminated(processThread.id);
         }
     } else if (execution.completed()) {
         thread.state = GuestThreadState32::terminated;
         thread.exitCode = execution.state.registers[
             static_cast<std::size_t>(cpu::Register32::eax)];
+        notifyThreadTerminated(thread.id);
         if (!thread.handleOpen) {
             releaseStack(thread);
         }
-        notifyThreadTerminated(thread.id);
     } else if (execution.reason == cpu::StopReason::instructionLimit) {
         thread.state = GuestThreadState32::ready;
     } else {
@@ -655,10 +655,10 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
         thread.error = execution.error.empty()
             ? "Guest thread execution failed"
             : execution.error;
+        notifyThreadTerminated(thread.id);
         if (!thread.handleOpen) {
             releaseStack(thread);
         }
-        notifyThreadTerminated(thread.id);
     }
 
     step.state = thread.state;
