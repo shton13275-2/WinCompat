@@ -232,6 +232,25 @@ int main() {
 
     {
         GuestProcessEnvironment32 environment(memory);
+        std::uint32_t error = 0U;
+        std::uint32_t currentDirectoryBuffer = 0U;
+        ok &= expect(environment.initialize(
+                         0x00400000U, 6U, 6U, stack,
+                         "D:\\Apps\\Demo.exe", {}, {}, error) &&
+                         error == 0U &&
+                         memory.read32(
+                             environment.processParametersAddress() +
+                                 wincompat::runtime::kGuestProcessParameters32CurrentDirectoryOffset +
+                                 wincompat::runtime::kGuestUnicodeString32BufferOffset,
+                             currentDirectoryBuffer) &&
+                         readU16(memory, currentDirectoryBuffer) == 'D' &&
+                         readU16(memory, currentDirectoryBuffer + 2U) == ':' &&
+                         readU16(memory, currentDirectoryBuffer + 12U) == 's',
+                     "derives the default current directory from the executable path");
+    }
+
+    {
+        GuestProcessEnvironment32 environment(memory);
         const std::string invalidUtf8("\xC0\xAF", 2U);
         std::uint32_t error = 0U;
         ok &= expect(!environment.initialize(
