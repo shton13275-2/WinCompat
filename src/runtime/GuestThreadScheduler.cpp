@@ -336,6 +336,66 @@ GuestThreadStep32 GuestThreadScheduler32::runNextQuantum(
     return step;
 }
 
+bool GuestThreadScheduler32::runUntilCondition(
+    const std::function<bool()>& condition,
+    std::uint64_t totalInstructionBudget,
+    bool& conditionSatisfied) {
+    conditionSatisfied = false;
+    if (!valid_ || !condition) {
+        return false;
+    }
+
+    const auto evaluateCondition = [&condition]() noexcept {
+        try {
+            return condition();
+        } catch (...) {
+            return false;
+        }
+    };
+    if (evaluateCondition()) {
+        conditionSatisfied = true;
+        return true;
+    }
+
+    const auto waiterId = currentThreadId_;
+    auto* waiter = waiterId == primaryThreadId_
+        ? nullptr
+        : findThread(waiterId);
+    const auto previousWaiterState =
+        waiter != nullptr ? waiter->state : GuestThreadState32::ready;
+    if (waiter != nullptr &&
+        waiter->state == GuestThreadState32::running) {
+        waiter->state = GuestThreadState32::waiting;
+    }
+
+    std::uint64_t executed = 0U;
+    while (executed < totalInstructionBudget) {
+        if (evaluateCondition()) {
+            conditionSatisfied = true;
+            break;
+        }
+
+        const auto remaining = totalInstructionBudget - executed;
+        const auto step = runNextQuantum(
+            std::min<std::uint64_t>(remaining, 1000U));
+        if (!step.ranThread || step.instructionsExecuted == 0U) {
+            break;
+        }
+        executed += step.instructionsExecuted;
+    }
+
+    if (evaluateCondition()) {
+        conditionSatisfied = true;
+    }
+    if (waiter != nullptr &&
+        waiter->state == GuestThreadState32::waiting) {
+        waiter->state = previousWaiterState;
+    }
+    currentThreadId_ = waiterId;
+    notifyCurrentThreadChanged();
+    return true;
+}
+
 bool GuestThreadScheduler32::waitForThread(
     std::uint32_t threadHandle,
     std::uint32_t timeoutMilliseconds,
