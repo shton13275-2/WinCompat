@@ -288,6 +288,35 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 ? (abandoned ? kWaitAbandoned0 : kWaitObject0)
                 : kWaitTimeout);
             return true;
+        } else if (syncObjects != nullptr &&
+                   syncObjects->isSemaphoreHandle(threadHandle)) {
+            bool acquired = false;
+            if (!syncObjects->acquireSemaphore(
+                    threadHandle, acquired, error)) {
+                environment.setLastError(error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+            if (!acquired && timeout == kGuestInfiniteWait) {
+                bool conditionSatisfied = false;
+                if (!scheduler.runUntilCondition(
+                        [syncObjects, threadHandle]() {
+                            return syncObjects->isSemaphoreAvailable(threadHandle);
+                        },
+                        kWaitInstructionBudget, conditionSatisfied)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+                if (!syncObjects->acquireSemaphore(
+                        threadHandle, acquired, error)) {
+                    environment.setLastError(error);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+            }
+            setEax(state, acquired ? kWaitObject0 : kWaitTimeout);
+            return true;
         } else if (!scheduler.waitForThread(
                        threadHandle, timeout, kWaitInstructionBudget,
                        signaled, error)) {
@@ -302,6 +331,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
     enum class WaitObjectKind {
         event,
         mutex,
+        semaphore,
         thread
     };
     struct WaitObject {
@@ -355,6 +385,9 @@ Win32ApiInstallResult registerThreadWin32Apis(
             } else if (syncObjects != nullptr &&
                        syncObjects->isMutexHandle(handle)) {
                 objects[index].kind = WaitObjectKind::mutex;
+            } else if (syncObjects != nullptr &&
+                       syncObjects->isSemaphoreHandle(handle)) {
+                objects[index].kind = WaitObjectKind::semaphore;
             } else {
                 GuestThreadInfo32 info{};
                 std::uint32_t error = 0U;
@@ -391,6 +424,13 @@ Win32ApiInstallResult registerThreadWin32Apis(
                     }
                     objectReady = syncObjects->isMutexAvailable(
                         object.handle, waitingThreadId);
+                    break;
+                case WaitObjectKind::semaphore:
+                    if (!syncObjects->isSemaphoreHandle(object.handle)) {
+                        invalidHandle = true;
+                        return true;
+                    }
+                    objectReady = syncObjects->isSemaphoreAvailable(object.handle);
                     break;
                 case WaitObjectKind::thread: {
                     GuestThreadInfo32 info{};
@@ -460,6 +500,16 @@ Win32ApiInstallResult registerThreadWin32Apis(
                         return true;
                     }
                     abandoned = abandoned || objectAbandoned;
+                } else if (object.kind == WaitObjectKind::semaphore) {
+                    bool acquired = false;
+                    std::uint32_t error = 0U;
+                    if (!syncObjects->acquireSemaphore(
+                            object.handle, acquired, error) || !acquired) {
+                        environment.setLastError(
+                            error == 0U ? kGuestErrorInvalidHandle : error);
+                        setEax(state, kWaitFailed);
+                        return true;
+                    }
                 } else {
                     GuestThreadInfo32 info{};
                     std::uint32_t error = 0U;
@@ -513,6 +563,16 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 return true;
             }
             abandoned = objectAbandoned;
+        } else if (object.kind == WaitObjectKind::semaphore) {
+            bool acquired = false;
+            std::uint32_t error = 0U;
+            if (!syncObjects->acquireSemaphore(
+                    object.handle, acquired, error) || !acquired) {
+                environment.setLastError(
+                    error == 0U ? kGuestErrorInvalidHandle : error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
         } else {
             GuestThreadInfo32 info{};
             std::uint32_t error = 0U;
