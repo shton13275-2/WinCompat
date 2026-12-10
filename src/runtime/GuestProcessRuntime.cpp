@@ -35,6 +35,19 @@ GuestProcessRuntime32::GuestProcessRuntime32(
         [this]() { refreshProcessLoaderData(); });
     threadScheduler_.setCurrentThreadChangedCallback(
         [this](std::uint32_t threadId) {
+            const auto previousThreadId = environment_.threadId();
+            if (previousThreadId != threadId &&
+                previousThreadId != threadScheduler_.primaryThreadId()) {
+                GuestThreadInfo32 previousInfo{};
+                std::uint32_t ignoredError = 0U;
+                if (threadScheduler_.getThreadInfo(
+                        previousThreadId, previousInfo, ignoredError) &&
+                    (previousInfo.state == GuestThreadState32::terminated ||
+                     previousInfo.state == GuestThreadState32::failed)) {
+                    processEnvironment_.releaseThreadTeb(previousThreadId);
+                    environment_.releaseThreadContext(previousThreadId);
+                }
+            }
             environment_.setThreadId(threadId);
             static_cast<void>(processEnvironment_.setThreadLastError(
                 threadId, environment_.lastError()));
