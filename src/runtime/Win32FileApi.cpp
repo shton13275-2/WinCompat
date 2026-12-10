@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/GuestThreadScheduler.hpp"
 
 #include <algorithm>
 #include <array>
@@ -491,7 +492,8 @@ Win32ApiInstallResult registerFileWin32Apis(
     Memory32& memory,
     Win32ApiEnvironment& environment,
     VirtualFileSystem& fileSystem,
-    std::uint32_t thunkBase) {
+    std::uint32_t thunkBase,
+    GuestThreadScheduler32* threadScheduler) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
     if ((thunkBase % kThunkStride) != 0U ||
@@ -708,7 +710,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
-    const auto closeHandle = [&fileSystem, &environment](
+    const auto closeHandle = [&fileSystem, &environment, threadScheduler](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t handle = 0U;
         if (!readArgument(guestMemory, stack, 0U, handle)) {
@@ -717,7 +719,10 @@ Win32ApiInstallResult registerFileWin32Apis(
             return true;
         }
         std::uint32_t error = 0U;
-        const bool closed = fileSystem.closeHandle(handle, error);
+        bool closed = fileSystem.closeHandle(handle, error);
+        if (!closed && threadScheduler != nullptr) {
+            closed = threadScheduler->closeThread(handle, error);
+        }
         if (!closed) {
             environment.setLastError(error);
         }
