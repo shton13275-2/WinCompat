@@ -341,7 +341,7 @@ int main() {
                         wincompat::runtime::kGuestLdrData32InLoadOrderOffset,
                     refreshedLoadHead) &&
                 memory.read32(refreshedLoadHead, singleEntryForward) &&
-                singleEntryForward == refreshedLoadHead +
+                singleEntryForward == environment.loaderDataAddress() +
                     wincompat::runtime::kGuestLdrData32InLoadOrderOffset &&
                 memory.read32(
                     environment.loaderDataAddress() +
