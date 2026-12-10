@@ -607,5 +607,30 @@ int main() {
     static_cast<void>(invoke(
         memory, callerStack, dispatcher, tlsFree, {tlsIndex}));
 
+    std::array<std::uint32_t, wincompat::runtime::kGuestTlsMaximumSlots>
+        allocatedTlsIndexes{};
+    bool allTlsIndexesAllocated = true;
+    for (auto& allocatedIndex : allocatedTlsIndexes) {
+        const auto allocation = invoke(
+            memory, callerStack, dispatcher, tlsAlloc);
+        allocatedIndex = reg(allocation.state, Register32::eax);
+        allTlsIndexesAllocated = allTlsIndexesAllocated &&
+            allocation.completed() &&
+            allocatedIndex != wincompat::runtime::kGuestTlsOutOfIndexes;
+    }
+    const auto exhaustedTlsAllocation = invoke(
+        memory, callerStack, dispatcher, tlsAlloc);
+    ok &= expect(allTlsIndexesAllocated &&
+                     exhaustedTlsAllocation.completed() &&
+                     reg(exhaustedTlsAllocation.state, Register32::eax) ==
+                         wincompat::runtime::kGuestTlsOutOfIndexes &&
+                     environment.lastError() ==
+                         wincompat::runtime::kThreadErrorNoMoreItems,
+                 "TlsAlloc reports TLS_OUT_OF_INDEXES and ERROR_NO_MORE_ITEMS when all 64 slots are used");
+    for (const auto allocatedIndex : allocatedTlsIndexes) {
+        static_cast<void>(invoke(
+            memory, callerStack, dispatcher, tlsFree, {allocatedIndex}));
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
