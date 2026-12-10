@@ -338,10 +338,17 @@ GuestSehHandlerInvokeResult32 invokeGuestSehHandler32(
             break;
         }
     }
+    const auto registrationEnd =
+        static_cast<std::uint64_t>(frame.frameAddress) +
+        2U * sizeof(std::uint32_t);
     if (!activeFrameFound ||
         !memory.canExecute(frame.handler, 1U) ||
+        stack.base() < chain.stackLimit ||
+        stack.top() > chain.stackBase ||
         stack.stackPointer() < chain.stackLimit ||
-        stack.stackPointer() > chain.stackBase) {
+        stack.stackPointer() > chain.stackBase ||
+        frame.frameAddress < stack.base() ||
+        registrationEnd > stack.top()) {
         return fail(
             GuestSehHandlerInvokeStatus32::invalidFrame,
             "The requested handler is not the matching active TEB registration frame");
