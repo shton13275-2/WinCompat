@@ -120,15 +120,19 @@ registration remains linked. If every callback succeeds, the runtime commits
 the new TEB exception-list head and performs a non-local transfer to
 `TargetIp`, placing `ReturnValue` in EAX and consuming the four stdcall
 arguments. A null `ExceptionRecord` is replaced by a temporary
-`STATUS_UNWIND` record.
+`STATUS_UNWIND` record for a normal target-frame unwind, or
+`STATUS_EXIT_UNWIND` for an exit unwind.
 
 The transfer is fail-closed: invalid target addresses, invalid records,
 recursive unwind requests, handler faults, stale chains, and failed callback
-dispatch do not perform the final EIP/ESP transfer. The NULL `TargetFrame`
-exit-unwind form, complete x86 register/segment restoration, language-specific
-C++ unwind callbacks, and full Windows exception semantics remain unsupported.
-This is the first guest-callable unwind path, not complete ntdll/Win32 runtime
-compatibility.
+dispatch do not perform the final EIP/ESP transfer. A NULL `TargetFrame`
+now executes callbacks for the entire active chain, sets
+`EXCEPTION_EXIT_UNWIND`, ignores `TargetIp`, commits an empty
+`TEB.ExceptionList`, and terminates the current guest thread using the
+runtime's thread-exit continuation. Complete x86 register/segment restoration,
+language-specific C++ unwind callbacks, and full Windows exception semantics
+remain unsupported. This is bounded x86 unwind support, not complete
+ntdll/Win32 runtime compatibility.
 
 ## Build
 
