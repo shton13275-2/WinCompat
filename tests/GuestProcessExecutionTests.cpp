@@ -842,13 +842,43 @@ int main() {
     {
         // The child-thread unwind entry point must use the child's TEB and
         // stack, and must preserve validated collided-unwind cursor redirects.
-        std::vector<std::uint8_t> code(0x200U, 0x90U);
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5156U;
+        runtimeOptions.primaryThreadId = 94U;
+        runtimeOptions.firstThreadStackBase = 0x70000000U;
+
         constexpr std::uint32_t unwindHandlerAddress = 0x00401100U;
         constexpr std::uint32_t skippedHandlerAddress = 0x00401120U;
+        constexpr std::uint32_t targetHandlerAddress = 0x00401140U;
+        constexpr std::uint32_t expectedStackBase = 0x70000000U;
+        constexpr std::uint32_t firstFrameOffset = 0x100U;
+        constexpr std::uint32_t skippedFrameOffset = 0x110U;
+        constexpr std::uint32_t targetFrameOffset = 0x120U;
+        constexpr std::uint32_t expectedSkippedFrame =
+            expectedStackBase + skippedFrameOffset;
+
         const std::array<std::uint8_t, 8U> continueSearchHandler{
             0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // mov eax, ExceptionContinueSearch
             0xC2U, 0x10U, 0x00U                // ret 16
         };
+        std::array<std::uint8_t, 19U> collidedHandler{
+            0x8BU, 0x44U, 0x24U, 0x10U,             // mov eax, [esp+16]
+            0xBBU, 0U, 0U, 0U, 0U,                  // mov ebx, skipped frame
+            0x89U, 0x18U,                            // mov [eax], ebx
+            0xB8U, 0x03U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionCollidedUnwind
+            0xC2U, 0x10U, 0x00U                     // ret 16
+        };
+        for (std::size_t index = 0U; index < 4U; ++index) {
+            collidedHandler[5U + index] =
+                static_cast<std::uint8_t>(
+                    (expectedSkippedFrame >> (index * 8U)) & 0xFFU);
+        }
+
+        // Build all handler bytes before the PE image is mapped read/execute.
+        std::vector<std::uint8_t> code(0x200U, 0x90U);
+        std::copy(
+            collidedHandler.begin(), collidedHandler.end(),
+            code.begin() + 0x100);
         std::copy(
             continueSearchHandler.begin(), continueSearchHandler.end(),
             code.begin() + 0x120);
@@ -876,9 +906,6 @@ int main() {
         }
 
         wincompat::runtime::VirtualFileSystem fileSystem;
-        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
-        runtimeOptions.processId = 5156U;
-        runtimeOptions.primaryThreadId = 94U;
         wincompat::runtime::GuestProcessRuntime32 runtime(
             addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
             regions, runtimeOptions);
@@ -900,36 +927,24 @@ int main() {
         const auto primaryTeb =
             runtime.processEnvironment().primaryTebAddress();
         const auto firstFrame = childStack != nullptr
-            ? childStack->base() + 0x100U : 0U;
+            ? childStack->base() + firstFrameOffset : 0U;
         const auto skippedFrame = childStack != nullptr
-            ? childStack->base() + 0x110U : 0U;
+            ? childStack->base() + skippedFrameOffset : 0U;
         const auto targetFrame = childStack != nullptr
-            ? childStack->base() + 0x120U : 0U;
+            ? childStack->base() + targetFrameOffset : 0U;
+        const auto childStackPointerBefore = childStack != nullptr
+            ? childStack->stackPointer() : 0U;
         auto& memory = addressSpace.memory();
 
-        // ExceptionCollidedUnwind writes the registration that the nested
-        // unwind has already covered into the native dispatcher-state slot.
-        std::array<std::uint8_t, 19U> collidedHandler{
-            0x8BU, 0x44U, 0x24U, 0x10U,             // mov eax, [esp+16]
-            0xBBU, 0U, 0U, 0U, 0U,                  // mov ebx, skippedFrame
-            0x89U, 0x18U,                            // mov [eax], ebx
-            0xB8U, 0x03U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionCollidedUnwind
-            0xC2U, 0x10U, 0x00U                     // ret 16
-        };
-        for (std::size_t index = 0U; index < 4U; ++index) {
-            collidedHandler[5U + index] =
-                static_cast<std::uint8_t>(
-                    (skippedFrame >> (index * 8U)) & 0xFFU);
-        }
-        std::copy(
-            collidedHandler.begin(), collidedHandler.end(),
-            code.begin() + 0x100);
-        // The code image is already mapped, so publish the handler bytes there.
         const bool installedHandlers =
-            memory.writeBytes(unwindHandlerAddress, collidedHandler) &&
-            memory.writeBytes(
-                skippedHandlerAddress, continueSearchHandler) &&
-            memory.writeBytes(0x00401140U, continueSearchHandler);
+            childStack != nullptr &&
+            childStack->base() == expectedStackBase &&
+            skippedFrame == expectedSkippedFrame &&
+            memory.canExecute(unwindHandlerAddress, collidedHandler.size()) &&
+            memory.canExecute(
+                skippedHandlerAddress, continueSearchHandler.size()) &&
+            memory.canExecute(
+                targetHandlerAddress, continueSearchHandler.size());
 
         const auto heapHandle =
             runtime.memoryManager().processHeapHandle();
@@ -981,7 +996,7 @@ int main() {
                     targetFrame,
                     wincompat::runtime::kGuestSehNoExceptionList32) &&
                 memory.write32(
-                    targetFrame + 4U, 0x00401140U),
+                    targetFrame + 4U, targetHandlerAddress),
             "installs a child-only three-frame SEH chain and bounded unwind packet");
 
         wincompat::cpu::CpuState32 initialState{};
@@ -991,7 +1006,7 @@ int main() {
             initialState.registers[
                 static_cast<std::size_t>(
                     wincompat::cpu::Register32::esp)] =
-                childStack->stackPointer();
+                childStackPointerBefore;
         }
         const auto unwind = runtime.unwindGuestThreadSeh(
             childThreadId, targetFrame, packet, initialState, 1000U);
@@ -1003,7 +1018,7 @@ int main() {
                 unwind.collidedUnwindRestarts == 1U &&
                 unwind.state.fsBase == childTeb &&
                 childStack != nullptr &&
-                childStack->stackPointer() == childStack->top() &&
+                childStack->stackPointer() == childStackPointerBefore &&
                 memory.read32(
                     childTeb +
                         wincompat::runtime::kGuestTeb32ExceptionListOffset,
@@ -1034,6 +1049,7 @@ int main() {
                     childHeadAfterRejectedTarget) &&
                 childHeadAfterRejectedTarget == targetFrame,
             "rejects an unwind target outside the child chain without changing TEB.ExceptionList");
+
         if (packetAllocated) {
             static_cast<void>(
                 runtime.memoryManager().heapFree(heapHandle, 0U, packetAddress));
