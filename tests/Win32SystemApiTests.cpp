@@ -13,7 +13,7 @@ int main(){
  if(!memory.map(slot,4U,{true,true,false})||!memory.map(code,7U,{true,true,false})||!memory.writeBytes(code,bytes)||!memory.protect(code,7U,{true,false,true})||!memory.map(out,0x100U,{true,true,false}))return EXIT_FAILURE;
  const auto installed=runtime::registerSystemWin32Apis(registry,dispatcher,memory,env,base);
  if(!installed.success||installed.apiCount!=13U)return EXIT_FAILURE;
- auto call=[&](const char* name,bool hasArg=false,std::uint32_t arg=0U){pe::ImportedSymbol sym{};sym.name=name;auto r=registry.resolve("kernel32.dll",sym);if(r.status!=runtime::ApiLookupStatus::found||!memory.write32(slot,r.guestAddress)||!stack.setStackPointer(top)||(hasArg&&!stack.push32(arg)))return runtime::ExecutionResult{};return runtime::run32WithApiDispatch(memory,stack,code,7U,{},dispatcher);};
+ auto call=[&](const char* name,bool hasArg=false,std::uint32_t arg=0U){pe::ImportedSymbol sym{};sym.name=name;auto r=registry.resolve("kernel32.dll",sym);if(r.status!=runtime::ApiLookupStatus::found||!memory.write32(slot,r.guestAddress)||!stack.setStackPointer(top)||(hasArg&&!stack.push32(arg)))return cpu::ExecutionResult{};return runtime::run32WithApiDispatch(memory,stack,code,7U,{},dispatcher);};
  auto r=call("GetVersion");if(!r.completed()||r.state.registers[0]!=0x4A65000AU)return EXIT_FAILURE;
  r=call("GetACP");if(!r.completed()||r.state.registers[0]!=1252U)return EXIT_FAILURE;
  r=call("GetOEMCP");if(!r.completed()||r.state.registers[0]!=437U)return EXIT_FAILURE;
