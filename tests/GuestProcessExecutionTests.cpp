@@ -839,6 +839,199 @@ int main() {
                      "never exceeds the main EXE instruction budget");
     }
 
+    {
+        // The child-thread unwind entry point must use the child's TEB and
+        // stack, and must preserve validated collided-unwind cursor redirects.
+        std::vector<std::uint8_t> code(0x200U, 0x90U);
+        constexpr std::uint32_t unwindHandlerAddress = 0x00401100U;
+        constexpr std::uint32_t skippedHandlerAddress = 0x00401120U;
+        const std::array<std::uint8_t, 8U> continueSearchHandler{
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // mov eax, ExceptionContinueSearch
+            0xC2U, 0x10U, 0x00U                // ret 16
+        };
+        std::copy(
+            continueSearchHandler.begin(), continueSearchHandler.end(),
+            code.begin() + 0x120);
+        std::copy(
+            continueSearchHandler.begin(), continueSearchHandler.end(),
+            code.begin() + 0x140);
+
+        wincompat::runtime::GuestProcessAddressSpaceOptions32 addressOptions{};
+        addressOptions.memoryCapacityBytes = 8U * 1024U * 1024U;
+        addressOptions.primaryStackBase = 0x7FF00000U;
+        addressOptions.primaryStackSize = 64U * 1024U;
+        wincompat::runtime::GuestProcessAddressSpace32 addressSpace(
+            addressOptions);
+        const auto executable = makePE32(code);
+        ok &= expect(
+            addressSpace.loadExecutable(executable),
+            "maps a PE32 image for child-thread SEH unwind");
+
+        std::vector<wincompat::runtime::GuestCodeRegion32> regions;
+        for (const auto& section : addressSpace.mainImage().sections) {
+            if ((section.characteristics & 0x20000000U) != 0U &&
+                section.mappedSize != 0U) {
+                regions.push_back({section.base, section.mappedSize});
+            }
+        }
+
+        wincompat::runtime::VirtualFileSystem fileSystem;
+        wincompat::runtime::GuestProcessRuntimeOptions32 runtimeOptions{};
+        runtimeOptions.processId = 5156U;
+        runtimeOptions.primaryThreadId = 94U;
+        wincompat::runtime::GuestProcessRuntime32 runtime(
+            addressSpace.memory(), *addressSpace.primaryStack(), fileSystem,
+            regions, runtimeOptions);
+        ok &= expect(
+            initializeProcess(addressSpace, runtime),
+            "initializes the process before child-thread SEH unwind");
+
+        std::uint32_t childThreadId = 0U;
+        std::uint32_t createError = 0U;
+        ok &= expect(
+            runtime.threadScheduler().createThread(
+                0x00401000U, 0U, childThreadId, createError),
+            "creates a managed child thread for unwind");
+
+        auto* childStack =
+            runtime.threadScheduler().threadStack(childThreadId);
+        const auto childTeb =
+            runtime.processEnvironment().threadTebAddress(childThreadId);
+        const auto primaryTeb =
+            runtime.processEnvironment().primaryTebAddress();
+        const auto firstFrame = childStack != nullptr
+            ? childStack->base() + 0x100U : 0U;
+        const auto skippedFrame = childStack != nullptr
+            ? childStack->base() + 0x110U : 0U;
+        const auto targetFrame = childStack != nullptr
+            ? childStack->base() + 0x120U : 0U;
+        auto& memory = addressSpace.memory();
+
+        // ExceptionCollidedUnwind writes the registration that the nested
+        // unwind has already covered into the native dispatcher-state slot.
+        std::array<std::uint8_t, 19U> collidedHandler{
+            0x8BU, 0x44U, 0x24U, 0x10U,             // mov eax, [esp+16]
+            0xBBU, 0U, 0U, 0U, 0U,                  // mov ebx, skippedFrame
+            0x89U, 0x18U,                            // mov [eax], ebx
+            0xB8U, 0x03U, 0x00U, 0x00U, 0x00U,     // mov eax, ExceptionCollidedUnwind
+            0xC2U, 0x10U, 0x00U                     // ret 16
+        };
+        for (std::size_t index = 0U; index < 4U; ++index) {
+            collidedHandler[5U + index] =
+                static_cast<std::uint8_t>(
+                    (skippedFrame >> (index * 8U)) & 0xFFU);
+        }
+        std::copy(
+            collidedHandler.begin(), collidedHandler.end(),
+            code.begin() + 0x100);
+        // The code image is already mapped, so publish the handler bytes there.
+        const bool installedHandlers =
+            memory.writeBytes(unwindHandlerAddress, collidedHandler) &&
+            memory.writeBytes(
+                skippedHandlerAddress, continueSearchHandler) &&
+            memory.writeBytes(0x00401140U, continueSearchHandler);
+
+        constexpr std::uint32_t packetAddress = 0x60000000U;
+        constexpr std::uint32_t contextAddress = 0x60000100U;
+        std::vector<std::uint8_t> exceptionRecord(
+            wincompat::runtime::kGuestExceptionRecord32Size, 0U);
+        std::vector<std::uint8_t> context(
+            wincompat::runtime::kGuestContext32Size, 0U);
+        writeU32(
+            exceptionRecord, 0U,
+            wincompat::runtime::kGuestExceptionAccessViolation32);
+        writeU32(
+            context, 0U,
+            wincompat::runtime::kGuestContextI386Integer32);
+        const bool packetReady =
+            memory.map(
+                packetAddress, 0x1000U,
+                wincompat::cpu::MemoryPermissions{true, true, false}) &&
+            memory.writeBytes(packetAddress, exceptionRecord) &&
+            memory.writeBytes(contextAddress, context);
+
+        wincompat::runtime::GuestExceptionPacket32 packet{};
+        packet.exceptionRecordAddress = packetAddress;
+        packet.contextAddress = contextAddress;
+        packet.exceptionCode =
+            wincompat::runtime::kGuestExceptionAccessViolation32;
+
+        std::uint32_t primaryHeadBefore = 0U;
+        ok &= expect(
+            installedHandlers && packetReady && childStack != nullptr &&
+                childTeb != 0U && primaryTeb != 0U &&
+                memory.read32(
+                    primaryTeb +
+                        wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    primaryHeadBefore) &&
+                memory.write32(
+                    childTeb +
+                        wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    firstFrame) &&
+                memory.write32(firstFrame, skippedFrame) &&
+                memory.write32(firstFrame + 4U, unwindHandlerAddress) &&
+                memory.write32(skippedFrame, targetFrame) &&
+                memory.write32(
+                    skippedFrame + 4U, skippedHandlerAddress) &&
+                memory.write32(
+                    targetFrame,
+                    wincompat::runtime::kGuestSehNoExceptionList32) &&
+                memory.write32(
+                    targetFrame + 4U, 0x00401140U),
+            "installs a child-only three-frame SEH chain and bounded unwind packet");
+
+        wincompat::cpu::CpuState32 initialState{};
+        initialState.eip = 0x00401000U;
+        initialState.fsBase = childTeb;
+        if (childStack != nullptr) {
+            initialState.registers[
+                static_cast<std::size_t>(
+                    wincompat::cpu::Register32::esp)] =
+                childStack->stackPointer();
+        }
+        const auto unwind = runtime.unwindGuestThreadSeh(
+            childThreadId, targetFrame, packet, initialState, 1000U);
+        std::uint32_t childHeadAfter = 0U;
+        std::uint32_t primaryHeadAfter = 0U;
+        std::uint32_t unwindFlags = 0U;
+        ok &= expect(
+            unwind.succeeded() && unwind.handlersInvoked == 1U &&
+                unwind.collidedUnwindRestarts == 1U &&
+                unwind.state.fsBase == childTeb &&
+                childStack != nullptr &&
+                childStack->stackPointer() == childStack->top() &&
+                memory.read32(
+                    childTeb +
+                        wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    childHeadAfter) &&
+                childHeadAfter == targetFrame &&
+                memory.read32(
+                    primaryTeb +
+                        wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    primaryHeadAfter) &&
+                primaryHeadAfter == primaryHeadBefore &&
+                memory.read32(packetAddress + 4U, unwindFlags) &&
+                (unwindFlags &
+                    wincompat::runtime::kGuestExceptionUnwindingFlag32) != 0U &&
+                (unwindFlags &
+                    wincompat::runtime::kGuestExceptionExitUnwindFlag32) == 0U,
+            "runs collided unwind callbacks on the child TEB, skips covered frames, and preserves the primary TEB");
+
+        const auto rejectedTarget = runtime.unwindGuestThreadSeh(
+            childThreadId, firstFrame, packet, initialState, 1000U);
+        std::uint32_t childHeadAfterRejectedTarget = 0U;
+        ok &= expect(
+            !rejectedTarget.succeeded() &&
+                rejectedTarget.status ==
+                    wincompat::runtime::GuestSehUnwindExecutionStatus32::invalidPlan &&
+                memory.read32(
+                    childTeb +
+                        wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    childHeadAfterRejectedTarget) &&
+                childHeadAfterRejectedTarget == targetFrame,
+            "rejects an unwind target outside the child chain without changing TEB.ExceptionList");
+    }
+
     if (!ok) {
         return EXIT_FAILURE;
     }
