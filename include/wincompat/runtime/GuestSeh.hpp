@@ -246,6 +246,8 @@ struct GuestSehUnwindExecutionResult32 {
 
 struct GuestSehUnwindFaultRecoveryResult32 {
     bool recovered{false};
+    GuestSehUnwindExecutionStatus32 failureStatus{
+        GuestSehUnwindExecutionStatus32::handlerFailure};
     GuestSehHandlerInvokeResult32 invocation{};
     std::size_t handlersInvoked{0U};
     // Counts nested dispatch instructions only. The resumed unwind handler's
