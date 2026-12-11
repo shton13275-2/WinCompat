@@ -1134,8 +1134,7 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
                 result.state = invocation.interruptedState.has_value()
                     ? *invocation.interruptedState
                     : invocation.state;
-                result.status =
-                    GuestSehUnwindExecutionStatus32::handlerFailure;
+                result.status = recovery.failureStatus;
                 result.error = recovery.error.empty()
                     ? (invocation.error.empty()
                         ? "A fault in an unwind callback could not be recovered"
