@@ -931,8 +931,15 @@ int main() {
                 skippedHandlerAddress, continueSearchHandler) &&
             memory.writeBytes(0x00401140U, continueSearchHandler);
 
-        constexpr std::uint32_t packetAddress = 0x60000000U;
-        constexpr std::uint32_t contextAddress = 0x60000100U;
+        const auto heapHandle =
+            runtime.memoryManager().processHeapHandle();
+        std::uint32_t packetAddress = 0U;
+        const bool packetAllocated = runtime.memoryManager().heapAlloc(
+            heapHandle, 0U,
+            static_cast<std::uint32_t>(
+                0x100U + wincompat::runtime::kGuestContext32Size),
+            packetAddress);
+        const auto contextAddress = packetAddress + 0x100U;
         std::vector<std::uint8_t> exceptionRecord(
             wincompat::runtime::kGuestExceptionRecord32Size, 0U);
         std::vector<std::uint8_t> context(
@@ -943,10 +950,7 @@ int main() {
         writeU32(
             context, 0U,
             wincompat::runtime::kGuestContextI386Integer32);
-        const bool packetReady =
-            memory.map(
-                packetAddress, 0x1000U,
-                wincompat::cpu::MemoryPermissions{true, true, false}) &&
+        const bool packetReady = packetAllocated &&
             memory.writeBytes(packetAddress, exceptionRecord) &&
             memory.writeBytes(contextAddress, context);
 
@@ -1030,6 +1034,10 @@ int main() {
                     childHeadAfterRejectedTarget) &&
                 childHeadAfterRejectedTarget == targetFrame,
             "rejects an unwind target outside the child chain without changing TEB.ExceptionList");
+        if (packetAllocated) {
+            static_cast<void>(
+                runtime.memoryManager().heapFree(heapHandle, 0U, packetAddress));
+        }
     }
 
     if (!ok) {
