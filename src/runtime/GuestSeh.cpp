@@ -1148,6 +1148,8 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
                 result.state = invocation.interruptedState.has_value()
                     ? *invocation.interruptedState
                     : invocation.state;
+                result.nestedExceptionsRecovered +=
+                    recovery.nestedExceptionsRecovered;
                 result.status = recovery.failureStatus;
                 result.error = recovery.error.empty()
                     ? (invocation.error.empty()
@@ -1158,7 +1160,8 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
             }
             invocation = std::move(recovery.invocation);
             result.instructionsExecuted += invocation.instructionsExecuted;
-            ++result.nestedExceptionsRecovered;
+            result.nestedExceptionsRecovered +=
+                recovery.nestedExceptionsRecovered;
             result.state = invocation.state;
         }
 
