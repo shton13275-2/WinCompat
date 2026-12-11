@@ -377,4 +377,78 @@ Win32ApiInstallResult registerCoreWin32Apis(
     return result;
 }
 
+Win32ApiInstallResult registerRtlUnwindWin32Api(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    Memory32& memory,
+    GuestApiHandler handler,
+    std::uint32_t thunkBase) {
+    constexpr std::uint32_t kRtlUnwindThunkStride = 16U;
+    Win32ApiInstallResult result{};
+    result.thunkBase = thunkBase;
+
+    const auto thunkEnd =
+        static_cast<std::uint64_t>(thunkBase) + kRtlUnwindThunkStride;
+    const auto addressSpaceEnd =
+        static_cast<std::uint64_t>(
+            std::numeric_limits<std::uint32_t>::max()) + 1ULL;
+    if (handler == nullptr || (thunkBase % kRtlUnwindThunkStride) != 0U ||
+        thunkEnd > addressSpaceEnd) {
+        result.error = "RtlUnwind thunk configuration is invalid";
+        return result;
+    }
+
+    constexpr std::array<const char*, 3U> kExportModules{
+        "kernel32.dll", "kernelbase.dll", "ntdll.dll"};
+    pe::ImportedSymbol symbol{};
+    symbol.name = "RtlUnwind";
+    if (dispatcher.hasHandler(thunkBase)) {
+        result.error = "The RtlUnwind thunk address is already registered";
+        return result;
+    }
+    for (const auto* module : kExportModules) {
+        if (registry.resolve(module, symbol).status == ApiLookupStatus::found) {
+            result.error = "The RtlUnwind export is already registered";
+            return result;
+        }
+    }
+
+    if (!memory.map(
+            thunkBase, kRtlUnwindThunkStride,
+            cpu::MemoryPermissions{true, true, false})) {
+        result.error = "Could not map the RtlUnwind API thunk";
+        return result;
+    }
+    std::array<std::uint8_t, kRtlUnwindThunkStride> thunkBytes{};
+    thunkBytes.fill(0x90U);
+    thunkBytes[0U] = 0x0FU;
+    thunkBytes[1U] = 0x0BU;
+    if (!memory.writeBytes(thunkBase, thunkBytes) ||
+        !memory.protect(
+            thunkBase, kRtlUnwindThunkStride,
+            cpu::MemoryPermissions{true, false, true})) {
+        result.error = "Could not install the executable RtlUnwind thunk";
+        return result;
+    }
+
+    // RtlUnwind is a non-local transfer and therefore must bypass the
+    // dispatcher-generated RET and stdcall cleanup.
+    if (!dispatcher.registerHandler(
+            thunkBase, 0U, std::move(handler),
+            false, false, true)) {
+        result.error = "Could not register the RtlUnwind dispatcher handler";
+        return result;
+    }
+    for (const auto* module : kExportModules) {
+        if (!registry.registerFunction(module, "RtlUnwind", thunkBase)) {
+            result.error = "Could not register the RtlUnwind module export";
+            return result;
+        }
+    }
+
+    result.success = true;
+    result.apiCount = 1U;
+    return result;
+}
+
 } // namespace wincompat::runtime

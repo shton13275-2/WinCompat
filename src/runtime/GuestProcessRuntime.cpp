@@ -673,6 +673,19 @@ bool GuestProcessRuntime32::initialize() {
         return false;
     }
 
+    result = registerRtlUnwindWin32Api(
+        registry_, dispatcher_, *memory_,
+        [this](
+            cpu::CpuState32& state,
+            cpu::Memory32& guestMemory,
+            const cpu::Stack32& guestStack) {
+            return dispatchGuestRtlUnwind(state, guestMemory, guestStack);
+        },
+        baseForSet(7U));
+    if (!acceptInstall("RtlUnwind", result)) {
+        return false;
+    }
+
     // Thread API registration installs synchronization cleanup callbacks.
     // Reapply the process-runtime callbacks afterward so the scheduler keeps
     // both mutex abandonment and per-thread TEB/LastError lifecycle handling.
@@ -1229,6 +1242,180 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
     return true;
 }
 
+bool GuestProcessRuntime32::dispatchGuestRtlUnwind(
+    cpu::CpuState32& state,
+    cpu::Memory32& memory,
+    const cpu::Stack32& callStack) {
+    if (!initialized_ || memory_ != &memory ||
+        !callStack.valid() || !callStack.usesMemory(memory)) {
+        return false;
+    }
+
+    const auto threadId = threadScheduler_.currentThreadId();
+    if (threadId == 0U || environment_.threadId() != threadId) {
+        return false;
+    }
+    auto* activeStack = threadId == threadScheduler_.primaryThreadId()
+        ? primaryStack_
+        : threadScheduler_.threadStack(threadId);
+    const auto tebAddress = processEnvironment_.threadTebAddress(threadId);
+    if (activeStack == nullptr || tebAddress == 0U ||
+        activeStack->stackPointer() != callStack.stackPointer() ||
+        activeStack->base() != callStack.base() ||
+        activeStack->top() != callStack.top()) {
+        return false;
+    }
+
+    const auto readArgument = [&memory, &callStack](
+        std::size_t index, std::uint32_t& value) {
+        const auto address = static_cast<std::uint64_t>(
+            callStack.stackPointer()) + 4ULL +
+            static_cast<std::uint64_t>(index) * 4ULL;
+        return address <= std::numeric_limits<std::uint32_t>::max() &&
+            memory.read32(static_cast<std::uint32_t>(address), value);
+    };
+
+    std::uint32_t targetFrame = 0U;
+    std::uint32_t targetIp = 0U;
+    std::uint32_t exceptionRecordAddress = 0U;
+    std::uint32_t returnValue = 0U;
+    if (!readArgument(0U, targetFrame) ||
+        !readArgument(1U, targetIp) ||
+        !readArgument(2U, exceptionRecordAddress) ||
+        !readArgument(3U, returnValue) ||
+        targetFrame == 0U ||
+        targetFrame == kGuestSehNoExceptionList32 ||
+        targetIp == 0U) {
+        // The NULL TargetFrame exit-unwind form has no bounded continuation
+        // in this runtime yet, so reject it rather than guessing a target.
+        return false;
+    }
+
+    const auto codeRegions = threadScheduler_.executableRegions();
+    const bool validTargetIp = std::any_of(
+        codeRegions.begin(), codeRegions.end(),
+        [targetIp](const GuestCodeRegion32& region) {
+            const auto regionEnd =
+                static_cast<std::uint64_t>(region.base) + region.size;
+            return region.size != 0U && targetIp >= region.base &&
+                static_cast<std::uint64_t>(targetIp) < regionEnd;
+        });
+    if (!validTargetIp || !memory.canExecute(targetIp, 1U)) {
+        return false;
+    }
+
+    std::uint32_t returnAddress = 0U;
+    if (!memory.read32(callStack.stackPointer(), returnAddress) ||
+        !memory.canExecute(returnAddress, 1U)) {
+        return false;
+    }
+    const auto resumedStack64 =
+        static_cast<std::uint64_t>(callStack.stackPointer()) + 20ULL;
+    if (resumedStack64 > activeStack->top() ||
+        resumedStack64 > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    const auto resumedStack = static_cast<std::uint32_t>(resumedStack64);
+
+    constexpr std::uint32_t kStatusUnwind32 = 0xC0000027U;
+    const auto heapHandle = memoryManager_.processHeapHandle();
+    std::uint32_t generatedRecordAddress = 0U;
+    std::uint32_t contextAddress = 0U;
+    const auto releaseAllocations = [this, heapHandle,
+                                     &generatedRecordAddress,
+                                     &contextAddress]() {
+        if (contextAddress != 0U) {
+            static_cast<void>(memoryManager_.heapFree(
+                heapHandle, 0U, contextAddress));
+        }
+        if (generatedRecordAddress != 0U) {
+            static_cast<void>(memoryManager_.heapFree(
+                heapHandle, 0U, generatedRecordAddress));
+        }
+    };
+
+    if (exceptionRecordAddress == 0U) {
+        if (!memoryManager_.heapAlloc(
+                heapHandle, kHeapZeroMemory, kGuestExceptionRecord32Size,
+                generatedRecordAddress)) {
+            return false;
+        }
+        exceptionRecordAddress = generatedRecordAddress;
+        if (!memory.write32(exceptionRecordAddress, kStatusUnwind32) ||
+            !memory.write32(exceptionRecordAddress + 12U, returnAddress)) {
+            releaseAllocations();
+            return false;
+        }
+    } else if (!memory.canRead(
+                   exceptionRecordAddress, kGuestExceptionRecord32Size) ||
+               !memory.canWrite(
+                   exceptionRecordAddress, kGuestExceptionRecord32Size)) {
+        return false;
+    }
+
+    std::uint32_t exceptionCode = 0U;
+    std::uint32_t exceptionAddress = 0U;
+    if (!memory.read32(exceptionRecordAddress, exceptionCode) ||
+        !memory.read32(exceptionRecordAddress + 12U, exceptionAddress) ||
+        !memoryManager_.heapAlloc(
+            heapHandle, kHeapZeroMemory, kGuestContext32Size,
+            contextAddress)) {
+        releaseAllocations();
+        return false;
+    }
+
+    auto capturedState = state;
+    capturedState.eip = returnAddress;
+    capturedState.registers[
+        static_cast<std::size_t>(cpu::Register32::esp)] = resumedStack;
+    capturedState.fsBase = tebAddress;
+
+    constexpr std::array<
+        std::pair<std::size_t, std::uint32_t>, 8U> kContextRegisterOffsets{{
+        {static_cast<std::size_t>(cpu::Register32::edi), 156U},
+        {static_cast<std::size_t>(cpu::Register32::esi), 160U},
+        {static_cast<std::size_t>(cpu::Register32::ebx), 164U},
+        {static_cast<std::size_t>(cpu::Register32::edx), 168U},
+        {static_cast<std::size_t>(cpu::Register32::ecx), 172U},
+        {static_cast<std::size_t>(cpu::Register32::eax), 176U},
+        {static_cast<std::size_t>(cpu::Register32::ebp), 180U},
+        {static_cast<std::size_t>(cpu::Register32::esp), 196U}
+    }};
+    bool contextWritten = memory.write32(
+        contextAddress, kGuestContextI386Integer32);
+    for (const auto& [registerIndex, offset] : kContextRegisterOffsets) {
+        contextWritten = contextWritten && memory.write32(
+            contextAddress + offset,
+            capturedState.registers[registerIndex]);
+    }
+    contextWritten = contextWritten &&
+        memory.write32(contextAddress + 184U, capturedState.eip) &&
+        memory.write32(contextAddress + 192U, capturedState.eflags);
+    if (!contextWritten) {
+        releaseAllocations();
+        return false;
+    }
+
+    const GuestExceptionPacket32 packet{
+        exceptionRecordAddress, contextAddress, exceptionCode,
+        exceptionAddress, 0U, 0U};
+    const auto unwind = unwindGuestThreadSeh(
+        threadId, targetFrame, packet, capturedState, 100000U);
+    releaseAllocations();
+    if (!unwind.succeeded()) {
+        return false;
+    }
+
+    // RtlUnwind never returns to the API caller. Restore the call-site
+    // continuation context (with the four stdcall arguments consumed), then
+    // transfer EIP and the integer return register to the requested target.
+    state = capturedState;
+    state.eip = targetIp;
+    state.registers[
+        static_cast<std::size_t>(cpu::Register32::eax)] = returnValue;
+    return true;
+}
+
 GuestSehUnwindExecutionResult32 GuestProcessRuntime32::unwindGuestThreadSeh(
     std::uint32_t threadId,
     std::uint32_t targetFrame,
@@ -1245,10 +1432,15 @@ GuestSehUnwindExecutionResult32 GuestProcessRuntime32::unwindGuestThreadSeh(
     };
 
     if (!initialized_ || memory_ == nullptr || threadId == 0U ||
-        instructionBudget == 0U) {
+        instructionBudget == 0U || sehUnwindActive_) {
         return reject(
-            "Child-thread SEH unwind requires an initialized runtime, a valid thread, and a nonzero instruction budget");
+            "SEH unwind requires an initialized runtime, a valid thread, a nonzero budget, and no active unwind");
     }
+    sehUnwindActive_ = true;
+    struct SehUnwindActivityGuard32 {
+        bool& active;
+        ~SehUnwindActivityGuard32() { active = false; }
+    } activityGuard{sehUnwindActive_};
 
     auto* threadStack = threadId == threadScheduler_.primaryThreadId()
         ? primaryStack_

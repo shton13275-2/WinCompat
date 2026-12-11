@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestApiDispatcher.hpp"
+#include "wincompat/runtime/Win32Api.hpp"
 
 #include <array>
 #include <cstdint>
@@ -336,6 +337,66 @@ int main() {
         ok &= expect(
             !result.success && stack.stackPointer() == before,
             "rejects non-executable control-transfer targets without moving the stack");
+    }
+
+    {
+        Memory32 memory(0x10000U);
+        Stack32 stack(memory, 0x8000U, 0x100U);
+        ok &= expect(
+            installCode(memory, 0x4000U, {0xC3U}) &&
+                installCode(memory, 0x6000U, {0xC3U}),
+            "maps the RtlUnwind caller continuation and target");
+        GuestApiDispatcher dispatcher;
+        wincompat::runtime::ApiRegistry registry;
+        const auto installed =
+            wincompat::runtime::registerRtlUnwindWin32Api(
+                registry, dispatcher, memory,
+                [](CpuState32& state, Memory32&, const Stack32& guestStack) {
+                    state.eip = 0x6000U;
+                    state.registers[
+                        static_cast<std::size_t>(Register32::esp)] =
+                        guestStack.stackPointer() + 20U;
+                    state.registers[
+                        static_cast<std::size_t>(Register32::eax)] =
+                        0x12345678U;
+                    return true;
+                },
+                0x7000U);
+        wincompat::pe::ImportedSymbol unwindSymbol{};
+        unwindSymbol.name = "RtlUnwind";
+        const auto kernel32Export =
+            registry.resolve("kernel32.dll", unwindSymbol);
+        const auto ntdllExport =
+            registry.resolve("ntdll.dll", unwindSymbol);
+
+        const bool argumentsPushed =
+            stack.push32(0x4444U) && // ReturnValue
+            stack.push32(0x3333U) && // ExceptionRecord
+            stack.push32(0x2222U) && // TargetIp
+            stack.push32(0x1111U) && // TargetFrame
+            stack.push32(0x4000U);   // CALL return address
+        CpuState32 state{};
+        state.eip = installed.thunkBase;
+        state.registers[
+            static_cast<std::size_t>(Register32::esp)] =
+            stack.stackPointer();
+        const auto dispatched = installed.success && argumentsPushed
+            ? dispatcher.dispatch(
+                installed.thunkBase, state, memory, stack)
+            : wincompat::runtime::ApiDispatchResult{};
+
+        ok &= expect(
+            installed.success && installed.apiCount == 1U &&
+                kernel32Export.status ==
+                    wincompat::runtime::ApiLookupStatus::found &&
+                ntdllExport.status ==
+                    wincompat::runtime::ApiLookupStatus::found,
+            "registers the RtlUnwind export for the supported system-module names");
+        ok &= expect(
+            dispatched.success && state.eip == 0x6000U &&
+                reg(state, Register32::eax) == 0x12345678U &&
+                stack.stackPointer() == stack.top(),
+            "dispatches RtlUnwind as a non-returning EIP/ESP control transfer");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

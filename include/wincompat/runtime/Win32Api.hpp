@@ -64,4 +64,14 @@ struct Win32ApiInstallResult {
     Win32ApiEnvironment& environment,
     std::uint32_t thunkBase);
 
+// Registers the non-returning x86 RtlUnwind thunk. The supplied handler owns
+// thread/TEB selection and must set a validated EIP/ESP before returning true.
+// The export is exposed through kernel32, kernelbase, and ntdll import names.
+[[nodiscard]] Win32ApiInstallResult registerRtlUnwindWin32Api(
+    ApiRegistry& registry,
+    GuestApiDispatcher& dispatcher,
+    cpu::Memory32& memory,
+    GuestApiHandler handler,
+    std::uint32_t thunkBase);
+
 } // namespace wincompat::runtime
