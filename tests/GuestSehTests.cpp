@@ -643,9 +643,9 @@ int main() {
                 teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
                 firstFrame) &&
                 memory.write32(firstFrame, secondFrame) &&
-                memory.write32(firstFrame + 4U, codeBase + 0x20U) &&
+                memory.write32(firstFrame + 4U, codeBase + 0x10U) &&
                 memory.write32(secondFrame, kGuestSehNoExceptionList32) &&
-                memory.write32(secondFrame + 4U, codeBase + 0x20U) &&
+                memory.write32(secondFrame + 4U, codeBase + 0x10U) &&
                 installHandlerCode(
                     boundedHandler.data(), boundedHandler.size()),
             "restores a two-frame chain for full exit-unwind execution");
