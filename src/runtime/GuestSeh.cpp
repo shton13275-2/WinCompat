@@ -1004,7 +1004,8 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
     std::span<const GuestCodeRegion32> codeRegions,
     cpu::CpuState32 initialState,
     const GuestApiDispatcher& dispatcher,
-    std::uint64_t instructionLimit) {
+    std::uint64_t instructionLimit,
+    const GuestSehUnwindFaultRecoveryCallback32& recoverHandlerFault) {
     GuestSehUnwindExecutionResult32 result{};
     result.state = initialState;
 
@@ -1111,11 +1112,56 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
         const auto remaining = instructionLimit - result.instructionsExecuted;
         const auto handlerLimit = std::min(
             remaining, kGuestSehHandlerMaximumInstructionLimit32);
-        const auto invocation = invokeGuestSehHandler32(
+        auto invocation = invokeGuestSehHandler32(
             memory, stack, plan.tebAddress, plan.chainFrames[index],
             packet, codeRegions, state, dispatcher, handlerLimit);
         result.instructionsExecuted += invocation.instructionsExecuted;
         result.state = invocation.state;
+
+        if (invocation.status ==
+                GuestSehHandlerInvokeStatus32::guestMemoryFault &&
+            recoverHandlerFault) {
+            const auto remainingRecoveryBudget =
+                result.instructionsExecuted < instructionLimit
+                    ? instructionLimit - result.instructionsExecuted
+                    : 0U;
+            auto recovery = recoverHandlerFault(
+                index, invocation, remainingRecoveryBudget);
+            if (recovery.instructionsExecuted > remainingRecoveryBudget ||
+                (recovery.recovered &&
+                 recovery.invocation.instructionsExecuted >
+                    remainingRecoveryBudget -
+                        recovery.instructionsExecuted)) {
+                result.status =
+                    GuestSehUnwindExecutionStatus32::instructionLimit;
+                result.state = invocation.interruptedState.has_value()
+                    ? *invocation.interruptedState
+                    : invocation.state;
+                result.error =
+                    "The nested unwind exception dispatcher exceeded the shared instruction budget";
+                return result;
+            }
+            result.instructionsExecuted += recovery.instructionsExecuted;
+            result.nestedHandlersInvoked += recovery.handlersInvoked;
+            if (!recovery.recovered ||
+                !recovery.invocation.succeeded()) {
+                result.state = invocation.interruptedState.has_value()
+                    ? *invocation.interruptedState
+                    : invocation.state;
+                result.status = recovery.failureStatus;
+                result.error = recovery.error.empty()
+                    ? (invocation.error.empty()
+                        ? "A fault in an unwind callback could not be recovered"
+                        : invocation.error)
+                    : recovery.error;
+                return result;
+            }
+            invocation = std::move(recovery.invocation);
+            result.instructionsExecuted += invocation.instructionsExecuted;
+            ++result.nestedExceptionsRecovered;
+            result.state = invocation.state;
+        }
+
         if (!invocation.succeeded()) {
             result.status =
                 invocation.status ==
