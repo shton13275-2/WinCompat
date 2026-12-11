@@ -435,7 +435,7 @@ Win32ApiInstallResult registerRtlUnwindWin32Api(
     // dispatcher-generated RET and stdcall cleanup.
     if (!dispatcher.registerHandler(
             thunkBase, 0U, std::move(handler),
-            false, false, true)) {
+            true, false, true)) {
         result.error = "Could not register the RtlUnwind dispatcher handler";
         return result;
     }

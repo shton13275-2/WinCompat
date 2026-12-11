@@ -637,6 +637,41 @@ int main() {
                 unwindHead == firstFrame &&
                 handlerStack.stackPointer() == handlerStack.top(),
             "rejects ExceptionContinueExecution during unwind without unlinking frames");
+
+        ok &= expect(
+            memory.write32(
+                teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                firstFrame) &&
+                memory.write32(firstFrame, secondFrame) &&
+                memory.write32(firstFrame + 4U, codeBase + 0x10U) &&
+                memory.write32(secondFrame, kGuestSehNoExceptionList32) &&
+                memory.write32(secondFrame + 4U, codeBase + 0x10U) &&
+                installHandlerCode(
+                    boundedHandler.data(), boundedHandler.size()),
+            "restores a two-frame chain for full exit-unwind execution");
+        const auto exitUnwindPlan =
+            wincompat::runtime::prepareGuestSehUnwind32(
+                memory, teb, kGuestSehNoExceptionList32);
+        const auto exitUnwindExecution =
+            wincompat::runtime::executeGuestSehUnwindHandlers32(
+                memory, handlerStack, exitUnwindPlan, packet,
+                handlerRegions, wincompat::cpu::CpuState32{},
+                apiDispatcher, 100U);
+        std::uint32_t exitUnwindFlags = 0U;
+        ok &= expect(
+            exitUnwindExecution.succeeded() &&
+                exitUnwindExecution.handlersInvoked == 2U &&
+                memory.read32(recordAddress + 4U, exitUnwindFlags) &&
+                (exitUnwindFlags &
+                    wincompat::runtime::kGuestExceptionUnwindingFlag32) != 0U &&
+                (exitUnwindFlags &
+                    wincompat::runtime::kGuestExceptionExitUnwindFlag32) != 0U &&
+                memory.read32(
+                    teb + wincompat::runtime::kGuestTeb32ExceptionListOffset,
+                    unwindHead) &&
+                unwindHead == kGuestSehNoExceptionList32 &&
+                handlerStack.stackPointer() == handlerStack.top(),
+            "executes every active frame during exit unwind and sets EXIT_UNWIND");
     }
 
     std::uint32_t collidedUnwindHead = 0U;

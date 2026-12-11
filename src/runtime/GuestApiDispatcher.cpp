@@ -18,8 +18,7 @@ bool GuestApiDispatcher::registerHandler(
         stackCleanupBytes > kMaximumStackCleanup ||
         (stackCleanupBytes % 4U) != 0U ||
         (allowsControlTransfer &&
-         (stackCleanupBytes != 0U || terminatesThread ||
-          terminatesProcess))) {
+         (stackCleanupBytes != 0U || terminatesProcess))) {
         return false;
     }
 
@@ -85,9 +84,11 @@ ApiDispatchResult GuestApiDispatcher::dispatch(
     }
 
     if (found->second.allowsControlTransfer) {
+        const bool exitsThread = found->second.terminatesThread &&
+            state.eip == kGuestApiThreadExitAddress;
         const auto targetEsp = state.registers[
             static_cast<std::size_t>(cpu::Register32::esp)];
-        if (!memory.canExecute(state.eip, 1U)) {
+        if (!exitsThread && !memory.canExecute(state.eip, 1U)) {
             return ApiDispatchResult{
                 false, "Guest API control-transfer target is not executable"};
         }
@@ -215,7 +216,8 @@ cpu::ExecutionResult run32WithApiDispatch(
     std::uint64_t totalInstructions = 0U;
     auto state = initialState;
     while (true) {
-        if (state.eip == exitAddress) {
+        if (state.eip == exitAddress ||
+            state.eip == kGuestApiThreadExitAddress) {
             cpu::ExecutionResult result{};
             result.state = state;
             result.reason = cpu::StopReason::completed;

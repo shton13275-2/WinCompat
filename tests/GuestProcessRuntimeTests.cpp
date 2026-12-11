@@ -287,6 +287,16 @@ int main() {
         "GetLastError", "VirtualAlloc", "CreateEventA",
         "GetCurrentProcess", "CreateFileA", "LoadLibraryA", "CreateThread"
     };
+    wincompat::pe::ImportedSymbol rtlUnwindSymbol{};
+    rtlUnwindSymbol.name = "RtlUnwind";
+    ok &= expect(
+        firstRuntime.apiRegistry().resolve(
+            "kernel32.dll", rtlUnwindSymbol).status == ApiLookupStatus::found &&
+            firstRuntime.apiRegistry().resolve(
+                "kernelbase.dll", rtlUnwindSymbol).status == ApiLookupStatus::found &&
+            firstRuntime.apiRegistry().resolve(
+                "ntdll.dll", rtlUnwindSymbol).status == ApiLookupStatus::found,
+        "publishes the guest-callable RtlUnwind export in kernel32, kernelbase, and ntdll");
     for (const auto name : representativeApis) {
         ok &= expect(hasRegisteredApi(firstRuntime, name),
                      "registers a representative API from each API family");
