@@ -109,6 +109,27 @@ unwind integration, automatic dispatch on the process-runner-owned primary
 thread through the scheduler, language-specific C++ exception handlers, and
 complete Windows exception/unwind semantics remain outside this milestone.
 
+## Guest-callable RtlUnwind
+
+The process runtime registers an x86 stdcall `RtlUnwind` thunk for
+`kernel32.dll`, `kernelbase.dll`, and `ntdll.dll`. For a non-null
+`TargetFrame`, it validates the target instruction address and the active
+thread's SEH registration chain, captures the bounded integer CONTEXT, and
+runs termination callbacks for records newer than the target. The target
+registration remains linked. If every callback succeeds, the runtime commits
+the new TEB exception-list head and performs a non-local transfer to
+`TargetIp`, placing `ReturnValue` in EAX and consuming the four stdcall
+arguments. A null `ExceptionRecord` is replaced by a temporary
+`STATUS_UNWIND` record.
+
+The transfer is fail-closed: invalid target addresses, invalid records,
+recursive unwind requests, handler faults, stale chains, and failed callback
+dispatch do not perform the final EIP/ESP transfer. The NULL `TargetFrame`
+exit-unwind form, complete x86 register/segment restoration, language-specific
+C++ unwind callbacks, and full Windows exception semantics remain unsupported.
+This is the first guest-callable unwind path, not complete ntdll/Win32 runtime
+compatibility.
+
 ## Build
 
 Requires CMake 3.20+ and a C++20 compiler.

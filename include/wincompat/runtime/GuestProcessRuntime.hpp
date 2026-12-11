@@ -25,7 +25,7 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kProcessRuntimeApiThunkSpacing32 = 0x1000U;
-inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 7U;
+inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 8U;
 inline constexpr std::uint32_t kGuestMainExecutableReturnAddress32 =
     0xFFFFFFF0U;
 inline constexpr std::size_t kProcessRuntimeApiCount32 =
@@ -35,7 +35,8 @@ inline constexpr std::size_t kProcessRuntimeApiCount32 =
     kProcessWin32ApiCount +
     kFileWin32ApiCount +
     kModuleWin32ApiCount +
-    kThreadWin32ApiCount;
+    kThreadWin32ApiCount +
+    1U; // RtlUnwind
 
 
 inline constexpr std::size_t kGuestStaticTlsMaximumModules32 = 64U;
@@ -216,6 +217,10 @@ private:
         cpu::ExecutionResult& execution,
         cpu::Stack32& stack,
         std::uint64_t instructionBudget);
+    [[nodiscard]] bool dispatchGuestRtlUnwind(
+        cpu::CpuState32& state,
+        cpu::Memory32& memory,
+        const cpu::Stack32& stack);
 
     GuestProcessRuntimeOptions32 options_;
     cpu::Memory32* memory_{nullptr};
@@ -247,6 +252,7 @@ private:
     std::size_t mainTlsDetachedCallbackCount_{0U};
     std::unordered_set<std::uint32_t> mainTlsAttachedThreads_;
     bool mainTlsCallbacksInitialized_{false};
+    bool sehUnwindActive_{false};
 };
 
 } // namespace wincompat::runtime
