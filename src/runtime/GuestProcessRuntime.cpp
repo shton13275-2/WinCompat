@@ -686,6 +686,12 @@ bool GuestProcessRuntime32::initialize() {
         return false;
     }
 
+    result = registerSystemWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, baseForSet(8U));
+    if (!acceptInstall("System", result)) {
+        return false;
+    }
+
     // Thread API registration installs synchronization cleanup callbacks.
     // Reapply the process-runtime callbacks afterward so the scheduler keeps
     // both mutex abandonment and per-thread TEB/LastError lifecycle handling.

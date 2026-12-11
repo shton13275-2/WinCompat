@@ -11,6 +11,7 @@
 #include "wincompat/runtime/Win32ProcessApi.hpp"
 #include "wincompat/runtime/Win32SyncObjects.hpp"
 #include "wincompat/runtime/Win32ThreadApi.hpp"
+#include "wincompat/runtime/Win32SystemApi.hpp"
 
 #include <cstddef>
 #include <array>
@@ -25,7 +26,7 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kProcessRuntimeApiThunkSpacing32 = 0x1000U;
-inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 8U;
+inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 9U;
 inline constexpr std::uint32_t kGuestMainExecutableReturnAddress32 =
     0xFFFFFFF0U;
 inline constexpr std::size_t kProcessRuntimeApiCount32 =
@@ -36,7 +37,8 @@ inline constexpr std::size_t kProcessRuntimeApiCount32 =
     kFileWin32ApiCount +
     kModuleWin32ApiCount +
     kThreadWin32ApiCount +
-    1U; // RtlUnwind
+    1U + // RtlUnwind
+    kSystemWin32ApiCount;
 
 
 inline constexpr std::size_t kGuestStaticTlsMaximumModules32 = 64U;

@@ -41,6 +41,7 @@ add_library(wincompat_core
     src/runtime/Win32FileApi.cpp
     src/runtime/Win32ModuleApi.cpp
     src/runtime/Win32ProcessApi.cpp
+    src/runtime/Win32SystemApi.cpp
     src/runtime/GuestProcessAddressSpace.cpp
     src/runtime/GuestProcessEnvironment.cpp
     src/runtime/GuestSeh.cpp
@@ -91,6 +92,9 @@ if(BUILD_TESTING)
     add_executable(wincompat_win32_process_api_tests tests/Win32ProcessApiTests.cpp)
     target_link_libraries(wincompat_win32_process_api_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_win32_system_api_tests tests/Win32SystemApiTests.cpp)
+    target_link_libraries(wincompat_win32_system_api_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_process_address_space_tests
         tests/GuestProcessAddressSpaceTests.cpp)
     target_link_libraries(wincompat_process_address_space_tests PRIVATE wincompat_core)
@@ -124,7 +128,7 @@ if(BUILD_TESTING)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
-                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests wincompat_memory_tests
+                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests wincompat_memory_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
@@ -133,7 +137,7 @@ if(BUILD_TESTING)
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
-                       wincompat_win32_module_api_tests wincompat_win32_process_api_tests
+                       wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests
                        wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests
                        wincompat_memory_tests
                        wincompat_cpu_memory_tests)
@@ -165,6 +169,8 @@ if(BUILD_TESTING)
              COMMAND wincompat_win32_module_api_tests)
     add_test(NAME wincompat_win32_process_api_tests
              COMMAND wincompat_win32_process_api_tests)
+    add_test(NAME wincompat_win32_system_api_tests
+             COMMAND wincompat_win32_system_api_tests)
     add_test(NAME wincompat_process_address_space_tests
              COMMAND wincompat_process_address_space_tests)
     add_test(NAME wincompat_process_runtime_tests
