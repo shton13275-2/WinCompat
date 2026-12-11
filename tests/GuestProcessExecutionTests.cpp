@@ -1075,10 +1075,11 @@ int main() {
             0xB8U, 0x01U, 0x00U, 0x00U, 0x00U,       // resumed: ContinueSearch
             0xC2U, 0x10U, 0x00U                      // ret 16
         };
-        const std::array<std::uint8_t, 43U> outerHandler{
+        const std::array<std::uint8_t, 44U> outerHandler{
             0x8BU, 0x44U, 0x24U, 0x04U,             // mov eax, [esp+4] EXCEPTION_RECORD*
             0x8BU, 0x48U, 0x04U,                    // mov ecx, [eax+4] ExceptionFlags
-            0xF7U, 0xC1U, 0x10U, 0x00U, 0x00U, 0x00U, // test ecx, EXCEPTION_NESTED_CALL
+            0xBAU, 0x10U, 0x00U, 0x00U, 0x00U,    // mov edx, EXCEPTION_NESTED_CALL
+            0x85U, 0xD1U,                           // test ecx, edx
             0x74U, 0x14U,                            // jz ordinary unwind callback
             0x8BU, 0x44U, 0x24U, 0x0CU,            // mov eax, [esp+12] CONTEXT*
             0xBBU, 0x06U, 0x11U, 0x40U, 0x00U,    // resume after faulting load
