@@ -1127,6 +1127,20 @@ GuestSehUnwindExecutionResult32 executeGuestSehUnwindHandlers32(
                     : 0U;
             auto recovery = recoverHandlerFault(
                 index, invocation, remainingRecoveryBudget);
+            if (recovery.instructionsExecuted > remainingRecoveryBudget ||
+                (recovery.recovered &&
+                 recovery.invocation.instructionsExecuted >
+                    remainingRecoveryBudget -
+                        recovery.instructionsExecuted)) {
+                result.status =
+                    GuestSehUnwindExecutionStatus32::instructionLimit;
+                result.state = invocation.interruptedState.has_value()
+                    ? *invocation.interruptedState
+                    : invocation.state;
+                result.error =
+                    "The nested unwind exception dispatcher exceeded the shared instruction budget";
+                return result;
+            }
             result.instructionsExecuted += recovery.instructionsExecuted;
             result.nestedHandlersInvoked += recovery.handlersInvoked;
             if (!recovery.recovered ||
