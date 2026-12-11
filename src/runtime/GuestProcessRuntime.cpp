@@ -1279,7 +1279,7 @@ GuestSehUnwindExecutionResult32 GuestProcessRuntime32::unwindGuestThreadSeh(
     }
 
     const auto recoverUnwindHandlerFault =
-        [this, threadStack, tebAddress, codeRegions, &plan](
+        [this, threadStack, tebAddress, codeRegions, &plan, &packet](
             std::size_t faultingFrameIndex,
             const GuestSehHandlerInvokeResult32& faultingInvocation,
             std::uint64_t remainingBudget) {
