@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -233,6 +234,8 @@ struct GuestSehUnwindExecutionResult32 {
     cpu::CpuState32 state{};
     std::size_t handlersInvoked{0U};
     std::size_t collidedUnwindRestarts{0U};
+    std::size_t nestedHandlersInvoked{0U};
+    std::size_t nestedExceptionsRecovered{0U};
     std::uint64_t instructionsExecuted{0U};
     std::string error;
 
@@ -240,6 +243,22 @@ struct GuestSehUnwindExecutionResult32 {
         return status == GuestSehUnwindExecutionStatus32::success;
     }
 };
+
+struct GuestSehUnwindFaultRecoveryResult32 {
+    bool recovered{false};
+    GuestSehHandlerInvokeResult32 invocation{};
+    std::size_t handlersInvoked{0U};
+    // Counts nested dispatch instructions only. The resumed unwind handler's
+    // instructions remain in invocation.instructionsExecuted.
+    std::uint64_t instructionsExecuted{0U};
+    std::string error;
+};
+
+using GuestSehUnwindFaultRecoveryCallback32 = std::function<
+    GuestSehUnwindFaultRecoveryResult32(
+        std::size_t,
+        const GuestSehHandlerInvokeResult32&,
+        std::uint64_t)>;
 
 // Invokes one validated x86 frame handler using the four native arguments:
 // EXCEPTION_RECORD*, EstablisherFrame, CONTEXT*, and an x86 dispatcher
@@ -284,6 +303,7 @@ struct GuestSehUnwindExecutionResult32 {
     std::span<const GuestCodeRegion32> codeRegions,
     cpu::CpuState32 initialState,
     const GuestApiDispatcher& dispatcher,
-    std::uint64_t instructionLimit = 100000U);
+    std::uint64_t instructionLimit = 100000U,
+    const GuestSehUnwindFaultRecoveryCallback32& recoverHandlerFault = {});
 
 } // namespace wincompat::runtime
