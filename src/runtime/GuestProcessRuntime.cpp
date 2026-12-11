@@ -1278,9 +1278,333 @@ GuestSehUnwindExecutionResult32 GuestProcessRuntime32::unwindGuestThreadSeh(
             plan.error);
     }
 
+    const auto recoverUnwindHandlerFault =
+        [this, threadStack, tebAddress, codeRegions, &plan, &packet](
+            std::size_t faultingFrameIndex,
+            const GuestSehHandlerInvokeResult32& faultingInvocation,
+            std::uint64_t remainingBudget) {
+            GuestSehUnwindFaultRecoveryResult32 recovery{};
+
+            const auto fail = [&recovery](
+                std::string message,
+                GuestSehUnwindExecutionStatus32 status) {
+                recovery.error = std::move(message);
+                recovery.failureStatus = status;
+                return recovery;
+            };
+
+            if (memory_ == nullptr ||
+                faultingInvocation.status !=
+                    GuestSehHandlerInvokeStatus32::guestMemoryFault ||
+                !faultingInvocation.memoryFault.has_value() ||
+                !faultingInvocation.interruptedState.has_value() ||
+                faultingFrameIndex >= plan.chainFrameCount) {
+                return fail(
+                    "The unwind callback did not provide a recoverable guest memory fault",
+                    GuestSehUnwindExecutionStatus32::handlerFailure);
+            }
+            if (remainingBudget == 0U) {
+                return fail(
+                    "The shared instruction budget was exhausted before nested unwind-handler dispatch",
+                    GuestSehUnwindExecutionStatus32::instructionLimit);
+            }
+            if (faultingFrameIndex + 1U >= plan.chainFrameCount) {
+                return fail(
+                    "An unwind callback faulted and no outer SEH registration remains to handle it",
+                    GuestSehUnwindExecutionStatus32::handlerFailure);
+            }
+
+            const auto originalStackPointer64 =
+                static_cast<std::uint64_t>(
+                    faultingInvocation.dispatcherStateAddress) + 4U;
+            const auto interruptedState =
+                *faultingInvocation.interruptedState;
+            const auto interruptedStackPointer = interruptedState.registers[
+                static_cast<std::size_t>(cpu::Register32::esp)];
+            if (faultingInvocation.dispatcherStateAddress == 0U ||
+                originalStackPointer64 > threadStack->top() ||
+                originalStackPointer64 < threadStack->base() ||
+                interruptedStackPointer < threadStack->base() ||
+                interruptedStackPointer > originalStackPointer64 ||
+                (interruptedStackPointer & 3U) != 0U) {
+                return fail(
+                    "The interrupted unwind callback stack state is outside the selected guest thread stack",
+                    GuestSehUnwindExecutionStatus32::handlerFailure);
+            }
+            const auto originalStackPointer =
+                static_cast<std::uint32_t>(originalStackPointer64);
+
+            constexpr auto kNestedPacketBytes =
+                static_cast<std::uint32_t>(
+                    kGuestExceptionRecord32Size + kGuestContext32Size);
+            const auto heapHandle = memoryManager_.processHeapHandle();
+            std::uint32_t nestedPacketAddress = 0U;
+            if (!memoryManager_.heapAlloc(
+                    heapHandle, kHeapZeroMemory, kNestedPacketBytes,
+                    nestedPacketAddress)) {
+                return fail(
+                    "Could not allocate guest memory for a nested exception raised during SEH unwind",
+                    GuestSehUnwindExecutionStatus32::handlerFailure);
+            }
+
+            struct NestedPacketGuard32 {
+                GuestMemoryManager* manager{nullptr};
+                std::uint32_t heapHandle{0U};
+                std::uint32_t address{0U};
+
+                ~NestedPacketGuard32() {
+                    if (manager != nullptr && heapHandle != 0U &&
+                        address != 0U) {
+                        static_cast<void>(
+                            manager->heapFree(heapHandle, 0U, address));
+                    }
+                }
+            } packetGuard{&memoryManager_, heapHandle, nestedPacketAddress};
+
+            const auto nestedContextAddress =
+                nestedPacketAddress +
+                static_cast<std::uint32_t>(kGuestExceptionRecord32Size);
+            cpu::ExecutionResult nestedFaultExecution{};
+            nestedFaultExecution.state = interruptedState;
+            nestedFaultExecution.reason =
+                cpu::StopReason::memoryAccessViolation;
+            nestedFaultExecution.memoryFault = faultingInvocation.memoryFault;
+
+            GuestExceptionPacket32 nestedPacket{};
+            std::string nestedPacketError;
+            if (!buildGuestNestedAccessViolationPacket32(
+                    nestedFaultExecution, *memory_, nestedPacketAddress,
+                    nestedContextAddress, packet, nestedPacket,
+                    nestedPacketError)) {
+                return fail(
+                    "Could not build nested unwind exception packet: " +
+                        nestedPacketError,
+                    GuestSehUnwindExecutionStatus32::handlerFailure);
+            }
+
+            if (!threadStack->setStackPointer(interruptedStackPointer)) {
+                return fail(
+                    "Could not restore the interrupted unwind callback stack for nested dispatch",
+                    GuestSehUnwindExecutionStatus32::handlerFailure);
+            }
+
+            const auto restoreOriginalStack = [&]() {
+                return threadStack->setStackPointer(originalStackPointer);
+            };
+
+            const auto remaining = [&]() {
+                return remainingBudget > recovery.instructionsExecuted
+                    ? remainingBudget - recovery.instructionsExecuted
+                    : 0U;
+            };
+
+            const auto readNestedResumeContext = [&](
+                cpu::CpuState32& resumedState,
+                std::string& error) {
+                error.clear();
+                std::uint32_t contextFlags = 0U;
+                if (nestedPacket.contextAddress == 0U ||
+                    !memory_->canRead(
+                        nestedPacket.contextAddress, kGuestContext32Size) ||
+                    !memory_->read32(
+                        nestedPacket.contextAddress, contextFlags) ||
+                    contextFlags != kGuestContextI386Integer32) {
+                    error =
+                        "The nested unwind exception handler left an invalid x86 CONTEXT";
+                    return false;
+                }
+
+                constexpr std::array<
+                    std::pair<std::size_t, std::uint32_t>, 8U>
+                    kContextRegisterOffsets{{
+                        {static_cast<std::size_t>(cpu::Register32::edi), 156U},
+                        {static_cast<std::size_t>(cpu::Register32::esi), 160U},
+                        {static_cast<std::size_t>(cpu::Register32::ebx), 164U},
+                        {static_cast<std::size_t>(cpu::Register32::edx), 168U},
+                        {static_cast<std::size_t>(cpu::Register32::ecx), 172U},
+                        {static_cast<std::size_t>(cpu::Register32::eax), 176U},
+                        {static_cast<std::size_t>(cpu::Register32::ebp), 180U},
+                        {static_cast<std::size_t>(cpu::Register32::esp), 196U}
+                    }};
+
+                resumedState = interruptedState;
+                for (const auto& [registerIndex, offset] :
+                     kContextRegisterOffsets) {
+                    std::uint32_t value = 0U;
+                    if (!memory_->read32(
+                            nestedPacket.contextAddress + offset, value)) {
+                        error =
+                            "The nested unwind exception CONTEXT has an unreadable integer register";
+                        return false;
+                    }
+                    resumedState.registers[registerIndex] = value;
+                }
+
+                std::uint32_t resumedEip = 0U;
+                std::uint32_t resumedEflags = 0U;
+                if (!memory_->read32(
+                        nestedPacket.contextAddress + 184U, resumedEip) ||
+                    !memory_->read32(
+                        nestedPacket.contextAddress + 192U,
+                        resumedEflags)) {
+                    error =
+                        "The nested unwind exception CONTEXT has unreadable control state";
+                    return false;
+                }
+                const auto resumedEsp = resumedState.registers[
+                    static_cast<std::size_t>(cpu::Register32::esp)];
+                const bool executableResume = std::any_of(
+                    codeRegions.begin(), codeRegions.end(),
+                    [resumedEip](const GuestCodeRegion32& region) {
+                        const auto regionEnd =
+                            static_cast<std::uint64_t>(region.base) +
+                            region.size;
+                        return region.size != 0U &&
+                            resumedEip >= region.base &&
+                            static_cast<std::uint64_t>(resumedEip) < regionEnd;
+                    });
+                if (!executableResume ||
+                    !memory_->canExecute(resumedEip, 1U) ||
+                    resumedEsp < threadStack->base() ||
+                    resumedEsp > originalStackPointer ||
+                    (resumedEsp & 3U) != 0U) {
+                    error =
+                        "The nested unwind exception handler supplied an invalid CONTEXT resume address or stack";
+                    return false;
+                }
+
+                constexpr std::uint32_t kRestorableEflags =
+                    cpu::flags::carry | cpu::flags::parity |
+                    cpu::flags::auxiliaryCarry | cpu::flags::zero |
+                    cpu::flags::sign | cpu::flags::overflow;
+                resumedState.eip = resumedEip;
+                resumedState.eflags =
+                    (resumedEflags & kRestorableEflags) |
+                    cpu::flags::reserved;
+                resumedState.fsBase = tebAddress;
+                return true;
+            };
+
+            for (std::size_t frameIndex = faultingFrameIndex + 1U;
+                 frameIndex < plan.chainFrameCount; ++frameIndex) {
+                if (remaining() == 0U) {
+                    static_cast<void>(restoreOriginalStack());
+                    return fail(
+                        "The shared instruction budget was exhausted during nested unwind exception dispatch",
+                        GuestSehUnwindExecutionStatus32::instructionLimit);
+                }
+
+                const auto handlerLimit = std::min(
+                    remaining(), kGuestSehHandlerMaximumInstructionLimit32);
+                const auto outerInvocation = invokeGuestSehHandler32(
+                    *memory_, *threadStack, tebAddress,
+                    plan.chainFrames[frameIndex], nestedPacket,
+                    codeRegions, interruptedState, dispatcher_,
+                    handlerLimit);
+                recovery.instructionsExecuted +=
+                    outerInvocation.instructionsExecuted;
+                ++recovery.handlersInvoked;
+
+                if (!outerInvocation.succeeded()) {
+                    static_cast<void>(restoreOriginalStack());
+                    const auto status =
+                        outerInvocation.status ==
+                                GuestSehHandlerInvokeStatus32::instructionLimit
+                            ? GuestSehUnwindExecutionStatus32::instructionLimit
+                            : GuestSehUnwindExecutionStatus32::handlerFailure;
+                    return fail(
+                        outerInvocation.error.empty()
+                            ? "An outer SEH handler failed while processing an unwind callback fault"
+                            : "An outer SEH handler failed while processing an unwind callback fault: " +
+                                outerInvocation.error,
+                        status);
+                }
+
+                if (outerInvocation.disposition ==
+                    GuestSehHandlerDisposition32::continueSearch) {
+                    continue;
+                }
+
+                if (outerInvocation.disposition ==
+                    GuestSehHandlerDisposition32::nestedException) {
+                    bool boundaryFound = false;
+                    for (std::size_t candidate = frameIndex + 1U;
+                         candidate < plan.chainFrameCount; ++candidate) {
+                        if (plan.chainFrames[candidate].frameAddress ==
+                            outerInvocation.dispatcherValue) {
+                            boundaryFound = true;
+                            break;
+                        }
+                    }
+                    if (!boundaryFound) {
+                        static_cast<void>(restoreOriginalStack());
+                        return fail(
+                            "ExceptionNestedException returned a frame outside the remaining SEH chain during unwind recovery",
+                            GuestSehUnwindExecutionStatus32::handlerFailure);
+                    }
+                    continue;
+                }
+
+                if (outerInvocation.disposition !=
+                    GuestSehHandlerDisposition32::continueExecution) {
+                    static_cast<void>(restoreOriginalStack());
+                    return fail(
+                        "Only ExceptionContinueSearch, ExceptionNestedException, or ExceptionContinueExecution is valid during nested unwind exception search",
+                        GuestSehUnwindExecutionStatus32::handlerFailure);
+                }
+
+                cpu::CpuState32 resumedState{};
+                std::string contextError;
+                if (!readNestedResumeContext(resumedState, contextError)) {
+                    static_cast<void>(restoreOriginalStack());
+                    return fail(
+                        contextError,
+                        GuestSehUnwindExecutionStatus32::handlerFailure);
+                }
+                if (remaining() == 0U) {
+                    static_cast<void>(restoreOriginalStack());
+                    return fail(
+                        "The shared instruction budget was exhausted before resuming the interrupted unwind callback",
+                        GuestSehUnwindExecutionStatus32::instructionLimit);
+                }
+
+                const auto resumeLimit = std::min(
+                    remaining(), kGuestSehHandlerMaximumInstructionLimit32);
+                auto resumedInvocation = resumeGuestSehHandler32(
+                    *memory_, *threadStack, tebAddress, faultingInvocation,
+                    resumedState, codeRegions, dispatcher_, resumeLimit);
+                if (!resumedInvocation.succeeded()) {
+                    recovery.instructionsExecuted +=
+                        resumedInvocation.instructionsExecuted;
+                    recovery.error =
+                        resumedInvocation.error.empty()
+                            ? "The interrupted unwind callback did not resume successfully"
+                            : resumedInvocation.error;
+                    recovery.failureStatus =
+                        resumedInvocation.status ==
+                                GuestSehHandlerInvokeStatus32::instructionLimit
+                            ? GuestSehUnwindExecutionStatus32::instructionLimit
+                            : GuestSehUnwindExecutionStatus32::handlerFailure;
+                    static_cast<void>(restoreOriginalStack());
+                    return recovery;
+                }
+
+                recovery.recovered = true;
+                recovery.invocation = std::move(resumedInvocation);
+                recovery.error.clear();
+                return recovery;
+            }
+
+            static_cast<void>(restoreOriginalStack());
+            return fail(
+                "No outer SEH handler resumed the unwind callback after its nested access violation",
+                GuestSehUnwindExecutionStatus32::handlerFailure);
+        };
+
     result = executeGuestSehUnwindHandlers32(
         *memory_, *threadStack, plan, packet, codeRegions,
-        initialState, dispatcher_, instructionBudget);
+        initialState, dispatcher_, instructionBudget,
+        recoverUnwindHandlerFault);
     if (result.succeeded()) {
         result.state.fsBase = tebAddress;
     }
