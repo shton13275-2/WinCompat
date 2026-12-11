@@ -1229,6 +1229,65 @@ bool GuestProcessRuntime32::runMainTlsCallbacks(
     return true;
 }
 
+GuestSehUnwindExecutionResult32 GuestProcessRuntime32::unwindGuestThreadSeh(
+    std::uint32_t threadId,
+    std::uint32_t targetFrame,
+    const GuestExceptionPacket32& packet,
+    cpu::CpuState32 initialState,
+    std::uint64_t instructionBudget) {
+    GuestSehUnwindExecutionResult32 result{};
+    result.state = initialState;
+
+    const auto reject = [&result](std::string message) {
+        result.status = GuestSehUnwindExecutionStatus32::invalidPlan;
+        result.error = std::move(message);
+        return result;
+    };
+
+    if (!initialized_ || memory_ == nullptr || threadId == 0U ||
+        instructionBudget == 0U) {
+        return reject(
+            "Child-thread SEH unwind requires an initialized runtime, a valid thread, and a nonzero instruction budget");
+    }
+
+    auto* threadStack = threadId == threadScheduler_.primaryThreadId()
+        ? primaryStack_
+        : threadScheduler_.threadStack(threadId);
+    const auto tebAddress = processEnvironment_.threadTebAddress(threadId);
+    if (threadStack == nullptr || tebAddress == 0U ||
+        !threadStack->valid() || !threadStack->usesMemory(*memory_)) {
+        return reject(
+            "The requested guest thread has no matching TEB or valid guest stack");
+    }
+
+    const auto codeRegions = threadScheduler_.executableRegions();
+    if (codeRegions.empty()) {
+        return reject(
+            "SEH unwind has no registered executable guest code regions");
+    }
+
+    // Frame handlers must observe the TEB belonging to the selected thread,
+    // even when the host invokes this primitive while another thread is active.
+    initialState.fsBase = tebAddress;
+
+    const auto plan = prepareGuestSehUnwind32(
+        *memory_, tebAddress, targetFrame);
+    if (!plan.valid()) {
+        return reject(
+            "Could not prepare the selected thread's SEH unwind: " +
+            plan.error);
+    }
+
+    result = executeGuestSehUnwindHandlers32(
+        *memory_, *threadStack, plan, packet, codeRegions,
+        initialState, dispatcher_, instructionBudget);
+    if (result.succeeded()) {
+        result.state.fsBase = tebAddress;
+    }
+    return result;
+}
+
+
 bool GuestProcessRuntime32::dispatchChildThreadAccessViolation(
     std::uint32_t threadId,
     cpu::ExecutionResult& execution,

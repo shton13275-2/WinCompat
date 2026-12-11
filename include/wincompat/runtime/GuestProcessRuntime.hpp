@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
+#include "wincompat/runtime/GuestSeh.hpp"
 #include "wincompat/runtime/GuestProcessAddressSpace.hpp"
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/Win32Api.hpp"
@@ -159,6 +160,16 @@ public:
     // Call this before entering guest execution for a process-owned CPU state.
     [[nodiscard]] bool prepareCpuStateForCurrentThread(
         cpu::CpuState32& state) const noexcept;
+
+    // Runs bounded SEH unwind callbacks against one managed thread's own
+    // TEB and stack. This is a runtime primitive for future guest-facing
+    // non-local control-transfer APIs; it is not itself RtlUnwind.
+    [[nodiscard]] GuestSehUnwindExecutionResult32 unwindGuestThreadSeh(
+        std::uint32_t threadId,
+        std::uint32_t targetFrame,
+        const GuestExceptionPacket32& packet,
+        cpu::CpuState32 initialState,
+        std::uint64_t instructionBudget = 100000U);
 
     // Runs the main PE32 entry point with bounded EXE/DLL code routing and
     // registered Win32 API dispatch. Imports and process environment must be ready.
