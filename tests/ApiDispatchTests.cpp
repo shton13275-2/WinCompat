@@ -351,14 +351,21 @@ int main() {
         const auto installed =
             wincompat::runtime::registerRtlUnwindWin32Api(
                 registry, dispatcher, memory,
-                [](CpuState32& state, Memory32&, const Stack32& guestStack) {
-                    state.eip = 0x6000U;
+                [](CpuState32& state, Memory32& guestMemory, const Stack32& guestStack) {
+                    std::uint32_t targetFrame = 1U;
+                    static_cast<void>(guestMemory.read32(
+                        guestStack.stackPointer() + 4U, targetFrame));
+                    state.eip = targetFrame == 0U
+                        ? wincompat::runtime::kGuestApiThreadExitAddress
+                        : 0x6000U;
                     state.registers[
                         static_cast<std::size_t>(Register32::esp)] =
-                        guestStack.stackPointer() + 20U;
+                        targetFrame == 0U
+                            ? guestStack.top()
+                            : guestStack.stackPointer() + 20U;
                     state.registers[
                         static_cast<std::size_t>(Register32::eax)] =
-                        0x12345678U;
+                        targetFrame == 0U ? 0x87654321U : 0x12345678U;
                     return true;
                 },
                 0x7000U);
@@ -397,6 +404,75 @@ int main() {
                 reg(state, Register32::eax) == 0x12345678U &&
                 stack.stackPointer() == stack.top(),
             "dispatches RtlUnwind as a non-returning EIP/ESP control transfer");
+
+        ok &= expect(
+            stack.setStackPointer(stack.top()) &&
+                stack.push32(0x87654321U) &&
+                stack.push32(0U) &&
+                stack.push32(0xDEADBEEFU) &&
+                stack.push32(0U) &&
+                stack.push32(0x4000U),
+            "prepares an exit-unwind call with a deliberately ignored TargetIp");
+        state = CpuState32{};
+        state.eip = installed.thunkBase;
+        state.registers[
+            static_cast<std::size_t>(Register32::esp)] =
+            stack.stackPointer();
+        const auto exitDispatched = dispatcher.dispatch(
+            installed.thunkBase, state, memory, stack);
+        ok &= expect(
+            exitDispatched.success &&
+                state.eip == wincompat::runtime::kGuestApiThreadExitAddress &&
+                reg(state, Register32::eax) == 0x87654321U &&
+                stack.stackPointer() == stack.top(),
+            "dispatches NULL TargetFrame as a thread exit without validating TargetIp");
+    }
+
+    {
+        Memory32 memory(0x10000U);
+        Stack32 stack(memory, 0x8000U, 0x100U);
+        const std::vector<std::uint8_t> caller{
+            0xE8U, 0xFBU, 0x2FU, 0x00U, 0x00U,
+            0x90U
+        };
+        const bool codeReady = installCode(memory, 0x4000U, caller);
+        GuestApiDispatcher dispatcher;
+        wincompat::runtime::ApiRegistry registry;
+        const auto installed =
+            wincompat::runtime::registerRtlUnwindWin32Api(
+                registry, dispatcher, memory,
+                [](CpuState32& state, Memory32&, const Stack32& guestStack) {
+                    state.eip =
+                        wincompat::runtime::kGuestApiThreadExitAddress;
+                    state.registers[
+                        static_cast<std::size_t>(Register32::esp)] =
+                        guestStack.top();
+                    state.registers[
+                        static_cast<std::size_t>(Register32::eax)] = 77U;
+                    return true;
+                },
+                0x7000U);
+        const bool argumentsReady =
+            stack.push32(77U) && stack.push32(0U) &&
+            stack.push32(0U) && stack.push32(0U);
+        CpuState32 initial{};
+        initial.eip = 0x4000U;
+        initial.registers[
+            static_cast<std::size_t>(Register32::esp)] =
+            stack.stackPointer();
+        const std::array<wincompat::runtime::GuestCodeRegion32, 1U> regions{{
+            {0x4000U, static_cast<std::uint32_t>(caller.size())}
+        }};
+        const auto execution = codeReady && installed.success && argumentsReady
+            ? wincompat::runtime::run32WithApiDispatch(
+                memory, stack, regions, initial, dispatcher, 0x8000U, 100U)
+            : wincompat::cpu::ExecutionResult{};
+        ok &= expect(
+            execution.completed() &&
+                execution.state.eip ==
+                    wincompat::runtime::kGuestApiThreadExitAddress &&
+                reg(execution.state, Register32::eax) == 77U,
+            "ends guest execution cleanly when an API performs exit unwind");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

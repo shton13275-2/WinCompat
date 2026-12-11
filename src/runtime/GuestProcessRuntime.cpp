@@ -1283,25 +1283,28 @@ bool GuestProcessRuntime32::dispatchGuestRtlUnwind(
         !readArgument(1U, targetIp) ||
         !readArgument(2U, exceptionRecordAddress) ||
         !readArgument(3U, returnValue) ||
-        targetFrame == 0U ||
-        targetFrame == kGuestSehNoExceptionList32 ||
-        targetIp == 0U) {
-        // The NULL TargetFrame exit-unwind form has no bounded continuation
-        // in this runtime yet, so reject it rather than guessing a target.
+        targetFrame == kGuestSehNoExceptionList32) {
         return false;
     }
+    const bool exitUnwind = targetFrame == 0U;
+    const auto plannedTargetFrame = exitUnwind
+        ? kGuestSehNoExceptionList32
+        : targetFrame;
 
     const auto codeRegions = threadScheduler_.executableRegions();
-    const bool validTargetIp = std::any_of(
-        codeRegions.begin(), codeRegions.end(),
-        [targetIp](const GuestCodeRegion32& region) {
-            const auto regionEnd =
-                static_cast<std::uint64_t>(region.base) + region.size;
-            return region.size != 0U && targetIp >= region.base &&
-                static_cast<std::uint64_t>(targetIp) < regionEnd;
-        });
-    if (!validTargetIp || !memory.canExecute(targetIp, 1U)) {
-        return false;
+    if (!exitUnwind) {
+        const bool validTargetIp = std::any_of(
+            codeRegions.begin(), codeRegions.end(),
+            [targetIp](const GuestCodeRegion32& region) {
+                const auto regionEnd =
+                    static_cast<std::uint64_t>(region.base) + region.size;
+                return region.size != 0U && targetIp >= region.base &&
+                    static_cast<std::uint64_t>(targetIp) < regionEnd;
+            });
+        if (targetIp == 0U || !validTargetIp ||
+            !memory.canExecute(targetIp, 1U)) {
+            return false;
+        }
     }
 
     std::uint32_t returnAddress = 0U;
@@ -1309,14 +1312,17 @@ bool GuestProcessRuntime32::dispatchGuestRtlUnwind(
         !memory.canExecute(returnAddress, 1U)) {
         return false;
     }
-    const auto resumedStack64 =
-        static_cast<std::uint64_t>(callStack.stackPointer()) + 20ULL;
+    const auto resumedStack64 = exitUnwind
+        ? static_cast<std::uint64_t>(activeStack->top())
+        : static_cast<std::uint64_t>(callStack.stackPointer()) + 20ULL;
     if (resumedStack64 > activeStack->top() ||
-        resumedStack64 > std::numeric_limits<std::uint32_t>::max()) {
+        resumedStack64 > std::numeric_limits<std::uint32_t>::max() ||
+        resumedStack64 < activeStack->base()) {
         return false;
     }
     const auto resumedStack = static_cast<std::uint32_t>(resumedStack64);
 
+    constexpr std::uint32_t kStatusExitUnwind32 = 0xC0000026U;
     constexpr std::uint32_t kStatusUnwind32 = 0xC0000027U;
     const auto heapHandle = memoryManager_.processHeapHandle();
     std::uint32_t generatedRecordAddress = 0U;
@@ -1341,7 +1347,9 @@ bool GuestProcessRuntime32::dispatchGuestRtlUnwind(
             return false;
         }
         exceptionRecordAddress = generatedRecordAddress;
-        if (!memory.write32(exceptionRecordAddress, kStatusUnwind32) ||
+        const auto unwindStatus =
+            exitUnwind ? kStatusExitUnwind32 : kStatusUnwind32;
+        if (!memory.write32(exceptionRecordAddress, unwindStatus) ||
             !memory.write32(exceptionRecordAddress + 12U, returnAddress)) {
             releaseAllocations();
             return false;
@@ -1400,17 +1408,20 @@ bool GuestProcessRuntime32::dispatchGuestRtlUnwind(
         exceptionRecordAddress, contextAddress, exceptionCode,
         exceptionAddress, 0U, 0U};
     const auto unwind = unwindGuestThreadSeh(
-        threadId, targetFrame, packet, capturedState, 100000U);
+        threadId, plannedTargetFrame, packet, capturedState, 100000U);
     releaseAllocations();
     if (!unwind.succeeded()) {
         return false;
     }
 
-    // RtlUnwind never returns to the API caller. Restore the call-site
-    // continuation context (with the four stdcall arguments consumed), then
-    // transfer EIP and the integer return register to the requested target.
+    // RtlUnwind never returns through its API thunk. A normal unwind resumes
+    // at TargetIp with the captured call-site state; an exit unwind ignores
+    // TargetIp and completes the current guest thread instead.
     state = capturedState;
-    state.eip = targetIp;
+    state.eip = exitUnwind ? kGuestApiThreadExitAddress : targetIp;
+    state.registers[
+        static_cast<std::size_t>(cpu::Register32::esp)] =
+        exitUnwind ? activeStack->top() : resumedStack;
     state.registers[
         static_cast<std::size_t>(cpu::Register32::eax)] = returnValue;
     return true;
