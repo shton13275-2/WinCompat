@@ -217,8 +217,7 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
 [[nodiscard]] bool readOperandWidth(const Operand& operand,
                                     const CpuState64& state,
                                     Memory64* memory, std::size_t width,
-                                    std::uint8_t rex, bool hasRex,
-                                    std::uint64_t& value) noexcept {
+                                    bool hasRex, std::uint64_t& value) noexcept {
     value = 0U;
     if (operand.isRegister) {
         auto reg = operand.registerNumber;
@@ -241,7 +240,6 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
         return false;
     for (std::size_t i = 0U; i < width; ++i)
         value |= static_cast<std::uint64_t>(bytes[i]) << (i * 8U);
-    (void)rex;
     return true;
 }
 
@@ -299,7 +297,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 (secondOpcode == 0xB6U || secondOpcode == 0xBEU) ? 1U : 2U;
             std::uint64_t source = 0U;
             if (!readOperandWidth(decoded.rm, state, memory, sourceWidth,
-                                  rex, hasRex, source))
+                                  hasRex, source))
                 return failure(state, StopReason64::memoryFault, executed,
                                "MOVZX/MOVSX source is unmapped or unreadable");
             const bool isSigned = secondOpcode == 0xBEU || secondOpcode == 0xBFU;
@@ -323,7 +321,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                executed, decodeError);
             std::uint64_t source = 0U;
             if (!readOperandWidth(decoded.rm, state, memory, 4U,
-                                  rex, hasRex, source))
+                                  hasRex, source))
                 return failure(state, StopReason64::memoryFault, executed,
                                "MOVSXD source is unmapped or unreadable");
             const auto result = static_cast<std::uint64_t>(
