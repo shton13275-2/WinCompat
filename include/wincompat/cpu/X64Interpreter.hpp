@@ -15,6 +15,7 @@ enum class StopReason64 {
     invalidOpcode,
     truncatedInstruction,
     invalidState,
+    invalidBranchTarget,
     memoryFault
 };
 
