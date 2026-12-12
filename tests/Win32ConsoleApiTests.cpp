@@ -72,10 +72,12 @@ int main() {
               "CP1252 e-acute converted to UTF-8");
     }
 
-    // Stderr goes to its own stream.
+    // Stderr goes to its own stream. Recreate the original ASCII buffer because
+    // the CP1252 conversion test above intentionally overwrote its first byte.
+    const std::uint32_t stderrText = fixture.writeAnsi(Fixture::kBufferD, "Hello");
     fixture.reset();
     check(fixture.invoke("WriteConsoleA",
-                         {wincompat::runtime::kStdErrorHandle, text, 3U, 0U, 0U},
+                         {wincompat::runtime::kStdErrorHandle, stderrText, 3U, 0U, 0U},
                          result),
           "WriteConsoleA stderr runs");
     check(textOf(console.standardError) == "Hel", "stderr captured");
