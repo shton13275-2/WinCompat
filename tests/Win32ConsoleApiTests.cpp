@@ -58,6 +58,20 @@ int main() {
     check(fixture.memory.read32(Fixture::kBufferC, written), "count readable");
     check(written == 6U, "chars written is 6");
 
+    // CP1252 A input is normalized into the console's UTF-8 buffer.
+    check(fixture.memory.write8(Fixture::kBufferA, 0xE9U), "write CP1252 byte");
+    fixture.reset();
+    check(fixture.invoke("WriteConsoleA",
+                         {wincompat::runtime::kStdOutputHandle, Fixture::kBufferA, 1U,
+                          0U, 0U}, result),
+          "WriteConsoleA non-ASCII runs");
+    check(result == 1U && console.standardOutput.size() == 8U,
+          "WriteConsoleA appends one UTF-8 character");
+    if (console.standardOutput.size() >= 8U) {
+        check(console.standardOutput[6] == 0xC3U && console.standardOutput[7] == 0xA9U,
+              "CP1252 e-acute converted to UTF-8");
+    }
+
     // Stderr goes to its own stream.
     fixture.reset();
     check(fixture.invoke("WriteConsoleA",
