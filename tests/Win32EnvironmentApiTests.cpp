@@ -44,6 +44,13 @@ int main() {
           "size query runs");
     check(result == 31U, "size query includes terminator");
 
+    // A non-null undersized buffer returns the required capacity, including NUL.
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableA", {nameA, Fixture::kBufferC, 1U}, result),
+          "undersized environment buffer call runs");
+    check(result == 31U && fixture.environment.lastError() == 122U,
+          "undersized environment buffer reports required size and error 122");
+
     // Missing variables report ERROR_ENVVAR_NOT_FOUND.
     const std::uint32_t missing = fixture.writeAnsi(Fixture::kBufferA, "NOPE_NOT_SET");
     fixture.reset();
@@ -148,6 +155,13 @@ int main() {
           "expansion size query runs");
     check(result == static_cast<std::uint32_t>(expanded.size()) + 1U,
           "expansion size includes terminator");
+
+    fixture.reset();
+    check(fixture.invoke("ExpandEnvironmentStringsA",
+                         {expandSource, Fixture::kBufferC, 1U}, result),
+          "undersized expansion buffer call runs");
+    check(result == static_cast<std::uint32_t>(expanded.size()) + 1U,
+          "undersized expansion buffer reports required capacity");
 
     // kernelbase mirroring.
     fixture.reset();
