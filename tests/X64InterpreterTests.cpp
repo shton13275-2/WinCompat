@@ -839,8 +839,8 @@ int main() {
                      (addImm32QwordResult.state.rflags & flags64::zero) != 0U,
                  "REX.W 81 sign-extends imm32 to a qword");
 
-    constexpr std::array<std::uint8_t, 5> subImm32{
-        0x81U, 0xE8U, 0x34U, 0x12U, 0x00U // sub eax, 0x1234
+    constexpr std::array<std::uint8_t, 6> subImm32{
+        0x81U, 0xE8U, 0x34U, 0x12U, 0x00U, 0x00U // sub eax, 0x1234; nop
     };
     immediateState.registers[registerIndex(Register64::rax)] = 0x1234U;
     const auto subImm32Result = run64(subImm32, immediateState);
