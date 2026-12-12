@@ -58,6 +58,23 @@ bool readNarrowGuest(const Memory32& memory,
     return true;
 }
 
+bool readNarrowGuestAsUtf8(const Memory32& memory,
+                           std::uint32_t address,
+                           std::uint32_t count,
+                           std::vector<std::uint8_t>& out) {
+    std::vector<std::uint8_t> narrow;
+    if (!readNarrowGuest(memory, address, count, narrow)) return false;
+
+    std::vector<std::uint16_t> wide;
+    if (!encoding::decodeNarrow(narrow.data(), narrow.size(),
+                                encoding::CodePage::cp1252, wide)) {
+        return false;
+    }
+    bool usedDefault = false;
+    return encoding::encodeNarrow(wide, encoding::CodePage::utf8,
+                                  out, usedDefault);
+}
+
 // Reads cchWideChar UTF-16 units and re-encodes them as UTF-8 so the console
 // buffer holds one encoding regardless of which entry point the guest used.
 bool readWideGuestAsUtf8(const Memory32& memory,
@@ -282,7 +299,7 @@ Win32ApiInstallResult registerConsoleWin32Apis(
         }
 
         std::vector<std::uint8_t> bytes;
-        if (count != 0U && !readNarrowGuest(m, buffer, count, bytes)) {
+        if (count != 0U && !readNarrowGuestAsUtf8(m, buffer, count, bytes)) {
             env.setLastError(kConsoleErrorInvalidParameter);
             setEax(s, 0U);
             return true;
