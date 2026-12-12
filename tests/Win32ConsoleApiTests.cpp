@@ -74,7 +74,7 @@ int main() {
 
     // Stderr goes to its own stream. Recreate the original ASCII buffer because
     // the CP1252 conversion test above intentionally overwrote its first byte.
-    const std::uint32_t stderrText = fixture.writeAnsi(Fixture::kBufferD, "Hello");
+    const std::uint32_t stderrText = fixture.writeAnsi(Fixture::kBufferC, "Hello");
     fixture.reset();
     check(fixture.invoke("WriteConsoleA",
                          {wincompat::runtime::kStdErrorHandle, stderrText, 3U, 0U, 0U},
