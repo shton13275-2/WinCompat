@@ -90,7 +90,7 @@ int main() {
                          result),
           "WriteConsoleW runs");
     check(result == 1U, "WriteConsoleW succeeds");
-    check(textOf(console.standardOutput) == "Hello\nHi", "UTF-8 appended");
+    check(textOf(console.standardOutput) == std::string("Hello\\n\\xC3\\xA9Hi"), "UTF-8 appended");
     check(fixture.memory.read32(Fixture::kBufferC, written), "wide count readable");
     check(written == 2U, "chars written counts UTF-16 units");
 
@@ -104,7 +104,7 @@ int main() {
           "WriteConsoleW CJK runs");
     check(result == 1U, "CJK write succeeds");
     check(console.standardOutput.size() == 6U + 2U + 2U + 3U, "three UTF-8 bytes appended");
-    if (console.standardOutput.size() >= 11U) {
+    if (console.standardOutput.size() >= 13U) {
         check(console.standardOutput[10] == 0xE4U && console.standardOutput[11] == 0xB8U &&
                   console.standardOutput[12] == 0xADU,
               "UTF-8 encoding of U+4E2D");
