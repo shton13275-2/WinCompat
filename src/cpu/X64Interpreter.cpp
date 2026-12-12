@@ -213,6 +213,44 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
     }
     return memory != nullptr && memory->write64(operand.address, value);
 }
+
+[[nodiscard]] bool readOperandWidth(const Operand& operand,
+                                    const CpuState64& state,
+                                    Memory64* memory, std::size_t width,
+                                    std::uint8_t rex, bool hasRex,
+                                    std::uint64_t& value) noexcept {
+    value = 0U;
+    if (operand.isRegister) {
+        auto reg = operand.registerNumber;
+        unsigned int shift = 0U;
+        if (width == 1U && !hasRex && reg >= 4U && reg <= 7U) {
+            reg -= 4U;
+            shift = 8U;
+        }
+        value = state.registers[reg] >> shift;
+        if (width == 1U) value &= 0xFFU;
+        else if (width == 2U) value &= 0xFFFFU;
+        else if (width == 4U) value &= 0xFFFFFFFFU;
+        return true;
+    }
+    if (memory == nullptr || (width != 1U && width != 2U && width != 4U))
+        return false;
+    std::uint8_t bytes[4]{};
+    if (!memory->readBytes(operand.address,
+                           std::span<std::uint8_t>(bytes, width)))
+        return false;
+    for (std::size_t i = 0U; i < width; ++i)
+        value |= static_cast<std::uint64_t>(bytes[i]) << (i * 8U);
+    (void)rex;
+    return true;
+}
+
+void writeGprWidth(CpuState64& state, std::size_t reg,
+                   std::uint64_t value, bool is64Bit) noexcept {
+    state.registers[reg] = is64Bit
+        ? value
+        : static_cast<std::uint64_t>(static_cast<std::uint32_t>(value));
+}
 [[nodiscard]] ExecutionResult64 failure(CpuState64 state, StopReason64 reason,
                                         std::uint64_t executed,
                                         const std::string& message) {
@@ -243,7 +281,56 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                executed, "Truncated REX-prefixed instruction");
         }
         const auto opcode = code[cursor++];
-        if (opcode == 0xFFU) {
+        if (opcode == 0x0FU) {
+            if (!hasRange(code, cursor, 1U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated two-byte x64 opcode");
+            const auto secondOpcode = code[cursor++];
+            if (secondOpcode != 0xB6U && secondOpcode != 0xB7U &&
+                secondOpcode != 0xBEU && secondOpcode != 0xBFU)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported two-byte x64 opcode");
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            const std::size_t sourceWidth =
+                (secondOpcode == 0xB6U || secondOpcode == 0xBEU) ? 1U : 2U;
+            std::uint64_t source = 0U;
+            if (!readOperandWidth(decoded.rm, state, memory, sourceWidth,
+                                  rex, hasRex, source))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "MOVZX/MOVSX source is unmapped or unreadable");
+            const bool isSigned = secondOpcode == 0xBEU || secondOpcode == 0xBFU;
+            const bool destination64 = hasRex && (rex & 0x08U) != 0U;
+            std::uint64_t result = source;
+            if (isSigned) {
+                if (sourceWidth == 1U)
+                    result = static_cast<std::uint64_t>(
+                        static_cast<std::int64_t>(static_cast<std::int8_t>(source)));
+                else
+                    result = static_cast<std::uint64_t>(
+                        static_cast<std::int64_t>(static_cast<std::int16_t>(source)));
+            }
+            writeGprWidth(state, decoded.reg, result, destination64);
+            state.rip = static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode == 0x63U && hasRex && (rex & 0x08U) != 0U) {
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            std::uint64_t source = 0U;
+            if (!readOperandWidth(decoded.rm, state, memory, 4U,
+                                  rex, hasRex, source))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "MOVSXD source is unmapped or unreadable");
+            const auto result = static_cast<std::uint64_t>(
+                static_cast<std::int64_t>(static_cast<std::int32_t>(source)));
+            writeGprWidth(state, decoded.reg, result, true);
+            state.rip = static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode == 0xFFU) {
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
