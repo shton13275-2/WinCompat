@@ -249,6 +249,25 @@ void writeGprWidth(CpuState64& state, std::size_t reg,
         ? value
         : static_cast<std::uint64_t>(static_cast<std::uint32_t>(value));
 }
+
+[[nodiscard]] bool writeOperandWidth(const Operand& operand, CpuState64& state,
+                                    Memory64* memory, std::size_t width,
+                                    std::uint64_t value) noexcept {
+    if (operand.isRegister) {
+        if (width == 8U) state.registers[operand.registerNumber] = value;
+        else if (width == 4U)
+            state.registers[operand.registerNumber] =
+                static_cast<std::uint32_t>(value);
+        else return false;
+        return true;
+    }
+    if (memory == nullptr || (width != 4U && width != 8U)) return false;
+    std::uint8_t bytes[8]{};
+    for (std::size_t i = 0U; i < width; ++i)
+        bytes[i] = static_cast<std::uint8_t>(value >> (i * 8U));
+    return memory->writeBytes(operand.address,
+                              std::span<const std::uint8_t>(bytes, width));
+}
 [[nodiscard]] ExecutionResult64 failure(CpuState64 state, StopReason64 reason,
                                         std::uint64_t executed,
                                         const std::string& message) {
@@ -561,6 +580,42 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
             else updateSubFlags(state, left, immediate, result);
             state.rip = static_cast<std::uint64_t>(cursor + 4U);
+        } else if (opcode == 0x89U || opcode == 0x8BU) {
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            const std::size_t width =
+                hasRex && (rex & 0x08U) != 0U ? 8U : 4U;
+            const Operand regOperand{true, decoded.reg, 0U};
+            const bool reverse = opcode == 0x8BU;
+            const Operand& destination = reverse ? regOperand : decoded.rm;
+            const Operand& source = reverse ? decoded.rm : regOperand;
+            std::uint64_t value = 0U;
+            const bool readOk = width == 8U
+                ? readOperand(source, state, memory, value)
+                : readOperandWidth(source, state, memory, width, hasRex, value);
+            if (!readOk)
+                return failure(state, StopReason64::memoryFault, executed,
+                               "MOV source is unmapped or unreadable");
+            if (!writeOperandWidth(destination, state, memory, width, value))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "MOV destination is unmapped or not writable");
+            state.rip = static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode >= 0xB8U && opcode <= 0xBFU) {
+            const bool is64Bit = hasRex && (rex & 0x08U) != 0U;
+            const std::size_t immediateWidth = is64Bit ? 8U : 4U;
+            if (!hasRange(code, cursor, immediateWidth))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated MOV register immediate");
+            const auto reg = static_cast<std::size_t>(opcode - 0xB8U) +
+                ((hasRex && (rex & 0x01U) != 0U) ? 8U : 0U);
+            const std::uint64_t value = is64Bit
+                ? readU64(code, cursor)
+                : static_cast<std::uint64_t>(readU32(code, cursor));
+            writeGprWidth(state, reg, value, is64Bit);
+            state.rip = static_cast<std::uint64_t>(cursor + immediateWidth);
         } else if (opcode == 0x8DU && hasRex && (rex & 0x08U) != 0U) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -573,7 +628,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             state.registers[decoded.reg] = decoded.rm.address;
             state.rip = static_cast<std::uint64_t>(decoded.next);
         } else if (hasRex && (rex & 0x08U) != 0U &&
-                   (opcode == 0x89U || opcode == 0x8BU ||
+                   (
                     opcode == 0x01U || opcode == 0x03U ||
                     opcode == 0x29U || opcode == 0x2BU ||
                     opcode == 0x31U || opcode == 0x33U ||
