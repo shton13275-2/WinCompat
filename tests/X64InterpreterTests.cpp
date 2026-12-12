@@ -420,5 +420,68 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated 32-bit MOV immediate");
 
+
+    constexpr std::array<std::uint8_t, 3> mov8HighToLow{
+        0x88U, 0xE3U, 0x90U // mov bl, ah; nop
+    };
+    CpuState64 mov8State{};
+    mov8State.registers[registerIndex(Register64::rax)] = 0x1122U;
+    mov8State.registers[registerIndex(Register64::rbx)] = 0xAABBCCDDU;
+    const auto mov8HighResult = run64(mov8HighToLow, mov8State);
+    ok &= expect(mov8HighResult.completed() &&
+                     mov8HighResult.state.registers[registerIndex(Register64::rbx)] ==
+                         0xAABBCC12U,
+                 "8-bit MOV reads AH and preserves the rest of RBX");
+
+    constexpr std::array<std::uint8_t, 3> mov8LowToHigh{
+        0x88U, 0xDCU, 0x90U // mov ah, bl; nop
+    };
+    const auto mov8DestHighResult = run64(mov8LowToHigh, mov8State);
+    ok &= expect(mov8DestHighResult.completed() &&
+                     mov8DestHighResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xAA22U,
+                 "8-bit MOV writes AH while preserving AL and upper bits");
+
+    constexpr std::array<std::uint8_t, 4> mov8RexSpl{
+        0x40U, 0x88U, 0xE0U, 0x90U // mov al, spl; nop
+    };
+    CpuState64 splState{};
+    splState.registers[registerIndex(Register64::rsp)] = 0x5AU;
+    splState.registers[registerIndex(Register64::rax)] = 0x1234U;
+    const auto movSplResult = run64(mov8RexSpl, splState);
+    ok &= expect(movSplResult.completed() &&
+                     movSplResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x125AU,
+                 "REX prefix selects SPL instead of the legacy AH encoding");
+
+    constexpr std::uint64_t mov8MemoryAddress = narrowBase + 24U;
+    constexpr std::array<std::uint8_t, 3> mov8Store{
+        0x88U, 0x03U, 0x90U // mov byte ptr [rbx], al; nop
+    };
+    CpuState64 mov8MemoryState{};
+    mov8MemoryState.registers[registerIndex(Register64::rbx)] =
+        mov8MemoryAddress;
+    mov8MemoryState.registers[registerIndex(Register64::rax)] = 0x12345678U;
+    const auto mov8StoreResult = run64(mov8Store, memory, mov8MemoryState);
+    std::array<std::uint8_t, 1> mov8Stored{};
+    ok &= expect(mov8StoreResult.completed() &&
+                     memory.readBytes(mov8MemoryAddress, mov8Stored) &&
+                     mov8Stored[0] == 0x78U,
+                 "8-bit MOV stores exactly one byte to guest memory");
+
+    constexpr std::array<std::uint8_t, 3> mov8Load{
+        0x8AU, 0x03U, 0x90U // mov al, byte ptr [rbx]; nop
+    };
+    const auto mov8LoadResult = run64(mov8Load, memory, mov8MemoryState);
+    ok &= expect(mov8LoadResult.completed() &&
+                     mov8LoadResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x12345678U,
+                 "8-bit MOV loads one byte and preserves the remaining RAX bits");
+
+    constexpr std::array<std::uint8_t, 1> truncatedMov8{0x88U};
+    ok &= expect(run64(truncatedMov8).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated 8-bit MOV ModRM byte");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
