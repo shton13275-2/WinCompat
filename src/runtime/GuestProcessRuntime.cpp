@@ -413,6 +413,7 @@ GuestProcessRuntime32::GuestProcessRuntime32(
           options.defaultThreadStackSize, options.firstThreadStackBase),
       moduleManager_(memory, fileSystem, registry_),
       processEnvironment_(memory, options.processEnvironment) {
+    environmentStore_.applyDefaults();
     moduleManager_.setModuleListChangedCallback(
         [this]() { refreshProcessLoaderData(); });
     moduleManager_.setModuleStaticTlsCallbacks(
@@ -692,6 +693,19 @@ bool GuestProcessRuntime32::initialize() {
         return false;
     }
 
+    result = registerStringWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, baseForSet(9U));
+    if (!acceptInstall("String", result)) return false;
+
+    result = registerConsoleWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, console_, baseForSet(10U));
+    if (!acceptInstall("Console", result)) return false;
+
+    result = registerEnvironmentWin32Apis(
+        registry_, dispatcher_, *memory_, environment_, environmentStore_,
+        baseForSet(11U));
+    if (!acceptInstall("Environment", result)) return false;
+
     // Thread API registration installs synchronization cleanup callbacks.
     // Reapply the process-runtime callbacks afterward so the scheduler keeps
     // both mutex abandonment and per-thread TEB/LastError lifecycle handling.
@@ -934,6 +948,15 @@ bool GuestProcessRuntime32::initializeProcessEnvironment(
             currentDirectory, error,
             memoryManager_.processHeapHandle())) {
         return false;
+    }
+
+    if (!commandLine.empty()) {
+        environmentStore_.commandLine.assign(commandLine);
+    } else {
+        environmentStore_.commandLine.assign(executablePath);
+    }
+    if (!currentDirectory.empty()) {
+        environmentStore_.currentDirectory.assign(currentDirectory);
     }
     static_cast<void>(processEnvironment_.setThreadLastError(
         threadScheduler_.primaryThreadId(), environment_.lastError()));
