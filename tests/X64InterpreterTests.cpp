@@ -99,5 +99,47 @@ int main() {
     ok &= expect(run64(nop, invalidState).reason == StopReason64::invalidState,
                  "rejects an initial RIP outside the code buffer");
 
+
+    constexpr std::array<std::uint8_t, 4> shortJump{
+        0xEBU, 0x01U, 0xCCU, 0x90U
+    };
+    const auto jumpResult = run64(shortJump);
+    ok &= expect(jumpResult.completed() && jumpResult.instructionsExecuted == 2U,
+                 "short JMP skips an instruction using a signed relative offset");
+
+    constexpr std::array<std::uint8_t, 4> shortJz{
+        0x74U, 0x01U, 0xCCU, 0x90U
+    };
+    CpuState64 zeroState{};
+    zeroState.rflags |= flags64::zero;
+    const auto jzResult = run64(shortJz, zeroState);
+    ok &= expect(jzResult.completed() && jzResult.instructionsExecuted == 2U,
+                 "short JZ branches when ZF is set");
+
+    constexpr std::array<std::uint8_t, 4> shortJnz{
+        0x75U, 0x01U, 0xCCU, 0x90U
+    };
+    const auto jnzResult = run64(shortJnz, zeroState);
+    ok &= expect(jnzResult.reason == StopReason64::invalidOpcode,
+                 "short JNZ falls through when ZF is set");
+
+    constexpr std::array<std::uint8_t, 7> nearJz{
+        0x0FU, 0x84U, 0x01U, 0x00U, 0x00U, 0x00U, 0x90U
+    };
+    const auto nearJzResult = run64(nearJz, zeroState);
+    ok &= expect(nearJzResult.completed() && nearJzResult.instructionsExecuted == 2U,
+                 "near JZ uses a signed 32-bit relative offset");
+
+    constexpr std::array<std::uint8_t, 2> badJump{
+        0xEBU, 0x7FU
+    };
+    ok &= expect(run64(badJump).reason == StopReason64::invalidBranchTarget,
+                 "rejects a relative branch outside the code buffer");
+
+    constexpr std::array<std::uint8_t, 1> truncatedJcc{0x74U};
+    ok &= expect(run64(truncatedJcc).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated short conditional branch");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
