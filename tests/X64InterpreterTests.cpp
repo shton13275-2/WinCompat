@@ -358,7 +358,7 @@ int main() {
         0x0FU, 0xB6U, 0x03U, 0x90U
     };
     CpuState64 outOfBoundsState{};
-    outOfBoundsState.registers[registerIndex(Register64::rbx)] = dataBase + 255U;
+    outOfBoundsState.registers[registerIndex(Register64::rbx)] = dataBase + 256U;
     ok &= expect(run64(movzxOutOfBounds, memory, outOfBoundsState).reason ==
                      StopReason64::memoryFault,
                  "MOVZX reads only its byte width and faults beyond mapped memory");
