@@ -28,7 +28,7 @@ int main() {
     ok &= expect(truncated.reason == StopReason64::truncatedInstruction,
                  "detects a truncated final arithmetic immediate");
 
-    constexpr std::array<std::uint8_t, 33> completeCode{
+    constexpr std::array<std::uint8_t, 32> completeCode{
         0x48U, 0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
         0x49U, 0xB9U, 0x0AU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
