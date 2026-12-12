@@ -175,5 +175,35 @@ int main() {
                      StopReason64::memoryFault,
                  "PUSH fails safely when no guest memory is supplied");
 
+    constexpr std::array<std::uint8_t, 9> callRetCode{
+        0xE8U, 0x03U, 0x00U, 0x00U, 0x00U, // call function at offset 8
+        0xEBU, 0x02U, 0xCCU, 0xC3U          // jump over function after return
+    };
+    CpuState64 callState{};
+    callState.registers[registerIndex(Register64::rsp)] = stackBase;
+    const auto callRetResult = run64(callRetCode, memory, callState);
+    ok &= expect(callRetResult.completed() &&
+                     callRetResult.instructionsExecuted == 3U &&
+                     callRetResult.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase,
+                 "CALL stores a return address and RET restores execution and RSP");
+
+    constexpr std::array<std::uint8_t, 1> truncatedCall{0xE8U};
+    ok &= expect(run64(truncatedCall, memory, callState).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated relative CALL");
+
+    constexpr std::array<std::uint8_t, 1> retOnly{0xC3U};
+    ok &= expect(run64(retOnly, callState).reason == StopReason64::memoryFault,
+                 "RET fails safely when guest stack memory is unavailable");
+
+    ok &= expect(memory.write64(stackBase, 0x1000U),
+                 "prepares an invalid return address");
+    const auto badReturn = run64(retOnly, memory, callState);
+    ok &= expect(badReturn.reason == StopReason64::invalidBranchTarget &&
+                     badReturn.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase,
+                 "RET rejects an out-of-range target without changing RSP");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
