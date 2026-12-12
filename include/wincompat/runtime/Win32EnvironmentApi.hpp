@@ -33,6 +33,7 @@ inline constexpr std::uint32_t kEnvironmentErrorFilenameExceededRange = 206U;
 // insensitive; values keep their original bytes.
 struct Win32EnvironmentStore {
     std::map<std::string, std::string> variables;
+    std::map<std::string, std::vector<std::uint16_t>> wideVariables;
     std::string commandLine = "\"C:\\WinCompat\\App.exe\"";
     std::string currentDirectory = "C:\\";
 
@@ -43,6 +44,8 @@ struct Win32EnvironmentStore {
     [[nodiscard]] const std::string* find(const std::string& name) const;
 
     void set(const std::string& name, const std::string& value);
+    void setWide(const std::string& name, const std::vector<std::uint16_t>& value);
+    [[nodiscard]] const std::vector<std::uint16_t>* findWide(const std::string& name) const;
     bool erase(const std::string& name);
 };
 
