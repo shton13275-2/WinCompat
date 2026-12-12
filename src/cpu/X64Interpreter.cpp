@@ -617,6 +617,38 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
             else updateSubFlags(state, left, immediate, result);
             state.rip = static_cast<std::uint64_t>(cursor + 4U);
+        } else if (opcode == 0xC6U || opcode == 0xC7U) {
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            if ((decoded.reg & 7U) != 0U)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported MOV immediate ModRM extension");
+            const std::size_t width = opcode == 0xC6U ? 1U
+                : (hasRex && (rex & 0x08U) != 0U ? 8U
+                   : (operandSize16 ? 2U : 4U));
+            const std::size_t immediateWidth = width == 8U ? 4U : width;
+            if (!hasRange(code, decoded.next, immediateWidth))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated MOV immediate-to-r/m operand");
+            std::uint64_t value = 0U;
+            if (immediateWidth == 1U)
+                value = code[decoded.next];
+            else if (immediateWidth == 2U)
+                value = readU16(code, decoded.next);
+            else
+                value = readU32(code, decoded.next);
+            if (width == 8U)
+                value = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(static_cast<std::int32_t>(value)));
+            if (!writeOperandWidth(decoded.rm, state, memory, width,
+                                   hasRex, value))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "MOV immediate destination is unmapped or not writable");
+            state.rip = static_cast<std::uint64_t>(
+                decoded.next + immediateWidth);
         } else if (opcode == 0x88U || opcode == 0x8AU) {
             DecodedModRm decoded{};
             std::string decodeError;
