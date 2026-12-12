@@ -617,6 +617,51 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
             else updateSubFlags(state, left, immediate, result);
             state.rip = static_cast<std::uint64_t>(cursor + 4U);
+        } else if (opcode >= 0xA0U && opcode <= 0xA3U) {
+            // MOV accumulator <-> absolute memory offset (moffs).
+            // In 64-bit mode the address field is always 64 bits.
+            if (!hasRange(code, cursor, 8U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated MOV moffs address");
+            const auto address = readU64(code, cursor);
+            cursor += 8U;
+            const bool isLoad = opcode == 0xA0U || opcode == 0xA1U;
+            const std::size_t width = (opcode == 0xA0U || opcode == 0xA2U)
+                ? 1U : (hasRex && (rex & 0x08U) != 0U ? 8U
+                       : (operandSize16 ? 2U : 4U));
+            const Operand accumulator{true, registerIndex(Register64::rax), 0U};
+            if (isLoad) {
+                std::uint64_t value = 0U;
+                bool readOk = false;
+                if (width == 8U)
+                    readOk = memory != nullptr && memory->read64(address, value);
+                else
+                    readOk = readOperandWidth(Operand{false, 0U, address},
+                                              state, memory, width, hasRex, value);
+                if (!readOk)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "MOV moffs source is unmapped or unreadable");
+                if (!writeOperandWidth(accumulator, state, nullptr, width,
+                                       hasRex, value))
+                    return failure(state, StopReason64::invalidState, executed,
+                                   "Invalid MOV moffs accumulator width");
+            } else {
+                std::uint64_t value = 0U;
+                if (width == 8U)
+                    value = state.registers[registerIndex(Register64::rax)];
+                else if (!readOperandWidth(accumulator, state, nullptr, width,
+                                           hasRex, value))
+                    return failure(state, StopReason64::invalidState, executed,
+                                   "Invalid MOV moffs accumulator width");
+                const bool writeOk = width == 8U
+                    ? memory != nullptr && memory->write64(address, value)
+                    : writeOperandWidth(Operand{false, 0U, address}, state,
+                                        memory, width, hasRex, value);
+                if (!writeOk)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "MOV moffs destination is unmapped or not writable");
+            }
+            state.rip = static_cast<std::uint64_t>(cursor);
         } else if (opcode == 0xC6U || opcode == 0xC7U) {
             DecodedModRm decoded{};
             std::string decodeError;

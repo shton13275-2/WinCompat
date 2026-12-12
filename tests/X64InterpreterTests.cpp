@@ -605,5 +605,76 @@ int main() {
                      StopReason64::invalidOpcode,
                  "rejects unsupported C7 ModRM extensions");
 
+    constexpr std::uint64_t moffsAddress = narrowBase + 64U;
+    constexpr std::array<std::uint8_t, 10> movMoffsLoadByte{
+        0xA0U, 0x40U, 0x10U, 0x00U, 0x00U, 0x12U, 0x00U, 0x00U, 0x00U,
+        0x90U
+    };
+    const std::array<std::uint8_t, 1> moffsByte{0xA5U};
+    ok &= expect(memory.writeBytes(moffsAddress, moffsByte),
+                 "prepares an absolute-address byte MOV source");
+    // Replace the encoded address with the mapped test address.
+    auto moffsByteLoad = movMoffsLoadByte;
+    for (std::size_t i = 0U; i < 8U; ++i)
+        moffsByteLoad[1U + i] =
+            static_cast<std::uint8_t>(moffsAddress >> (i * 8U));
+    CpuState64 moffsState{};
+    moffsState.registers[registerIndex(Register64::rax)] = 0x1122334455667788ULL;
+    const auto moffsLoadResult = run64(
+        std::span<const std::uint8_t>(moffsByteLoad.data(), 9U), memory, moffsState);
+    ok &= expect(moffsLoadResult.completed() &&
+                     moffsLoadResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x11223344556677A5ULL,
+                 "A0 loads one absolute byte into AL and preserves upper RAX bits");
+
+    std::array<std::uint8_t, 9> movMoffsStoreByte{
+        0xA2U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U
+    };
+    for (std::size_t i = 0U; i < 8U; ++i)
+        movMoffsStoreByte[1U + i] =
+            static_cast<std::uint8_t>((moffsAddress + 1U) >> (i * 8U));
+    moffsState.registers[registerIndex(Register64::rax)] = 0x5AU;
+    const auto moffsStoreResult = run64(movMoffsStoreByte, memory, moffsState);
+    std::array<std::uint8_t, 1> moffsStored{};
+    ok &= expect(moffsStoreResult.completed() &&
+                     memory.readBytes(moffsAddress + 1U, moffsStored) &&
+                     moffsStored[0] == 0x5AU,
+                 "A2 stores exactly one byte from AL to absolute memory");
+
+    std::array<std::uint8_t, 10> movMoffsLoadDword{
+        0xA1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x90U
+    };
+    for (std::size_t i = 0U; i < 8U; ++i)
+        movMoffsLoadDword[1U + i] =
+            static_cast<std::uint8_t>((moffsAddress + 4U) >> (i * 8U));
+    const std::array<std::uint8_t, 4> moffsDword{0x78U, 0x56U, 0x34U, 0x12U};
+    ok &= expect(memory.writeBytes(moffsAddress + 4U, moffsDword),
+                 "prepares an absolute-address dword MOV source");
+    const auto moffsDwordResult = run64(movMoffsLoadDword, memory, moffsState);
+    ok &= expect(moffsDwordResult.completed() &&
+                     moffsDwordResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x12345678U,
+                 "A1 loads a dword and zero-extends EAX");
+
+    std::array<std::uint8_t, 10> movMoffsStoreQword{
+        0x48U, 0xA3U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x90U
+    };
+    for (std::size_t i = 0U; i < 8U; ++i)
+        movMoffsStoreQword[2U + i] =
+            static_cast<std::uint8_t>((moffsAddress + 8U) >> (i * 8U));
+    moffsState.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDDEEFF0011ULL;
+    const auto moffsQwordStoreResult = run64(movMoffsStoreQword, memory, moffsState);
+    std::uint64_t moffsQwordStored = 0U;
+    ok &= expect(moffsQwordStoreResult.completed() &&
+                     memory.read64(moffsAddress + 8U, moffsQwordStored) &&
+                     moffsQwordStored == 0xAABBCCDDEEFF0011ULL,
+                 "REX.W A3 stores the full RAX value to absolute memory");
+
+    constexpr std::array<std::uint8_t, 2> truncatedMoffs{0xA0U, 0x01U};
+    ok &= expect(run64(truncatedMoffs).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated MOV moffs address");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
