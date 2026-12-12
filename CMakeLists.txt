@@ -52,6 +52,8 @@ add_library(wincompat_core
     src/runtime/Win32EnvironmentApi.cpp
     src/cpu/X86Interpreter.cpp
     src/cpu/Memory32.cpp
+    src/cpu/Memory64.cpp
+    src/cpu/X64Interpreter.cpp
 )
 target_include_directories(wincompat_core PUBLIC include)
 
@@ -135,6 +137,10 @@ if(BUILD_TESTING)
 
     add_executable(wincompat_memory_tests tests/Memory32Tests.cpp)
     target_link_libraries(wincompat_memory_tests PRIVATE wincompat_core)
+    add_executable(wincompat_memory64_tests tests/Memory64Tests.cpp)
+    target_link_libraries(wincompat_memory64_tests PRIVATE wincompat_core)
+    add_executable(wincompat_x64_cpu_tests tests/X64InterpreterTests.cpp)
+    target_link_libraries(wincompat_x64_cpu_tests PRIVATE wincompat_core)
 
     add_executable(wincompat_cpu_memory_tests
         tests/CpuMemoryIntegrationTests.cpp)
@@ -144,7 +150,7 @@ if(BUILD_TESTING)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
-                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests wincompat_x64_cpu_state_tests wincompat_memory_tests
+                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests wincompat_x64_cpu_state_tests wincompat_memory_tests wincompat_memory64_tests wincompat_x64_cpu_tests
                        wincompat_cpu_memory_tests wincompat_win32_string_api_tests
                        wincompat_win32_console_api_tests wincompat_win32_environment_api_tests
                        wincompat_encoding_standalone_tests)
@@ -157,7 +163,7 @@ if(BUILD_TESTING)
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
                        wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests
                        wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests
-                       wincompat_x64_cpu_state_tests wincompat_memory_tests
+                       wincompat_x64_cpu_state_tests wincompat_memory_tests wincompat_memory64_tests wincompat_x64_cpu_tests
                        wincompat_cpu_memory_tests wincompat_win32_string_api_tests
                        wincompat_win32_console_api_tests wincompat_win32_environment_api_tests
                        wincompat_encoding_standalone_tests)
@@ -208,5 +214,7 @@ if(BUILD_TESTING)
     add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
     add_test(NAME wincompat_x64_cpu_state_tests COMMAND wincompat_x64_cpu_state_tests)
     add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
+    add_test(NAME wincompat_memory64_tests COMMAND wincompat_memory64_tests)
+    add_test(NAME wincompat_x64_cpu_tests COMMAND wincompat_x64_cpu_tests)
     add_test(NAME wincompat_cpu_memory_tests COMMAND wincompat_cpu_memory_tests)
 endif()

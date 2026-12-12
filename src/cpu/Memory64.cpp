@@ -1,0 +1,208 @@
+#include "wincompat/cpu/Memory64.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <utility>
+
+namespace wincompat::cpu {
+
+Memory64::Memory64(std::size_t capacityBytes)
+    : capacityBytes_(capacityBytes) {}
+
+bool Memory64::map(std::uint64_t base, std::uint64_t size,
+                   MemoryPermissions64 permissions) noexcept {
+    if (size == 0U || size > std::numeric_limits<std::uint64_t>::max() - base ||
+        size > static_cast<std::uint64_t>(capacityBytes_ - mappedBytes_)) {
+        return false;
+    }
+    const auto end = base + size;
+    for (const auto& region : regions_) {
+        const auto regionEnd = region.base +
+            static_cast<std::uint64_t>(region.bytes.size());
+        if (base < regionEnd && region.base < end) {
+            return false;
+        }
+    }
+    try {
+        Region region{};
+        region.base = base;
+        region.bytes.resize(static_cast<std::size_t>(size), 0U);
+        region.permissions = permissions;
+        regions_.push_back(std::move(region));
+    } catch (const std::bad_alloc&) {
+        return false;
+    } catch (const std::length_error&) {
+        return false;
+    }
+    mappedBytes_ += static_cast<std::size_t>(size);
+    return true;
+}
+
+bool Memory64::unmap(std::uint64_t base, std::uint64_t size) noexcept {
+    if (size == 0U) {
+        return false;
+    }
+    const auto found = std::find_if(regions_.begin(), regions_.end(),
+        [base, size](const Region& region) {
+            return region.base == base &&
+                static_cast<std::uint64_t>(region.bytes.size()) == size;
+        });
+    if (found == regions_.end()) {
+        return false;
+    }
+    mappedBytes_ -= found->bytes.size();
+    regions_.erase(found);
+    return true;
+}
+
+bool Memory64::protect(std::uint64_t base, std::uint64_t size,
+                       MemoryPermissions64 permissions) noexcept {
+    if (size == 0U) {
+        return false;
+    }
+    const auto found = std::find_if(regions_.begin(), regions_.end(),
+        [base, size](const Region& region) {
+            return region.base == base &&
+                static_cast<std::uint64_t>(region.bytes.size()) == size;
+        });
+    if (found == regions_.end()) {
+        return false;
+    }
+    found->permissions = permissions;
+    return true;
+}
+
+const Memory64::Region* Memory64::findRegion(std::uint64_t address) const noexcept {
+    for (const auto& region : regions_) {
+        const auto offset = address - region.base;
+        if (address >= region.base && offset < region.bytes.size()) {
+            return &region;
+        }
+    }
+    return nullptr;
+}
+
+Memory64::Region* Memory64::findRegion(std::uint64_t address) noexcept {
+    for (auto& region : regions_) {
+        const auto offset = address - region.base;
+        if (address >= region.base && offset < region.bytes.size()) {
+            return &region;
+        }
+    }
+    return nullptr;
+}
+
+bool Memory64::checkRange(std::uint64_t address, std::size_t length,
+                          bool read, bool write, bool execute) const noexcept {
+    if (length == 0U ||
+        static_cast<std::uint64_t>(length) >
+            std::numeric_limits<std::uint64_t>::max() - address) {
+        return false;
+    }
+    const auto end = address + static_cast<std::uint64_t>(length);
+    auto cursor = address;
+    while (cursor < end) {
+        const auto* region = findRegion(cursor);
+        if (region == nullptr ||
+            (read && !region->permissions.readable) ||
+            (write && !region->permissions.writable) ||
+            (execute && !region->permissions.executable)) {
+            return false;
+        }
+        const auto regionEnd = region->base +
+            static_cast<std::uint64_t>(region->bytes.size());
+        cursor = std::min(end, regionEnd);
+    }
+    return true;
+}
+
+bool Memory64::canRead(std::uint64_t address, std::size_t length) const noexcept {
+    return checkRange(address, length, true, false, false);
+}
+bool Memory64::canWrite(std::uint64_t address, std::size_t length) const noexcept {
+    return checkRange(address, length, false, true, false);
+}
+bool Memory64::canExecute(std::uint64_t address, std::size_t length) const noexcept {
+    return checkRange(address, length, false, false, true);
+}
+
+bool Memory64::readBytes(std::uint64_t address,
+                         std::span<std::uint8_t> destination) const noexcept {
+    if (destination.empty()) {
+        return true;
+    }
+    if (!canRead(address, destination.size())) {
+        return false;
+    }
+    std::size_t copied = 0U;
+    while (copied < destination.size()) {
+        const auto current = address + static_cast<std::uint64_t>(copied);
+        const auto* region = findRegion(current);
+        if (region == nullptr) {
+            return false;
+        }
+        const auto offset = static_cast<std::size_t>(current - region->base);
+        const auto count = std::min(destination.size() - copied,
+                                    region->bytes.size() - offset);
+        std::copy_n(region->bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                    count,
+                    destination.begin() + static_cast<std::ptrdiff_t>(copied));
+        copied += count;
+    }
+    return true;
+}
+
+bool Memory64::writeBytes(std::uint64_t address,
+                          std::span<const std::uint8_t> source) noexcept {
+    if (source.empty()) {
+        return true;
+    }
+    if (!canWrite(address, source.size())) {
+        return false;
+    }
+    std::size_t copied = 0U;
+    while (copied < source.size()) {
+        const auto current = address + static_cast<std::uint64_t>(copied);
+        auto* region = findRegion(current);
+        if (region == nullptr) {
+            return false;
+        }
+        const auto offset = static_cast<std::size_t>(current - region->base);
+        const auto count = std::min(source.size() - copied,
+                                    region->bytes.size() - offset);
+        std::copy_n(source.begin() + static_cast<std::ptrdiff_t>(copied),
+                    count,
+                    region->bytes.begin() + static_cast<std::ptrdiff_t>(offset));
+        copied += count;
+    }
+    return true;
+}
+
+bool Memory64::read64(std::uint64_t address, std::uint64_t& value) const noexcept {
+    std::uint8_t bytes[8]{};
+    if (!readBytes(address, bytes)) {
+        return false;
+    }
+    std::uint64_t result = 0U;
+    for (unsigned i = 0U; i < 8U; ++i) {
+        result |= static_cast<std::uint64_t>(bytes[i]) << (i * 8U);
+    }
+    value = result;
+    return true;
+}
+
+bool Memory64::write64(std::uint64_t address, std::uint64_t value) noexcept {
+    std::uint8_t bytes[8]{};
+    for (unsigned i = 0U; i < 8U; ++i) {
+        bytes[i] = static_cast<std::uint8_t>(value >> (i * 8U));
+    }
+    return writeBytes(address, bytes);
+}
+
+std::size_t Memory64::capacityBytes() const noexcept { return capacityBytes_; }
+std::size_t Memory64::mappedBytes() const noexcept { return mappedBytes_; }
+std::size_t Memory64::regionCount() const noexcept { return regions_.size(); }
+
+} // namespace wincompat::cpu
