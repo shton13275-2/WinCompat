@@ -389,7 +389,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "Unsupported two-byte x64 opcode");
             }
-        } else if (opcode == 0x63U && hasRex && (rex & 0x08U) != 0U) {
+        } else if (opcode == 0x63U) {
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
@@ -400,9 +400,14 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                   hasRex, source))
                 return failure(state, StopReason64::memoryFault, executed,
                                "MOVSXD source is unmapped or unreadable");
-            const auto result = static_cast<std::uint64_t>(
-                static_cast<std::int64_t>(static_cast<std::int32_t>(source)));
-            writeGprWidth(state, decoded.reg, result, true);
+            const bool destination64 = hasRex && (rex & 0x08U) != 0U;
+            const auto result = destination64
+                ? static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(static_cast<std::int32_t>(source)))
+                : source;
+            // Without REX.W, the r32 destination receives the low 32 bits;
+            // the architectural 32-bit write also clears the upper half.
+            writeGprWidth(state, decoded.reg, result, destination64);
             state.rip = static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0xFFU) {
             DecodedModRm decoded{};

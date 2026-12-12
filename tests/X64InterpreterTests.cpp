@@ -676,5 +676,35 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated MOV moffs address");
 
+    constexpr std::array<std::uint8_t, 3> movsxd32{
+        0x63U, 0xC1U, 0x90U // movsxd eax, ecx (32-bit destination form)
+    };
+    CpuState64 movsxd32State{};
+    movsxd32State.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDDEEFF0011ULL;
+    movsxd32State.registers[registerIndex(Register64::rcx)] =
+        0x1234567880000001ULL;
+    const auto movsxd32Result = run64(movsxd32, movsxd32State);
+    ok &= expect(movsxd32Result.completed() &&
+                     movsxd32Result.state.registers[registerIndex(Register64::rax)] ==
+                         0x0000000080000001ULL,
+                 "MOVSXD without REX.W writes the low dword and clears upper RAX");
+
+    constexpr std::array<std::uint8_t, 4> movsxd64{
+        0x48U, 0x63U, 0xC1U, 0x90U // movsxd rax, ecx
+    };
+    const auto movsxd64Result = run64(movsxd64, movsxd32State);
+    ok &= expect(movsxd64Result.completed() &&
+                     movsxd64Result.state.registers[registerIndex(Register64::rax)] ==
+                         0xFFFFFFFF80000001ULL,
+                 "REX.W MOVSXD sign-extends the source dword to 64 bits");
+
+    constexpr std::array<std::uint8_t, 3> truncatedMovsxd{
+        0x63U, 0xC1U
+    };
+    ok &= expect(run64(truncatedMovsxd).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated MOVSXD ModRM operand");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
