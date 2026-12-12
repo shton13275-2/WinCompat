@@ -307,6 +307,27 @@ int main() {
     }
 
     {
+        // The metadata parser recognizes PE32+, but the 32-bit mapper must
+        // reject it before reserving any guest address-space regions.
+        auto file = makePE32();
+        writeU16(file, kPeOffset + 4U, 0x8664U);
+        writeU16(file, kOptionalOffset, 0x020BU);
+
+        const auto inspected = wincompat::pe::inspect(file);
+        ok &= expect(inspected.valid &&
+                         inspected.architecture == wincompat::pe::Architecture::x64,
+                     "identifies an AMD64 PE32+ image without treating it as x86");
+
+        wincompat::cpu::Memory32 memory(0x4000U);
+        const auto loaded = wincompat::pe::loadPE32(file, memory);
+        ok &= expect(!loaded.valid,
+                     "does not pass a PE32+ image to the PE32 address-space mapper");
+        ok &= expect(memory.mappedBytes() == 0U &&
+                         memory.regionCount() == 0U,
+                     "rejects PE32+ before changing the 32-bit guest memory map");
+    }
+
+    {
         const std::vector<std::uint8_t> invalidFile{0U, 1U, 2U, 3U};
         wincompat::cpu::Memory32 memory(0x4000U);
         const auto loaded = wincompat::pe::loadPE32(invalidFile, memory);
