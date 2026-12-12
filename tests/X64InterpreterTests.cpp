@@ -236,8 +236,8 @@ int main() {
         0xFFU, 0x10U, 0x90U // call qword ptr [rax]
     };
     constexpr std::uint64_t targetSlot = dataBase + 128U;
-    ok &= expect(memory.map(targetSlot, 8U),
-                 "maps storage for indirect memory target");
+    ok &= expect(memory.canWrite(targetSlot, 8U),
+                 "uses mapped storage for indirect memory target");
     ok &= expect(memory.write64(targetSlot, 2U),
                  "stores the indirect memory call target");
     CpuState64 indirectMemoryState{};
