@@ -816,5 +816,107 @@ int main() {
                      qwordArithmeticAfter == 3U,
                  "REX.W memory ADD reads and writes the full qword operand");
 
+    constexpr std::array<std::uint8_t, 4> addImm8SignExtended{
+        0x83U, 0xC0U, 0xFFU, 0x90U // add eax, -1
+    };
+    CpuState64 immediateState{};
+    immediateState.registers[registerIndex(Register64::rax)] = 1U;
+    const auto addImm8Result = run64(addImm8SignExtended, immediateState);
+    ok &= expect(addImm8Result.completed() &&
+                     addImm8Result.state.registers[registerIndex(Register64::rax)] == 0U &&
+                     (addImm8Result.state.rflags & flags64::zero) != 0U &&
+                     (addImm8Result.state.rflags & flags64::carry) != 0U,
+                 "83 sign-extends imm8 and performs a 32-bit ADD");
+
+    constexpr std::array<std::uint8_t, 8> addImm32SignExtendedQword{
+        0x48U, 0x81U, 0xC0U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x90U
+    };
+    immediateState.registers[registerIndex(Register64::rax)] = 1U;
+    const auto addImm32QwordResult = run64(addImm32SignExtendedQword,
+                                           immediateState);
+    ok &= expect(addImm32QwordResult.completed() &&
+                     addImm32QwordResult.state.registers[registerIndex(Register64::rax)] == 0U &&
+                     (addImm32QwordResult.state.rflags & flags64::zero) != 0U,
+                 "REX.W 81 sign-extends imm32 to a qword");
+
+    constexpr std::array<std::uint8_t, 5> subImm32{
+        0x81U, 0xE8U, 0x34U, 0x12U, 0x00U // sub eax, 0x1234
+    };
+    immediateState.registers[registerIndex(Register64::rax)] = 0x1234U;
+    const auto subImm32Result = run64(subImm32, immediateState);
+    ok &= expect(subImm32Result.completed() &&
+                     subImm32Result.state.registers[registerIndex(Register64::rax)] == 0U &&
+                     (subImm32Result.state.rflags & flags64::zero) != 0U,
+                 "81 SUB applies a full-width immediate");
+
+    constexpr std::array<std::uint8_t, 4> xorImm8{
+        0x80U, 0xF0U, 0x0FU, 0x90U // xor al, 0x0f
+    };
+    immediateState.registers[registerIndex(Register64::rax)] = 0x112233445566770FU;
+    const auto xorImm8Result = run64(xorImm8, immediateState);
+    ok &= expect(xorImm8Result.completed() &&
+                     xorImm8Result.state.registers[registerIndex(Register64::rax)] ==
+                         0x1122334455667700ULL,
+                 "80 XOR immediate updates only the low byte");
+
+    constexpr std::array<std::uint8_t, 6> addImm16{
+        0x66U, 0x81U, 0xC0U, 0xFFU, 0xFFU, 0x90U // add ax, 0xffff
+    };
+    immediateState.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDDEEFF0001ULL;
+    const auto addImm16Result = run64(addImm16, immediateState);
+    ok &= expect(addImm16Result.completed() &&
+                     addImm16Result.state.registers[registerIndex(Register64::rax)] ==
+                         0xAABBCCDDEEFF0000ULL &&
+                     (addImm16Result.state.rflags & flags64::carry) != 0U,
+                 "66 81 performs a 16-bit ADD and preserves upper register bits");
+
+    constexpr std::array<std::uint8_t, 4> cmpImm8{
+        0x83U, 0xF8U, 0x01U, 0x90U // cmp eax, 1
+    };
+    immediateState.registers[registerIndex(Register64::rax)] = 1U;
+    const auto cmpImm8Result = run64(cmpImm8, immediateState);
+    ok &= expect(cmpImm8Result.completed() &&
+                     cmpImm8Result.state.registers[registerIndex(Register64::rax)] == 1U &&
+                     (cmpImm8Result.state.rflags & flags64::zero) != 0U,
+                 "83 CMP updates flags without modifying its destination");
+
+    constexpr std::array<std::uint8_t, 4> addImmMemory{
+        0x83U, 0x03U, 0x01U, 0x90U // add dword ptr [rbx], 1
+    };
+    constexpr std::uint64_t immediateMemoryAddress = dataBase + 176U;
+    constexpr std::array<std::uint8_t, 4> immediateMemoryInitial{
+        0xFFU, 0x00U, 0x00U, 0x00U
+    };
+    ok &= expect(memory.writeBytes(immediateMemoryAddress,
+                                   immediateMemoryInitial),
+                 "initializes an immediate arithmetic memory destination");
+    CpuState64 immediateMemoryState{};
+    immediateMemoryState.registers[registerIndex(Register64::rbx)] =
+        immediateMemoryAddress;
+    const auto addImmMemoryResult = run64(addImmMemory, memory,
+                                          immediateMemoryState);
+    std::array<std::uint8_t, 4> immediateMemoryAfter{};
+    ok &= expect(addImmMemoryResult.completed() &&
+                     memory.readBytes(immediateMemoryAddress,
+                                      immediateMemoryAfter) &&
+                     immediateMemoryAfter ==
+                         std::array<std::uint8_t, 4>{0x00U, 0x01U, 0x00U, 0x00U},
+                 "83 immediate ADD updates exactly four memory bytes");
+
+    constexpr std::array<std::uint8_t, 2> truncatedArithmeticImmediate{
+        0x83U, 0xC0U
+    };
+    ok &= expect(run64(truncatedArithmeticImmediate).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated arithmetic immediate");
+
+    constexpr std::array<std::uint8_t, 3> unsupportedAdcImmediate{
+        0x83U, 0xD0U, 0x01U // adc eax, 1
+    };
+    ok &= expect(run64(unsupportedAdcImmediate).reason ==
+                     StopReason64::invalidOpcode,
+                 "rejects ADC until carry-in semantics are implemented");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
