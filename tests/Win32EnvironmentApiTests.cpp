@@ -1,0 +1,162 @@
+#include "wincompat/runtime/Win32EnvironmentApi.hpp"
+#include "Harness.hpp"
+
+#include <cstdint>
+#include <string>
+
+using namespace harness;
+
+int main() {
+    Fixture fixture;
+    wincompat::runtime::Win32EnvironmentStore store;
+    store.applyDefaults();
+    const std::uint32_t thunkBase = 0x6F200000U;
+
+    const auto installed = wincompat::runtime::registerEnvironmentWin32Apis(
+        fixture.registry, fixture.dispatcher, fixture.memory, fixture.environment,
+        store, thunkBase);
+    check(installed.success, "environment APIs install");
+    check(installed.apiCount == 8U, "eight environment APIs installed");
+
+    std::uint32_t result = 0U;
+
+    // Defaults are present and case insensitive.
+    const std::uint32_t nameA = fixture.writeAnsi(Fixture::kBufferA, "PATH");
+    const std::uint32_t nameLower = fixture.writeAnsi(Fixture::kBufferB, "windir");
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableA",
+                         {nameA, Fixture::kBufferC, 64U}, result),
+          "GetEnvironmentVariableA runs");
+    check(result == 30U, "PATH length excluding terminator");
+    check(fixture.readAnsi(Fixture::kBufferC, 32U) ==
+              "C:\\Windows\\System32;C:\\Windows",
+          "PATH value");
+
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableA",
+                         {nameLower, Fixture::kBufferC, 64U}, result),
+          "lower-case lookup runs");
+    check(fixture.readAnsi(Fixture::kBufferC, 16U) == "C:\\Windows", "WINDIR value");
+
+    // Size query with a null buffer reports the size including the terminator.
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableA", {nameA, 0U, 0U}, result),
+          "size query runs");
+    check(result == 31U, "size query includes terminator");
+
+    // Missing variables report ERROR_ENVVAR_NOT_FOUND.
+    const std::uint32_t missing = fixture.writeAnsi(Fixture::kBufferA, "NOPE_NOT_SET");
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableA", {missing, 0U, 0U}, result),
+          "missing lookup runs");
+    check(result == 0U && fixture.environment.lastError() == 203U,
+          "missing sets error 203");
+
+    // Set then get round trip.
+    const std::uint32_t setName = fixture.writeAnsi(Fixture::kBufferA, "WINCOMPAT_TEST");
+    const std::uint32_t setValue = fixture.writeAnsi(Fixture::kBufferB, "hello world");
+    fixture.reset();
+    check(fixture.invoke("SetEnvironmentVariableA", {setName, setValue}, result),
+          "SetEnvironmentVariableA runs");
+    check(result == 1U, "set succeeds");
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableA", {setName, Fixture::kBufferC, 32U},
+                         result),
+          "get after set runs");
+    check(fixture.readAnsi(Fixture::kBufferC, 16U) == "hello world", "value round trip");
+    check(*store.find("wincompat_test") == "hello world", "stored case insensitively");
+
+    // Deleting is idempotent and succeeds.
+    fixture.reset();
+    check(fixture.invoke("SetEnvironmentVariableA", {setName, 0U}, result),
+          "delete runs");
+    check(result == 1U, "delete succeeds");
+    check(store.find("WINCOMPAT_TEST") == nullptr, "variable removed");
+    fixture.reset();
+    check(fixture.invoke("SetEnvironmentVariableA", {setName, 0U}, result),
+          "second delete runs");
+    check(result == 1U, "second delete is idempotent");
+
+    // '=' in a name is rejected, as Windows does.
+    const std::uint32_t badName = fixture.writeAnsi(Fixture::kBufferA, "A=B");
+    fixture.reset();
+    check(fixture.invoke("SetEnvironmentVariableA", {badName, setValue}, result),
+          "invalid name runs");
+    check(result == 0U && fixture.environment.lastError() == 87U,
+          "invalid name sets error 87");
+
+    // Wide variant reads the same store.
+    const std::uint32_t wideName =
+        fixture.writeWide(Fixture::kBufferA, "PATH");
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableW",
+                         {wideName, Fixture::kBufferC, 64U}, result),
+          "GetEnvironmentVariableW runs");
+    check(result == 30U, "wide PATH length");
+    check(fixture.readWideAscii(Fixture::kBufferC, 32U).rfind("C:\\Windows", 0) == 0U,
+          "wide PATH value");
+
+    // GetCommandLineA returns a stable pointer into the scratch block.
+    fixture.reset();
+    check(fixture.invoke("GetCommandLineA", {}, result), "GetCommandLineA runs");
+    const std::uint32_t commandLineAddress = result;
+    check(commandLineAddress != 0U, "command line address is non-null");
+    check(fixture.readAnsi(commandLineAddress, 64U) == store.commandLine,
+          "command line text");
+    fixture.reset();
+    check(fixture.invoke("GetCommandLineA", {}, result), "second GetCommandLineA runs");
+    check(result == commandLineAddress, "command line pointer is stable");
+
+    // Current directory: default, set, relative resolution, query.
+    fixture.reset();
+    check(fixture.invoke("GetCurrentDirectoryA", {64U, Fixture::kBufferC}, result),
+          "GetCurrentDirectoryA runs");
+    check(fixture.readAnsi(Fixture::kBufferC, 16U) == "C:\\", "default directory");
+
+    const std::uint32_t newDir = fixture.writeAnsi(Fixture::kBufferA, "C:\\Games");
+    fixture.reset();
+    check(fixture.invoke("SetCurrentDirectoryA", {newDir}, result),
+          "SetCurrentDirectoryA runs");
+    check(result == 1U && store.currentDirectory == "C:\\Games", "directory changed");
+
+    const std::uint32_t relative = fixture.writeAnsi(Fixture::kBufferB, "Saves");
+    fixture.reset();
+    check(fixture.invoke("SetCurrentDirectoryA", {relative}, result),
+          "relative set runs");
+    check(store.currentDirectory == "C:\\Games\\Saves", "relative path resolved");
+
+    fixture.reset();
+    check(fixture.invoke("GetCurrentDirectoryA", {0U, 0U}, result), "size query runs");
+    check(result == 15U, "size includes terminator");
+
+    // ExpandEnvironmentStringsA resolves %, keeps unknown names, folds %%.
+    const std::uint32_t expandSource =
+        fixture.writeAnsi(Fixture::kBufferA, "%WINDIR%\\%NOPE%\\%%x");
+    fixture.reset();
+    check(fixture.invoke("ExpandEnvironmentStringsA",
+                         {expandSource, Fixture::kBufferC, 128U}, result),
+          "ExpandEnvironmentStringsA runs");
+    const std::string expanded = fixture.readAnsi(Fixture::kBufferC, 128U);
+    check(expanded == "C:\\Windows\\%NOPE%\\%x", "expansion result");
+
+    fixture.reset();
+    check(fixture.invoke("ExpandEnvironmentStringsA", {expandSource, 0U, 0U}, result),
+          "expansion size query runs");
+    check(result == static_cast<std::uint32_t>(expanded.size()) + 1U,
+          "expansion size includes terminator");
+
+    // kernelbase mirroring.
+    fixture.reset();
+    const std::uint32_t freshPath = fixture.writeAnsi(Fixture::kBufferA, "PATH");
+    check(fixture.invokeKernelbase("GetEnvironmentVariableA",
+                                   {freshPath, Fixture::kBufferC, 64U}, result),
+          "kernelbase environment resolves");
+    check(result == 30U, "kernelbase returns same length");
+
+    const auto again = wincompat::runtime::registerEnvironmentWin32Apis(
+        fixture.registry, fixture.dispatcher, fixture.memory, fixture.environment,
+        store, thunkBase + 0x100U);
+    check(!again.success, "duplicate environment install is rejected");
+
+    return finish("Environment Win32 API tests");
+}

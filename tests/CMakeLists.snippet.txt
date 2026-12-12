@@ -1,0 +1,18 @@
+# tests/ 配下にサブ CMakeLists.txt を置いている場合の追記分。
+# tests/mock/ はサンドボックス検証専用で、リポジトリのビルドには含めないこと。
+# リポジトリ内では本物の wincompat_core にリンクするため、
+# tests/mock/WinCompatMock.hpp と tests/mock/wincompat/** はコピーしない。
+
+set(WINCOMPAT_NEW_TEST_TARGETS
+    wincompat_win32_string_api_tests
+    wincompat_win32_console_api_tests
+    wincompat_win32_environment_api_tests
+)
+
+foreach(target IN LISTS WINCOMPAT_NEW_TEST_TARGETS)
+    add_executable(${target} ${target}.cpp)
+    target_link_libraries(${target} PRIVATE wincompat_core)
+    add_test(NAME ${target} COMMAND ${target})
+endforeach()
+# 注: 上記は target 名 = ソース名に揃えた場合の短縮形。
+# 実際は CMakeLists.patch.txt の明示的な定義を使ってください。
