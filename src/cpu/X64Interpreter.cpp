@@ -243,6 +243,46 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                executed, "Truncated REX-prefixed instruction");
         }
         const auto opcode = code[cursor++];
+        if (!hasRex && opcode == 0xE8U) {
+            if (!hasRange(code, cursor, 4U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated relative CALL displacement");
+            const auto displacement =
+                static_cast<std::int32_t>(readU32(code, cursor));
+            const auto returnAddress = cursor + 4U;
+            std::uint64_t target = 0U;
+            if (!relativeTarget(returnAddress, displacement, code.size(), target))
+                return failure(state, StopReason64::invalidBranchTarget,
+                               executed, "Relative CALL target is outside the code buffer");
+            const auto stackPointer = registerIndex(Register64::rsp);
+            if (state.registers[stackPointer] < 8U)
+                return failure(state, StopReason64::memoryFault, executed,
+                               "CALL would underflow the guest stack pointer");
+            const auto newStackPointer = state.registers[stackPointer] - 8U;
+            if (memory == nullptr ||
+                !memory->write64(newStackPointer,
+                                 static_cast<std::uint64_t>(returnAddress)))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "CALL return address stack slot is unmapped or not writable");
+            state.registers[stackPointer] = newStackPointer;
+            state.rip = target;
+        } else if (!hasRex && opcode == 0xC3U) {
+            const auto stackPointer = registerIndex(Register64::rsp);
+            if (state.registers[stackPointer] >
+                std::numeric_limits<std::uint64_t>::max() - 8U)
+                return failure(state, StopReason64::memoryFault, executed,
+                               "RET would overflow the guest stack pointer");
+            std::uint64_t returnAddress = 0U;
+            if (memory == nullptr ||
+                !memory->read64(state.registers[stackPointer], returnAddress))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "RET return address is unmapped or not readable");
+            if (returnAddress > static_cast<std::uint64_t>(code.size()))
+                return failure(state, StopReason64::invalidBranchTarget, executed,
+                               "RET target is outside the code buffer");
+            state.registers[stackPointer] += 8U;
+            state.rip = returnAddress;
+        } else if (!hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
         if (!hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
             const bool isPop = opcode >= 0x58U;
             const auto rawRegister = static_cast<std::size_t>(
