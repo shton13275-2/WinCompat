@@ -163,7 +163,7 @@ if(BUILD_TESTING)
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
                        wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests
                        wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests
-                       wincompat_x64_cpu_state_tests wincompat_memory_tests wincompat_memory64_tests
+                       wincompat_x64_cpu_state_tests wincompat_memory_tests wincompat_memory64_tests wincompat_x64_cpu_tests
                        wincompat_cpu_memory_tests wincompat_win32_string_api_tests
                        wincompat_win32_console_api_tests wincompat_win32_environment_api_tests
                        wincompat_encoding_standalone_tests)
