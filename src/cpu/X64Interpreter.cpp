@@ -283,7 +283,6 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             state.registers[stackPointer] += 8U;
             state.rip = returnAddress;
         } else if (!hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
-        if (!hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
             const bool isPop = opcode >= 0x58U;
             const auto rawRegister = static_cast<std::size_t>(
                 isPop ? opcode - 0x58U : opcode - 0x50U);
