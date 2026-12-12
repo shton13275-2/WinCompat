@@ -90,7 +90,7 @@ int main() {
                          result),
           "WriteConsoleW runs");
     check(result == 1U, "WriteConsoleW succeeds");
-    check(textOf(console.standardOutput) == std::string("Hello\\n\\xC3\\xA9Hi"), "UTF-8 appended");
+    check(textOf(console.standardOutput) == std::string("Hello\n\xC3\xA9Hi"), "UTF-8 appended");
     check(fixture.memory.read32(Fixture::kBufferC, written), "wide count readable");
     check(written == 2U, "chars written counts UTF-16 units");
 
