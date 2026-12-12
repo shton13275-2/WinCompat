@@ -813,6 +813,88 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                "LEA requires a memory addressing form");
             state.registers[decoded.reg] = decoded.rm.address;
             state.rip = static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode == 0x80U || opcode == 0x81U || opcode == 0x83U) {
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+
+            const std::size_t width = opcode == 0x80U ? 1U :
+                ((hasRex && (rex & 0x08U) != 0U) ? 8U :
+                 (operandSize16 ? 2U : 4U));
+            const std::size_t immediateWidth =
+                (opcode == 0x80U || opcode == 0x83U) ? 1U :
+                (width == 2U ? 2U : 4U);
+            if (!hasRange(code, decoded.next, immediateWidth))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated arithmetic immediate");
+
+            std::uint64_t immediateValue = immediateWidth == 1U
+                ? static_cast<std::uint64_t>(code[decoded.next])
+                : immediateWidth == 2U
+                    ? static_cast<std::uint64_t>(readU16(code, decoded.next))
+                    : static_cast<std::uint64_t>(readU32(code, decoded.next));
+            if (opcode == 0x83U ||
+                (opcode == 0x81U && width == 8U))
+                immediateValue = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(
+                        immediateWidth == 1U
+                            ? static_cast<std::int8_t>(immediateValue)
+                            : static_cast<std::int32_t>(immediateValue)));
+
+            const auto operation = decoded.reg & 7U;
+            if (operation == 2U || operation == 3U)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "ADC/SBB immediate group is not implemented");
+            if (operation != 0U && operation != 1U && operation != 4U &&
+                operation != 5U && operation != 6U && operation != 7U)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported arithmetic immediate group");
+
+            std::uint64_t left = 0U;
+            if (!readOperandWidth(decoded.rm, state, memory, width,
+                                  hasRex, left))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "Arithmetic immediate destination is unreadable");
+            const auto mask = widthMask(width);
+            left &= mask;
+            const auto right = immediateValue & mask;
+            std::uint64_t result = 0U;
+            bool shouldWrite = operation != 7U;
+            switch (operation) {
+            case 0U: // ADD
+                result = (left + right) & mask;
+                updateWidthAddFlags(state, left, right, left + right, width);
+                break;
+            case 1U: // OR
+                result = left | right;
+                updateWidthLogicFlags(state, result, width);
+                break;
+            case 4U: // AND
+                result = left & right;
+                updateWidthLogicFlags(state, result, width);
+                break;
+            case 5U: // SUB
+            case 7U: // CMP
+                result = (left - right) & mask;
+                updateWidthSubFlags(state, left, right, result, width);
+                break;
+            case 6U: // XOR
+                result = left ^ right;
+                updateWidthLogicFlags(state, result, width);
+                break;
+            default:
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported arithmetic immediate group");
+            }
+            if (shouldWrite &&
+                !writeOperandWidth(decoded.rm, state, memory, width,
+                                   hasRex, result))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "Arithmetic immediate destination is not writable");
+            state.rip = static_cast<std::uint64_t>(
+                decoded.next + immediateWidth);
         } else if (
             (opcode == 0x00U || opcode == 0x01U || opcode == 0x02U ||
              opcode == 0x03U || opcode == 0x08U || opcode == 0x09U ||
