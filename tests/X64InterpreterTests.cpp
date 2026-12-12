@@ -545,5 +545,65 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated operand-size prefix");
 
+    constexpr std::array<std::uint8_t, 3> movC6Register{
+        0xC6U, 0xC0U, 0x7FU // mov al, 0x7f
+    };
+    CpuState64 movImmediateRmState{};
+    movImmediateRmState.registers[registerIndex(Register64::rax)] =
+        0x1122334455667788ULL;
+    const auto movC6RegisterResult = run64(movC6Register, movImmediateRmState);
+    ok &= expect(movC6RegisterResult.completed() &&
+                     movC6RegisterResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x112233445566777FULL,
+                 "C6 MOV writes an immediate byte and preserves upper register bits");
+
+    constexpr std::array<std::uint8_t, 5> movC7WordRegister{
+        0x66U, 0xC7U, 0xC0U, 0x34U, 0x12U // mov ax, 0x1234
+    };
+    const auto movC7WordResult = run64(movC7WordRegister, movImmediateRmState);
+    ok &= expect(movC7WordResult.completed() &&
+                     movC7WordResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x1122334455661234ULL,
+                 "0x66 C7 MOV writes a 16-bit immediate");
+
+    constexpr std::array<std::uint8_t, 6> movC7DwordMemory{
+        0xC7U, 0x03U, 0x78U, 0x56U, 0x34U, 0x12U // mov dword ptr [rbx], 0x12345678
+    };
+    constexpr std::uint64_t movImmediateAddress = narrowBase + 48U;
+    CpuState64 movC7MemoryState{};
+    movC7MemoryState.registers[registerIndex(Register64::rbx)] =
+        movImmediateAddress;
+    const auto movC7MemoryResult = run64(movC7DwordMemory, memory, movC7MemoryState);
+    std::array<std::uint8_t, 4> movC7Stored{};
+    ok &= expect(movC7MemoryResult.completed() &&
+                     memory.readBytes(movImmediateAddress, movC7Stored) &&
+                     movC7Stored == std::array<std::uint8_t, 4>{
+                         0x78U, 0x56U, 0x34U, 0x12U},
+                 "C7 MOV writes exactly four immediate bytes to memory");
+
+    constexpr std::array<std::uint8_t, 7> movC7QwordSignExtend{
+        0x48U, 0xC7U, 0xC0U, 0xFFU, 0xFFU, 0xFFU, 0xFFU
+    };
+    const auto movC7QwordResult = run64(movC7QwordSignExtend, movImmediateRmState);
+    ok &= expect(movC7QwordResult.completed() &&
+                     movC7QwordResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xFFFFFFFFFFFFFFFFULL,
+                 "REX.W C7 sign-extends its 32-bit immediate to 64 bits");
+
+    constexpr std::array<std::uint8_t, 3> truncatedMovC6{
+        0xC6U, 0xC0U, 0x01U
+    };
+    ok &= expect(run64(std::span<const std::uint8_t>(
+                         truncatedMovC6.data(), 2U)).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated C6 immediate");
+
+    constexpr std::array<std::uint8_t, 3> invalidMovC7Group{
+        0xC7U, 0xC8U, 0x00U
+    };
+    ok &= expect(run64(invalidMovC7Group).reason ==
+                     StopReason64::invalidOpcode,
+                 "rejects unsupported C7 ModRM extensions");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
