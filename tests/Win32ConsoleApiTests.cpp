@@ -90,9 +90,13 @@ int main() {
           "WriteConsoleW CJK runs");
     check(result == 1U, "CJK write succeeds");
     check(console.standardOutput.size() == 6U + 2U + 3U, "three UTF-8 bytes appended");
-    check(console.standardOutput[8] == 0xE4U && console.standardOutput[9] == 0xB8U &&
-              console.standardOutput[10] == 0xADU,
-          "UTF-8 encoding of U+4E2D");
+    if (console.standardOutput.size() >= 11U) {
+        check(console.standardOutput[8] == 0xE4U && console.standardOutput[9] == 0xB8U &&
+                  console.standardOutput[10] == 0xADU,
+              "UTF-8 encoding of U+4E2D");
+    } else {
+        check(false, "UTF-8 encoding bytes are available");
+    }
 
     // A stale handle is rejected rather than silently dropping output.
     console.clear();
