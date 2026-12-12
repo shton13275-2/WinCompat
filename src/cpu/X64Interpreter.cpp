@@ -284,10 +284,26 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated two-byte x64 opcode");
             const auto secondOpcode = code[cursor++];
-            if (secondOpcode != 0xB6U && secondOpcode != 0xB7U &&
-                secondOpcode != 0xBEU && secondOpcode != 0xBFU)
-                return failure(state, StopReason64::invalidOpcode, executed,
-                               "Unsupported two-byte x64 opcode");
+            if (secondOpcode >= 0x80U && secondOpcode <= 0x8FU) {
+                if (!hasRange(code, cursor, 4U))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, "Truncated near conditional branch");
+                const auto displacement =
+                    static_cast<std::int32_t>(readU32(code, cursor));
+                cursor += 4U;
+                const auto next = cursor;
+                if (conditionMet(static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                                 state.rflags)) {
+                    std::uint64_t target = 0U;
+                    if (!relativeTarget(next, displacement, code.size(), target))
+                        return failure(state, StopReason64::invalidBranchTarget,
+                                       executed, "Near conditional branch target is outside code");
+                    state.rip = target;
+                } else {
+                    state.rip = static_cast<std::uint64_t>(next);
+                }
+            } else if (secondOpcode == 0xB6U || secondOpcode == 0xB7U ||
+                       secondOpcode == 0xBEU || secondOpcode == 0xBFU) {
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
@@ -313,6 +329,10 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             }
             writeGprWidth(state, decoded.reg, result, destination64);
             state.rip = static_cast<std::uint64_t>(decoded.next);
+            } else {
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported two-byte x64 opcode");
+            }
         } else if (opcode == 0x63U && hasRex && (rex & 0x08U) != 0U) {
             DecodedModRm decoded{};
             std::string decodeError;
