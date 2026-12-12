@@ -291,5 +291,77 @@ int main() {
     ok &= expect(run64(leaRegisterInvalid).reason == StopReason64::invalidOpcode,
                  "LEA rejects register-direct ModRM form");
 
+    constexpr std::uint64_t narrowBase = dataBase + 160U;
+    const std::array<std::uint8_t, 4> narrowBytes{0xFEU, 0xFFU, 0xFFU, 0xFFU};
+    ok &= expect(memory.writeBytes(narrowBase, narrowBytes),
+                 "prepares byte, word, and dword sign-extension sources");
+
+    constexpr std::array<std::uint8_t, 3> movzxEaxByte{
+        0x0FU, 0xB6U, 0x03U // movzx eax, byte ptr [rbx]
+    };
+    CpuState64 movzxState{};
+    movzxState.registers[registerIndex(Register64::rbx)] = narrowBase;
+    movzxState.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDDEEFF0011ULL;
+    const auto movzxResult = run64(movzxEaxByte, memory, movzxState);
+    ok &= expect(movzxResult.completed() &&
+                     movzxResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xFEU,
+                 "MOVZX byte to EAX zero-extends through the upper 32 bits");
+
+    constexpr std::array<std::uint8_t, 3> movsxEcxByte{
+        0x0FU, 0xBEU, 0x0BU // movsx ecx, byte ptr [rbx]
+    };
+    const auto movsx32Result = run64(movsxEcxByte, memory, movzxState);
+    ok &= expect(movsx32Result.completed() &&
+                     movsx32Result.state.registers[registerIndex(Register64::rcx)] ==
+                         0x00000000FFFFFFFEULL,
+                 "MOVSX to a 32-bit register sign-extends then zeroes the upper half");
+
+    constexpr std::array<std::uint8_t, 4> movsxR9Word{
+        0x4CU, 0x0FU, 0xBFU, 0x08U // movsx r9, word ptr [rax]
+    };
+    CpuState64 movsx64State{};
+    movsx64State.registers[registerIndex(Register64::rax)] = narrowBase;
+    const auto movsx64Result = run64(movsxR9Word, memory, movsx64State);
+    ok &= expect(movsx64Result.completed() &&
+                     movsx64Result.state.registers[registerIndex(Register64::r9)] ==
+                         0xFFFFFFFFFFFFFFFEULL,
+                 "MOVSX word to a 64-bit register sign-extends to 64 bits");
+
+    constexpr std::array<std::uint8_t, 3> movsxdR10{
+        0x4CU, 0x63U, 0x10U // movsxd r10, dword ptr [rax]
+    };
+    const auto movsxdResult = run64(movsxdR10, memory, movsx64State);
+    ok &= expect(movsxdResult.completed() &&
+                     movsxdResult.state.registers[registerIndex(Register64::r10)] ==
+                         0xFFFFFFFFFFFFFFFEULL,
+                 "MOVSXD sign-extends a 32-bit memory operand to 64 bits");
+
+    constexpr std::array<std::uint8_t, 3> movzxAh{
+        0x0FU, 0xB6U, 0xC4U // movzx eax, ah
+    };
+    CpuState64 highByteState{};
+    highByteState.registers[registerIndex(Register64::rax)] = 0x1234U;
+    const auto highByteResult = run64(movzxAh, highByteState);
+    ok &= expect(highByteResult.completed() &&
+                     highByteResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x12U,
+                 "legacy byte-register encoding reads AH without a REX prefix");
+
+    constexpr std::array<std::uint8_t, 1> truncatedTwoByte{0x0FU};
+    ok &= expect(run64(truncatedTwoByte).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated two-byte opcode");
+
+    constexpr std::array<std::uint8_t, 4> movzxOutOfBounds{
+        0x0FU, 0xB6U, 0x03U, 0x90U
+    };
+    CpuState64 outOfBoundsState{};
+    outOfBoundsState.registers[registerIndex(Register64::rbx)] = dataBase + 256U;
+    ok &= expect(run64(movzxOutOfBounds, memory, outOfBoundsState).reason ==
+                     StopReason64::memoryFault,
+                 "MOVZX reads only its byte width and faults beyond mapped memory");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
