@@ -124,7 +124,7 @@ int main() {
                  "short JNZ falls through when ZF is set");
 
     constexpr std::array<std::uint8_t, 7> nearJz{
-        0x0FU, 0x84U, 0x01U, 0x00U, 0x00U, 0x00U, 0x90U
+        0x0FU, 0x84U, 0x00U, 0x00U, 0x00U, 0x00U, 0x90U
     };
     const auto nearJzResult = run64(nearJz, zeroState);
     ok &= expect(nearJzResult.completed() && nearJzResult.instructionsExecuted == 2U,
