@@ -768,5 +768,31 @@ int main() {
                      (cmp8Result.state.rflags & flags64::zero) != 0U,
                  "8-bit CMP updates flags without modifying registers");
 
+    constexpr std::uint64_t arithmeticMemoryAddress = dataBase + 128U;
+    std::array<std::uint8_t, 8> arithmeticMemoryBytes{
+        0x01U, 0x00U, 0x00U, 0x00U, 0xA5U, 0x5AU, 0xC3U, 0x3CU
+    };
+    ok &= expect(memory.writeBytes(arithmeticMemoryAddress,
+                                   arithmeticMemoryBytes),
+                 "initializes a bounded dword arithmetic memory operand");
+    constexpr std::array<std::uint8_t, 3> addDwordMemory{
+        0x01U, 0x0BU, 0x90U // add dword ptr [rbx], ecx
+    };
+    CpuState64 arithmeticMemoryState{};
+    arithmeticMemoryState.registers[registerIndex(Register64::rbx)] =
+        arithmeticMemoryAddress;
+    arithmeticMemoryState.registers[registerIndex(Register64::rcx)] = 2U;
+    const auto addMemoryResult = run64(addDwordMemory, memory,
+                                       arithmeticMemoryState);
+    std::array<std::uint8_t, 8> arithmeticMemoryAfter{};
+    ok &= expect(addMemoryResult.completed() &&
+                     memory.readBytes(arithmeticMemoryAddress,
+                                      arithmeticMemoryAfter) &&
+                     arithmeticMemoryAfter ==
+                         std::array<std::uint8_t, 8>{
+                             0x03U, 0x00U, 0x00U, 0x00U,
+                             0xA5U, 0x5AU, 0xC3U, 0x3CU},
+                 "dword memory ADD writes exactly four bytes");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
