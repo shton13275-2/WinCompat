@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace wincompat::cpu {
 namespace {
@@ -242,7 +243,71 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                executed, "Truncated REX-prefixed instruction");
         }
         const auto opcode = code[cursor++];
-        if (!hasRex && (opcode == 0xEBU || opcode == 0xE9U)) {
+        if (!hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
+            const bool isPop = opcode >= 0x58U;
+            const auto rawRegister = static_cast<std::size_t>(
+                isPop ? opcode - 0x58U : opcode - 0x50U);
+            const auto reg = rawRegister;
+            const auto stackPointer = registerIndex(Register64::rsp);
+            if (!isPop) {
+                if (state.registers[stackPointer] < 8U)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "PUSH would underflow the guest stack pointer");
+                const auto newStackPointer = state.registers[stackPointer] - 8U;
+                const auto value = state.registers[reg];
+                if (memory == nullptr ||
+                    !memory->write64(newStackPointer, value))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "PUSH stack destination is unmapped or not writable");
+                state.registers[stackPointer] = newStackPointer;
+            } else {
+                if (state.registers[stackPointer] >
+                    std::numeric_limits<std::uint64_t>::max() - 8U)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "POP would overflow the guest stack pointer");
+                const auto oldStackPointer = state.registers[stackPointer];
+                std::uint64_t value = 0U;
+                if (memory == nullptr ||
+                    !memory->read64(oldStackPointer, value))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "POP stack source is unmapped or not readable");
+                state.registers[stackPointer] = oldStackPointer + 8U;
+                state.registers[reg] = value;
+            }
+            state.rip = static_cast<std::uint64_t>(cursor);
+        } else if (hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
+            const bool isPop = opcode >= 0x58U;
+            const auto rawRegister = static_cast<std::size_t>(
+                isPop ? opcode - 0x58U : opcode - 0x50U);
+            const auto reg = rawRegister + (((rex & 0x01U) != 0U) ? 8U : 0U);
+            const auto stackPointer = registerIndex(Register64::rsp);
+            if (!isPop) {
+                if (state.registers[stackPointer] < 8U)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "PUSH would underflow the guest stack pointer");
+                const auto newStackPointer = state.registers[stackPointer] - 8U;
+                const auto value = state.registers[reg];
+                if (memory == nullptr ||
+                    !memory->write64(newStackPointer, value))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "PUSH stack destination is unmapped or not writable");
+                state.registers[stackPointer] = newStackPointer;
+            } else {
+                if (state.registers[stackPointer] >
+                    std::numeric_limits<std::uint64_t>::max() - 8U)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "POP would overflow the guest stack pointer");
+                const auto oldStackPointer = state.registers[stackPointer];
+                std::uint64_t value = 0U;
+                if (memory == nullptr ||
+                    !memory->read64(oldStackPointer, value))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "POP stack source is unmapped or not readable");
+                state.registers[stackPointer] = oldStackPointer + 8U;
+                state.registers[reg] = value;
+            }
+            state.rip = static_cast<std::uint64_t>(cursor);
+        } else if (!hasRex && (opcode == 0xEBU || opcode == 0xE9U)) {
             const std::size_t displacementSize = opcode == 0xEBU ? 1U : 4U;
             if (!hasRange(code, cursor, displacementSize))
                 return failure(state, StopReason64::truncatedInstruction,
