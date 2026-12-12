@@ -85,12 +85,13 @@ struct Fixture {
     // pushed right to left, then the CALL pushes the return address last so
     // that ESP points at it and arg0 sits at ESP + 4 (which is what
     // readArgument in the API modules expects).
-    bool buildFrame(const std::vector<std::uint32_t>& arguments) {
+    bool buildFrame(const std::vector<std::uint32_t>& arguments,
+                    std::uint32_t returnAddress) {
         if (!stack.setStackPointer(kStackTop)) return false;
         for (auto it = arguments.rbegin(); it != arguments.rend(); ++it) {
             if (!stack.push32(*it)) return false;
         }
-        return stack.push32(kDummyReturnAddress);
+        return stack.push32(returnAddress);
     }
 
     // Resolves a symbol and invokes it with the given stdcall arguments.
@@ -103,11 +104,11 @@ struct Fixture {
         if (resolved.status != wincompat::runtime::ApiLookupStatus::found) {
             return false;
         }
-        if (!buildFrame(arguments)) return false;
+        if (!buildFrame(arguments, resolved.guestAddress)) return false;
         CpuState32 state{};
-        if (!dispatcher.invoke(resolved.guestAddress, state, memory, stack)) {
-            return false;
-        }
+        const auto dispatched = dispatcher.dispatch(
+            resolved.guestAddress, state, memory, stack);
+        if (!dispatched.success) return false;
         result = eax(state);
         return true;
     }
@@ -121,11 +122,11 @@ struct Fixture {
         if (resolved.status != wincompat::runtime::ApiLookupStatus::found) {
             return false;
         }
-        if (!buildFrame(arguments)) return false;
+        if (!buildFrame(arguments, resolved.guestAddress)) return false;
         CpuState32 state{};
-        if (!dispatcher.invoke(resolved.guestAddress, state, memory, stack)) {
-            return false;
-        }
+        const auto dispatched = dispatcher.dispatch(
+            resolved.guestAddress, state, memory, stack);
+        if (!dispatched.success) return false;
         result = eax(state);
         return true;
     }
