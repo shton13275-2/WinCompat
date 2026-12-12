@@ -264,5 +264,32 @@ int main() {
                      StopReason64::invalidBranchTarget,
                  "indirect JMP rejects targets outside the code buffer");
 
+    constexpr std::array<std::uint8_t, 5> leaSib{
+        0x4CU, 0x8DU, 0x44U, 0x88U, 0x10U // lea r8, [rax + rcx*4 + 0x10]
+    };
+    CpuState64 leaState{};
+    leaState.registers[registerIndex(Register64::rax)] = 0x1000U;
+    leaState.registers[registerIndex(Register64::rcx)] = 3U;
+    const auto leaResult = run64(leaSib, leaState);
+    ok &= expect(leaResult.completed() &&
+                     leaResult.state.registers[registerIndex(Register64::r8)] ==
+                         0x101CU,
+                 "LEA computes a SIB effective address without reading memory");
+
+    constexpr std::array<std::uint8_t, 7> leaRipRelative{
+        0x48U, 0x8DU, 0x05U, 0x10U, 0x00U, 0x00U, 0x00U
+    };
+    const auto leaRipResult = run64(leaRipRelative);
+    ok &= expect(leaRipResult.completed() &&
+                     leaRipResult.state.registers[registerIndex(Register64::rax)] ==
+                         23U,
+                 "LEA computes a RIP-relative effective address");
+
+    constexpr std::array<std::uint8_t, 3> leaRegisterInvalid{
+        0x48U, 0x8DU, 0xC0U
+    };
+    ok &= expect(run64(leaRegisterInvalid).reason == StopReason64::invalidOpcode,
+                 "LEA rejects register-direct ModRM form");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

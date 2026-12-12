@@ -456,6 +456,17 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
             else updateSubFlags(state, left, immediate, result);
             state.rip = static_cast<std::uint64_t>(cursor + 4U);
+        } else if (opcode == 0x8DU && hasRex && (rex & 0x08U) != 0U) {
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            if (decoded.rm.isRegister)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "LEA requires a memory addressing form");
+            state.registers[decoded.reg] = decoded.rm.address;
+            state.rip = static_cast<std::uint64_t>(decoded.next);
         } else if (hasRex && (rex & 0x08U) != 0U &&
                    (opcode == 0x89U || opcode == 0x8BU ||
                     opcode == 0x01U || opcode == 0x03U ||
