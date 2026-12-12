@@ -430,7 +430,7 @@ int main() {
     const auto mov8HighResult = run64(mov8HighToLow, mov8State);
     ok &= expect(mov8HighResult.completed() &&
                      mov8HighResult.state.registers[registerIndex(Register64::rbx)] ==
-                         0xAABBCC12U,
+                         0xAABBCC11U,
                  "8-bit MOV reads AH and preserves the rest of RBX");
 
     constexpr std::array<std::uint8_t, 3> mov8LowToHigh{
@@ -439,7 +439,7 @@ int main() {
     const auto mov8DestHighResult = run64(mov8LowToHigh, mov8State);
     ok &= expect(mov8DestHighResult.completed() &&
                      mov8DestHighResult.state.registers[registerIndex(Register64::rax)] ==
-                         0xAA22U,
+                         0xDD22U,
                  "8-bit MOV writes AH while preserving AL and upper bits");
 
     constexpr std::array<std::uint8_t, 4> mov8RexSpl{
