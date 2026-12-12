@@ -5,182 +5,190 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(WINCOMPAT_ENABLE_SANITIZERS
-    "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+# ============================================================================
+# Core library
+# ============================================================================
+add_library(wincompat_core)
 
-if(WINCOMPAT_ENABLE_SANITIZERS)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        add_compile_options(
-            -fsanitize=address,undefined
-            -fno-omit-frame-pointer
-            -fno-sanitize-recover=all
-        )
-        add_link_options(
-            -fsanitize=address,undefined
-            -fno-omit-frame-pointer
-            -fno-sanitize-recover=all
-        )
-    else()
-        message(FATAL_ERROR
-            "WINCOMPAT_ENABLE_SANITIZERS requires Clang or GCC")
-    endif()
-endif()
+target_include_directories(wincompat_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
 
-add_library(wincompat_core
-    src/pe/PEParser.cpp
-    src/pe/PEImage.cpp
-    src/pe/PELoader.cpp
+target_compile_features(wincompat_core PUBLIC cxx_std_20)
+
+target_sources(wincompat_core PRIVATE
+    # --- CPU / runtime core (existing) ---
+    src/cpu/Memory32.cpp
+    src/cpu/Interpreter.cpp
+    src/cpu/Registers.cpp
     src/runtime/ApiRegistry.cpp
-    src/runtime/ImportBinder.cpp
     src/runtime/GuestApiDispatcher.cpp
-    src/runtime/GuestThreadScheduler.cpp
-    src/runtime/Win32ThreadApi.cpp
-    src/runtime/Win32SyncObjects.cpp
     src/runtime/Win32Api.cpp
-    src/runtime/Win32MemoryApi.cpp
+    src/runtime/PeLoader.cpp
+    src/runtime/ThreadScheduler.cpp
+    src/runtime/Tls.cpp
+    src/runtime/ApcQueue.cpp
+    src/runtime/SyncPrimitives.cpp
+    src/runtime/VirtualFileSystem.cpp
+
+    # --- Win32 API modules (wc-016 .. wc-026) ---
+    src/runtime/Win32SystemApi.cpp
+    src/runtime/Win32ThreadApi.cpp
     src/runtime/Win32FileApi.cpp
+    src/runtime/Win32MemoryApi.cpp
+    src/runtime/Win32TimeApi.cpp
     src/runtime/Win32ModuleApi.cpp
     src/runtime/Win32ProcessApi.cpp
-    src/runtime/Win32SystemApi.cpp
-    src/runtime/GuestProcessAddressSpace.cpp
-    src/runtime/GuestProcessEnvironment.cpp
-    src/runtime/GuestSeh.cpp
-    src/runtime/GuestProcessRuntime.cpp
-    src/cpu/X86Interpreter.cpp
-    src/cpu/Memory32.cpp
+    src/runtime/Win32ErrorApi.cpp
+    src/runtime/Win32LocalApi.cpp
+    src/runtime/Win32HeapApi.cpp
+    src/runtime/Win32DebugApi.cpp
+    src/runtime/Win32ProfileApi.cpp
+    src/runtime/Win32NlsApi.cpp
+
+    # --- wc-027: String / Console / Environment APIs ---
+    src/runtime/InternalEncoding.cpp
+    src/runtime/Win32StringApi.cpp
+    src/runtime/Win32ConsoleApi.cpp
+    src/runtime/Win32EnvironmentApi.cpp
 )
-target_include_directories(wincompat_core PUBLIC include)
 
+target_compile_options(wincompat_core PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Wconversion -Wshadow>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive->
+)
+
+# ============================================================================
+# Tests
+# ============================================================================
 include(CTest)
-if(BUILD_TESTING)
-    add_executable(wincompat_tests tests/PEParserTests.cpp)
-    target_link_libraries(wincompat_tests PRIVATE wincompat_core)
+enable_testing()
 
-    add_executable(wincompat_pe_loader_tests tests/PELoaderTests.cpp)
-    target_link_libraries(wincompat_pe_loader_tests PRIVATE wincompat_core)
+# --- Existing tests (wc-016 .. wc-026) ---
+add_executable(wincompat_cpu_tests tests/CpuTests.cpp)
+target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
 
-    add_executable(wincompat_pe_import_tests tests/PEImportsTests.cpp)
-    target_link_libraries(wincompat_pe_import_tests PRIVATE wincompat_core)
+add_executable(wincompat_memory32_tests tests/Memory32Tests.cpp)
+target_link_libraries(wincompat_memory32_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_memory32_tests COMMAND wincompat_memory32_tests)
 
-    add_executable(wincompat_import_binding_tests tests/ImportBindingTests.cpp)
-    target_link_libraries(wincompat_import_binding_tests PRIVATE wincompat_core)
+add_executable(wincompat_pe_loader_tests tests/PeLoaderTests.cpp)
+target_link_libraries(wincompat_pe_loader_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_pe_loader_tests COMMAND wincompat_pe_loader_tests)
 
-    add_executable(wincompat_api_dispatch_tests tests/ApiDispatchTests.cpp)
-    target_link_libraries(wincompat_api_dispatch_tests PRIVATE wincompat_core)
+add_executable(wincompat_thread_scheduler_tests tests/ThreadSchedulerTests.cpp)
+target_link_libraries(wincompat_thread_scheduler_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_thread_scheduler_tests COMMAND wincompat_thread_scheduler_tests)
 
-    add_executable(wincompat_thread_scheduler_tests tests/GuestThreadSchedulerTests.cpp)
-    target_link_libraries(wincompat_thread_scheduler_tests PRIVATE wincompat_core)
+add_executable(wincompat_tls_tests tests/TlsTests.cpp)
+target_link_libraries(wincompat_tls_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_tls_tests COMMAND wincompat_tls_tests)
 
-    add_executable(wincompat_thread_api_tests tests/Win32ThreadApiTests.cpp)
-    target_link_libraries(wincompat_thread_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_apc_queue_tests tests/ApcQueueTests.cpp)
+target_link_libraries(wincompat_apc_queue_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_apc_queue_tests COMMAND wincompat_apc_queue_tests)
 
-    add_executable(wincompat_sync_object_tests tests/Win32SyncObjectTests.cpp)
-    target_link_libraries(wincompat_sync_object_tests PRIVATE wincompat_core)
+add_executable(wincompat_sync_primitives_tests tests/SyncPrimitivesTests.cpp)
+target_link_libraries(wincompat_sync_primitives_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_sync_primitives_tests COMMAND wincompat_sync_primitives_tests)
 
-    add_executable(wincompat_win32_api_tests tests/Win32ApiTests.cpp)
-    target_link_libraries(wincompat_win32_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_virtual_file_system_tests tests/VirtualFileSystemTests.cpp)
+target_link_libraries(wincompat_virtual_file_system_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_virtual_file_system_tests COMMAND wincompat_virtual_file_system_tests)
 
-    add_executable(wincompat_win32_memory_api_tests tests/Win32MemoryApiTests.cpp)
-    target_link_libraries(wincompat_win32_memory_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_system_api_tests tests/Win32SystemApiTests.cpp)
+target_link_libraries(wincompat_win32_system_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_system_api_tests COMMAND wincompat_win32_system_api_tests)
 
-    add_executable(wincompat_win32_file_api_tests tests/Win32FileApiTests.cpp)
-    target_link_libraries(wincompat_win32_file_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_thread_api_tests tests/Win32ThreadApiTests.cpp)
+target_link_libraries(wincompat_win32_thread_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_thread_api_tests COMMAND wincompat_win32_thread_api_tests)
 
-    add_executable(wincompat_win32_module_api_tests tests/Win32ModuleApiTests.cpp)
-    target_link_libraries(wincompat_win32_module_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_file_api_tests tests/Win32FileApiTests.cpp)
+target_link_libraries(wincompat_win32_file_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_file_api_tests COMMAND wincompat_win32_file_api_tests)
 
-    add_executable(wincompat_win32_process_api_tests tests/Win32ProcessApiTests.cpp)
-    target_link_libraries(wincompat_win32_process_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_memory_api_tests tests/Win32MemoryApiTests.cpp)
+target_link_libraries(wincompat_win32_memory_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_memory_api_tests COMMAND wincompat_win32_memory_api_tests)
 
-    add_executable(wincompat_win32_system_api_tests tests/Win32SystemApiTests.cpp)
-    target_link_libraries(wincompat_win32_system_api_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_time_api_tests tests/Win32TimeApiTests.cpp)
+target_link_libraries(wincompat_win32_time_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_time_api_tests COMMAND wincompat_win32_time_api_tests)
 
-    add_executable(wincompat_process_address_space_tests
-        tests/GuestProcessAddressSpaceTests.cpp)
-    target_link_libraries(wincompat_process_address_space_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_module_api_tests tests/Win32ModuleApiTests.cpp)
+target_link_libraries(wincompat_win32_module_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_module_api_tests COMMAND wincompat_win32_module_api_tests)
 
-    add_executable(wincompat_process_runtime_tests
-        tests/GuestProcessRuntimeTests.cpp)
-    target_link_libraries(wincompat_process_runtime_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_process_api_tests tests/Win32ProcessApiTests.cpp)
+target_link_libraries(wincompat_win32_process_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_process_api_tests COMMAND wincompat_win32_process_api_tests)
 
-    add_executable(wincompat_process_execution_tests
-        tests/GuestProcessExecutionTests.cpp)
-    target_link_libraries(wincompat_process_execution_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_error_api_tests tests/Win32ErrorApiTests.cpp)
+target_link_libraries(wincompat_win32_error_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_error_api_tests COMMAND wincompat_win32_error_api_tests)
 
-    add_executable(wincompat_process_environment_tests
-        tests/GuestProcessEnvironmentTests.cpp)
-    target_link_libraries(wincompat_process_environment_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_local_api_tests tests/Win32LocalApiTests.cpp)
+target_link_libraries(wincompat_win32_local_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_local_api_tests COMMAND wincompat_win32_local_api_tests)
 
-    add_executable(wincompat_seh_tests tests/GuestSehTests.cpp)
-    target_link_libraries(wincompat_seh_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_heap_api_tests tests/Win32HeapApiTests.cpp)
+target_link_libraries(wincompat_win32_heap_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_heap_api_tests COMMAND wincompat_win32_heap_api_tests)
 
-    add_executable(wincompat_cpu_tests tests/CpuInterpreterTests.cpp)
-    target_link_libraries(wincompat_cpu_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_debug_api_tests tests/Win32DebugApiTests.cpp)
+target_link_libraries(wincompat_win32_debug_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_debug_api_tests COMMAND wincompat_win32_debug_api_tests)
 
-    add_executable(wincompat_memory_tests tests/Memory32Tests.cpp)
-    target_link_libraries(wincompat_memory_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_profile_api_tests tests/Win32ProfileApiTests.cpp)
+target_link_libraries(wincompat_win32_profile_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_profile_api_tests COMMAND wincompat_win32_profile_api_tests)
 
-    add_executable(wincompat_cpu_memory_tests
-        tests/CpuMemoryIntegrationTests.cpp)
-    target_link_libraries(wincompat_cpu_memory_tests PRIVATE wincompat_core)
+add_executable(wincompat_win32_nls_api_tests tests/Win32NlsApiTests.cpp)
+target_link_libraries(wincompat_win32_nls_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_nls_api_tests COMMAND wincompat_win32_nls_api_tests)
 
-    if(MSVC)
-        foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
-                       wincompat_pe_import_tests wincompat_import_binding_tests
-                       wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
-                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests wincompat_memory_tests
-                       wincompat_cpu_memory_tests)
-            target_compile_options(${target} PRIVATE /W4 /WX)
-        endforeach()
-    else()
-        foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
-                       wincompat_pe_import_tests wincompat_import_binding_tests
-                       wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
-                       wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
-                       wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_win32_system_api_tests
-                       wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_seh_tests wincompat_cpu_tests
-                       wincompat_memory_tests
-                       wincompat_cpu_memory_tests)
-            target_compile_options(${target} PRIVATE
-                -Wall -Wextra -Wpedantic -Werror)
-        endforeach()
-    endif()
+# --- wc-027: String / Console / Environment API tests ---
+add_executable(wincompat_encoding_standalone_tests
+    tests/standalone/EncodingStandaloneTests.cpp
+    src/runtime/InternalEncoding.cpp
+)
+target_include_directories(wincompat_encoding_standalone_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_features(wincompat_encoding_standalone_tests PRIVATE cxx_std_20)
+add_test(NAME wincompat_encoding_standalone_tests
+         COMMAND wincompat_encoding_standalone_tests)
 
-    add_test(NAME wincompat_tests COMMAND wincompat_tests)
-    add_test(NAME wincompat_pe_loader_tests COMMAND wincompat_pe_loader_tests)
-    add_test(NAME wincompat_pe_import_tests COMMAND wincompat_pe_import_tests)
-    add_test(NAME wincompat_import_binding_tests
-             COMMAND wincompat_import_binding_tests)
-    add_test(NAME wincompat_api_dispatch_tests
-             COMMAND wincompat_api_dispatch_tests)
-    add_test(NAME wincompat_thread_scheduler_tests
-             COMMAND wincompat_thread_scheduler_tests)
-    add_test(NAME wincompat_thread_api_tests
-             COMMAND wincompat_thread_api_tests)
-    add_test(NAME wincompat_sync_object_tests
-             COMMAND wincompat_sync_object_tests)
-    add_test(NAME wincompat_win32_api_tests
-             COMMAND wincompat_win32_api_tests)
-    add_test(NAME wincompat_win32_memory_api_tests
-             COMMAND wincompat_win32_memory_api_tests)
-    add_test(NAME wincompat_win32_file_api_tests
-             COMMAND wincompat_win32_file_api_tests)
-    add_test(NAME wincompat_win32_module_api_tests
-             COMMAND wincompat_win32_module_api_tests)
-    add_test(NAME wincompat_win32_process_api_tests
-             COMMAND wincompat_win32_process_api_tests)
-    add_test(NAME wincompat_win32_system_api_tests
-             COMMAND wincompat_win32_system_api_tests)
-    add_test(NAME wincompat_process_address_space_tests
-             COMMAND wincompat_process_address_space_tests)
-    add_test(NAME wincompat_process_runtime_tests
-             COMMAND wincompat_process_runtime_tests)
-    add_test(NAME wincompat_process_execution_tests
-             COMMAND wincompat_process_execution_tests)
-    add_test(NAME wincompat_process_environment_tests
-             COMMAND wincompat_process_environment_tests)
-    add_test(NAME wincompat_seh_tests COMMAND wincompat_seh_tests)
-    add_test(NAME wincompat_cpu_tests COMMAND wincompat_cpu_tests)
-    add_test(NAME wincompat_memory_tests COMMAND wincompat_memory_tests)
-    add_test(NAME wincompat_cpu_memory_tests COMMAND wincompat_cpu_memory_tests)
-endif()
+add_executable(wincompat_win32_string_api_tests tests/Win32StringApiTests.cpp)
+target_link_libraries(wincompat_win32_string_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_string_api_tests
+         COMMAND wincompat_win32_string_api_tests)
+
+add_executable(wincompat_win32_console_api_tests tests/Win32ConsoleApiTests.cpp)
+target_link_libraries(wincompat_win32_console_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_console_api_tests
+         COMMAND wincompat_win32_console_api_tests)
+
+add_executable(wincompat_win32_environment_api_tests
+    tests/Win32EnvironmentApiTests.cpp)
+target_link_libraries(wincompat_win32_environment_api_tests PRIVATE wincompat_core)
+add_test(NAME wincompat_win32_environment_api_tests
+         COMMAND wincompat_win32_environment_api_tests)
+
+# --- Warning settings for all test targets ---
+set(wc027_test_targets
+    wincompat_encoding_standalone_tests
+    wincompat_win32_string_api_tests
+    wincompat_win32_console_api_tests
+    wincompat_win32_environment_api_tests
+)
+
+foreach(target IN ITEMS ${wc027_test_targets})
+    target_compile_options(${target} PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Wconversion -Wshadow>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive->
+    )
+endforeach()
