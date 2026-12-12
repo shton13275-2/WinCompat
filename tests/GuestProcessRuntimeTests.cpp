@@ -303,7 +303,7 @@ int main() {
     }
 
     ok &= expect(firstRuntime.initialize() &&
-                     firstRuntime.registeredApiCount() == 100U,
+                     firstRuntime.registeredApiCount() == wincompat::runtime::kProcessRuntimeApiCount32,
                  "makes successful initialization idempotent");
     firstRuntime.environment().setLastError(1234U);
     ok &= expect(firstRuntime.environment().lastError() == 1234U,

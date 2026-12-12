@@ -78,7 +78,7 @@ struct Fixture {
 
     void reset() {
         check(stack.setStackPointer(kStackTop), "stack resets");
-        environment.resetLastError();
+        environment.setLastError(0U);
     }
 
     // Builds a stdcall frame the way a real call does it: the arguments are

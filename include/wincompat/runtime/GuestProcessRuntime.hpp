@@ -12,6 +12,9 @@
 #include "wincompat/runtime/Win32SyncObjects.hpp"
 #include "wincompat/runtime/Win32ThreadApi.hpp"
 #include "wincompat/runtime/Win32SystemApi.hpp"
+#include "wincompat/runtime/Win32StringApi.hpp"
+#include "wincompat/runtime/Win32ConsoleApi.hpp"
+#include "wincompat/runtime/Win32EnvironmentApi.hpp"
 
 #include <cstddef>
 #include <array>
@@ -26,7 +29,7 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kProcessRuntimeApiThunkSpacing32 = 0x1000U;
-inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 9U;
+inline constexpr std::size_t kProcessRuntimeApiSetCount32 = 12U;
 inline constexpr std::uint32_t kGuestMainExecutableReturnAddress32 =
     0xFFFFFFF0U;
 inline constexpr std::size_t kProcessRuntimeApiCount32 =
@@ -38,7 +41,10 @@ inline constexpr std::size_t kProcessRuntimeApiCount32 =
     kModuleWin32ApiCount +
     kThreadWin32ApiCount +
     1U + // RtlUnwind
-    kSystemWin32ApiCount;
+    kSystemWin32ApiCount +
+    kStringWin32ApiCount +
+    kConsoleWin32ApiCount +
+    kEnvironmentWin32ApiCount;
 
 
 inline constexpr std::size_t kGuestStaticTlsMaximumModules32 = 64U;
@@ -238,6 +244,8 @@ private:
     GuestProcessManager32 processManager_;
     GuestThreadScheduler32 threadScheduler_;
     GuestModuleManager moduleManager_;
+    GuestConsole console_;
+    Win32EnvironmentStore environmentStore_;
 
     GuestProcessEnvironment32 processEnvironment_;
     GuestProcessAddressSpace32* mainExecutableAddressSpace_{nullptr};
