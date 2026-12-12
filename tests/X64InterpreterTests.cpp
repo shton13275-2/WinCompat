@@ -794,5 +794,27 @@ int main() {
                              0xA5U, 0x5AU, 0xC3U, 0x3CU},
                  "dword memory ADD writes exactly four bytes");
 
+    constexpr std::uint64_t qwordArithmeticAddress = dataBase + 144U;
+    constexpr std::array<std::uint8_t, 8> qwordArithmeticInitial{
+        0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
+    };
+    ok &= expect(memory.writeBytes(qwordArithmeticAddress,
+                                   qwordArithmeticInitial),
+                 "initializes a qword arithmetic memory operand");
+    constexpr std::array<std::uint8_t, 4> addQwordMemory{
+        0x48U, 0x01U, 0x0BU, 0x90U // add qword ptr [rbx], rcx
+    };
+    arithmeticMemoryState.registers[registerIndex(Register64::rbx)] =
+        qwordArithmeticAddress;
+    arithmeticMemoryState.registers[registerIndex(Register64::rcx)] = 2U;
+    const auto addQwordMemoryResult = run64(addQwordMemory, memory,
+                                            arithmeticMemoryState);
+    std::uint64_t qwordArithmeticAfter = 0U;
+    ok &= expect(addQwordMemoryResult.completed() &&
+                     memory.read64(qwordArithmeticAddress,
+                                   qwordArithmeticAfter) &&
+                     qwordArithmeticAfter == 3U,
+                 "REX.W memory ADD reads and writes the full qword operand");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
