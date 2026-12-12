@@ -64,7 +64,11 @@ int main() {
                          result),
           "get after set runs");
     check(fixture.readAnsi(Fixture::kBufferC, 16U) == "hello world", "value round trip");
-    check(*store.find("wincompat_test") == "hello world", "stored case insensitively");
+    const std::string* storedValue = store.find("wincompat_test");
+    check(storedValue != nullptr, "stored variable is present");
+    if (storedValue != nullptr) {
+        check(*storedValue == "hello world", "stored case insensitively");
+    }
 
     // Deleting is idempotent and succeeds.
     fixture.reset();
