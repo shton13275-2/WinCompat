@@ -294,7 +294,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 state.registers[stackPointer] = newStackPointer;
             } else {
                 if (state.registers[stackPointer] >
-                    UINT64_MAX - 8U)
+                    std::numeric_limits<std::uint64_t>::max() - 8U)
                     return failure(state, StopReason64::memoryFault, executed,
                                    "POP would overflow the guest stack pointer");
                 const auto oldStackPointer = state.registers[stackPointer];
@@ -307,8 +307,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 state.registers[reg] = value;
             }
             state.rip = static_cast<std::uint64_t>(cursor);
-        }
-        if (!hasRex && (opcode == 0xEBU || opcode == 0xE9U)) {
+        } else if (!hasRex && (opcode == 0xEBU || opcode == 0xE9U)) {
             const std::size_t displacementSize = opcode == 0xEBU ? 1U : 4U;
             if (!hasRange(code, cursor, displacementSize))
                 return failure(state, StopReason64::truncatedInstruction,
