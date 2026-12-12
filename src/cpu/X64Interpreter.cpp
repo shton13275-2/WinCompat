@@ -257,14 +257,6 @@ void updateWidthSubFlags(CpuState64& state, std::uint64_t left,
     }
     return memory != nullptr && memory->read64(operand.address, value);
 }
-[[nodiscard]] bool writeOperand(const Operand& operand, CpuState64& state,
-                                Memory64* memory, std::uint64_t value) noexcept {
-    if (operand.isRegister) {
-        state.registers[operand.registerNumber] = value;
-        return true;
-    }
-    return memory != nullptr && memory->write64(operand.address, value);
-}
 
 [[nodiscard]] bool readOperandWidth(const Operand& operand,
                                     const CpuState64& state,
