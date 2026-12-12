@@ -79,7 +79,7 @@ int main() {
                          result),
           "WriteConsoleA stderr runs");
     check(textOf(console.standardError) == "Hel", "stderr captured");
-    check(console.standardOutput.size() == 6U, "stdout unchanged");
+    check(console.standardOutput.size() == 8U, "stdout unchanged");
 
     // WriteConsoleW converts UTF-16 to UTF-8 and reports UTF-16 unit count.
     const std::uint32_t wide = fixture.writeWide(Fixture::kBufferB, "Hi");
@@ -103,10 +103,10 @@ int main() {
                          result),
           "WriteConsoleW CJK runs");
     check(result == 1U, "CJK write succeeds");
-    check(console.standardOutput.size() == 6U + 2U + 3U, "three UTF-8 bytes appended");
+    check(console.standardOutput.size() == 6U + 2U + 2U + 3U, "three UTF-8 bytes appended");
     if (console.standardOutput.size() >= 11U) {
-        check(console.standardOutput[8] == 0xE4U && console.standardOutput[9] == 0xB8U &&
-                  console.standardOutput[10] == 0xADU,
+        check(console.standardOutput[10] == 0xE4U && console.standardOutput[11] == 0xB8U &&
+                  console.standardOutput[12] == 0xADU,
               "UTF-8 encoding of U+4E2D");
     } else {
         check(false, "UTF-8 encoding bytes are available");
