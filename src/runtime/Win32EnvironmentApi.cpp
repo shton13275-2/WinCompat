@@ -276,7 +276,9 @@ Win32ApiInstallResult registerEnvironmentWin32Apis(
         if (buffer == 0U || bufferChars < required) {
             env.setLastError(buffer == 0U ? kEnvironmentErrorInvalidParameter
                                           : kEnvironmentErrorInsufficientBuffer);
-            setEax(s, 0U);
+            // Windows returns the required capacity, including the NUL,
+            // when a non-null destination buffer is too small.
+            setEax(s, buffer == 0U ? 0U : required);
             return true;
         }
         if (!writeGuestString(m, buffer, *value)) {
@@ -359,7 +361,9 @@ Win32ApiInstallResult registerEnvironmentWin32Apis(
         if (buffer == 0U || bufferChars < required) {
             env.setLastError(buffer == 0U ? kEnvironmentErrorInvalidParameter
                                           : kEnvironmentErrorInsufficientBuffer);
-            setEax(s, 0U);
+            // Windows returns the required capacity, including the NUL,
+            // when a non-null destination buffer is too small.
+            setEax(s, buffer == 0U ? 0U : required);
             return true;
         }
         if (!writeGuestWideString(m, buffer, wideValue)) {
@@ -580,9 +584,13 @@ Win32ApiInstallResult registerEnvironmentWin32Apis(
             return true;
         }
         if (buffer == 0U || bufferChars < required) {
-            env.setLastError(buffer == 0U ? kEnvironmentErrorInvalidParameter
-                                          : kEnvironmentErrorInsufficientBuffer);
-            setEax(s, 0U);
+            if (buffer == 0U) {
+                env.setLastError(kEnvironmentErrorInvalidParameter);
+                setEax(s, 0U);
+            } else {
+                // This API reports the required capacity, including the NUL.
+                setEax(s, required);
+            }
             return true;
         }
         if (!writeGuestString(m, buffer, expanded)) {
