@@ -711,7 +711,7 @@ int main() {
     };
     CpuState64 arithmeticState{};
     arithmeticState.registers[registerIndex(Register64::rax)] =
-        0xAABBCCDDEEFF0001ULL;
+        0xAABBCCDD00000001ULL;
     arithmeticState.registers[registerIndex(Register64::rcx)] = 2U;
     const auto add32Result = run64(add32Registers, arithmeticState);
     ok &= expect(add32Result.completed() &&
