@@ -706,5 +706,115 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated MOVSXD ModRM operand");
 
+    constexpr std::array<std::uint8_t, 3> add32Registers{
+        0x01U, 0xC8U, 0x90U // add eax, ecx
+    };
+    CpuState64 arithmeticState{};
+    arithmeticState.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDD00000001ULL;
+    arithmeticState.registers[registerIndex(Register64::rcx)] = 2U;
+    const auto add32Result = run64(add32Registers, arithmeticState);
+    ok &= expect(add32Result.completed() &&
+                     add32Result.state.registers[registerIndex(Register64::rax)] == 3U,
+                 "32-bit ADD zero-extends the destination register");
+
+    constexpr std::array<std::uint8_t, 3> add8Registers{
+        0x00U, 0xC8U, 0x90U // add al, cl
+    };
+    arithmeticState.registers[registerIndex(Register64::rax)] =
+        0x11223344556677FFULL;
+    arithmeticState.registers[registerIndex(Register64::rcx)] = 1U;
+    const auto add8Result = run64(add8Registers, arithmeticState);
+    ok &= expect(add8Result.completed() &&
+                     add8Result.state.registers[registerIndex(Register64::rax)] ==
+                         0x1122334455667700ULL &&
+                     (add8Result.state.rflags & flags64::carry) != 0U &&
+                     (add8Result.state.rflags & flags64::zero) != 0U,
+                 "8-bit ADD preserves upper bits and updates carry/zero flags");
+
+    constexpr std::array<std::uint8_t, 4> add16Registers{
+        0x66U, 0x01U, 0xC8U, 0x90U // add ax, cx
+    };
+    arithmeticState.registers[registerIndex(Register64::rax)] =
+        0x112233445566FFFFULL;
+    arithmeticState.registers[registerIndex(Register64::rcx)] = 1U;
+    const auto add16Result = run64(add16Registers, arithmeticState);
+    ok &= expect(add16Result.completed() &&
+                     add16Result.state.registers[registerIndex(Register64::rax)] ==
+                         0x1122334455660000ULL &&
+                     (add16Result.state.rflags & flags64::carry) != 0U,
+                 "16-bit ADD preserves upper bits and computes carry");
+
+    constexpr std::array<std::uint8_t, 3> xor32Registers{
+        0x31U, 0xC0U, 0x90U // xor eax, eax
+    };
+    arithmeticState.registers[registerIndex(Register64::rax)] = 0xFFFFFFFFFFFFFFFFULL;
+    const auto xor32Result = run64(xor32Registers, arithmeticState);
+    ok &= expect(xor32Result.completed() &&
+                     xor32Result.state.registers[registerIndex(Register64::rax)] == 0U &&
+                     (xor32Result.state.rflags & flags64::zero) != 0U &&
+                     (xor32Result.state.rflags & flags64::carry) == 0U,
+                 "32-bit XOR zero-extends and clears arithmetic carry");
+
+    constexpr std::array<std::uint8_t, 3> cmp8Registers{
+        0x38U, 0xC8U, 0x90U // cmp al, cl
+    };
+    arithmeticState.registers[registerIndex(Register64::rax)] = 0xAAU;
+    arithmeticState.registers[registerIndex(Register64::rcx)] = 0x1AAU;
+    const auto cmp8Result = run64(cmp8Registers, arithmeticState);
+    ok &= expect(cmp8Result.completed() &&
+                     arithmeticState.registers[registerIndex(Register64::rax)] == 0xAAU &&
+                     cmp8Result.state.registers[registerIndex(Register64::rax)] == 0xAAU &&
+                     (cmp8Result.state.rflags & flags64::zero) != 0U,
+                 "8-bit CMP updates flags without modifying registers");
+
+    constexpr std::uint64_t arithmeticMemoryAddress = dataBase + 128U;
+    std::array<std::uint8_t, 8> arithmeticMemoryBytes{
+        0x01U, 0x00U, 0x00U, 0x00U, 0xA5U, 0x5AU, 0xC3U, 0x3CU
+    };
+    ok &= expect(memory.writeBytes(arithmeticMemoryAddress,
+                                   arithmeticMemoryBytes),
+                 "initializes a bounded dword arithmetic memory operand");
+    constexpr std::array<std::uint8_t, 3> addDwordMemory{
+        0x01U, 0x0BU, 0x90U // add dword ptr [rbx], ecx
+    };
+    CpuState64 arithmeticMemoryState{};
+    arithmeticMemoryState.registers[registerIndex(Register64::rbx)] =
+        arithmeticMemoryAddress;
+    arithmeticMemoryState.registers[registerIndex(Register64::rcx)] = 2U;
+    const auto addMemoryResult = run64(addDwordMemory, memory,
+                                       arithmeticMemoryState);
+    std::array<std::uint8_t, 8> arithmeticMemoryAfter{};
+    ok &= expect(addMemoryResult.completed() &&
+                     memory.readBytes(arithmeticMemoryAddress,
+                                      arithmeticMemoryAfter) &&
+                     arithmeticMemoryAfter ==
+                         std::array<std::uint8_t, 8>{
+                             0x03U, 0x00U, 0x00U, 0x00U,
+                             0xA5U, 0x5AU, 0xC3U, 0x3CU},
+                 "dword memory ADD writes exactly four bytes");
+
+    constexpr std::uint64_t qwordArithmeticAddress = dataBase + 144U;
+    constexpr std::array<std::uint8_t, 8> qwordArithmeticInitial{
+        0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
+    };
+    ok &= expect(memory.writeBytes(qwordArithmeticAddress,
+                                   qwordArithmeticInitial),
+                 "initializes a qword arithmetic memory operand");
+    constexpr std::array<std::uint8_t, 4> addQwordMemory{
+        0x48U, 0x01U, 0x0BU, 0x90U // add qword ptr [rbx], rcx
+    };
+    arithmeticMemoryState.registers[registerIndex(Register64::rbx)] =
+        qwordArithmeticAddress;
+    arithmeticMemoryState.registers[registerIndex(Register64::rcx)] = 2U;
+    const auto addQwordMemoryResult = run64(addQwordMemory, memory,
+                                            arithmeticMemoryState);
+    std::uint64_t qwordArithmeticAfter = 0U;
+    ok &= expect(addQwordMemoryResult.completed() &&
+                     memory.read64(qwordArithmeticAddress,
+                                   qwordArithmeticAfter) &&
+                     qwordArithmeticAfter == 3U,
+                 "REX.W memory ADD reads and writes the full qword operand");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

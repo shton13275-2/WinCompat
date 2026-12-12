@@ -79,6 +79,52 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
         state.rflags |= flags64::overflow;
 }
 
+[[nodiscard]] std::uint64_t widthMask(std::size_t width) noexcept {
+    return width == 8U ? ~0ULL : ((1ULL << (width * 8U)) - 1ULL);
+}
+void updateWidthLogicFlags(CpuState64& state, std::uint64_t result,
+                           std::size_t width) noexcept {
+    const auto mask = widthMask(width);
+    const auto sign = 1ULL << (width * 8U - 1U);
+    result &= mask;
+    state.rflags &= ~kArithmeticFlags;
+    state.rflags |= flags64::reserved;
+    if (result == 0U) state.rflags |= flags64::zero;
+    if ((result & sign) != 0U) state.rflags |= flags64::sign;
+    if (evenParity(result)) state.rflags |= flags64::parity;
+}
+void updateWidthAddFlags(CpuState64& state, std::uint64_t left,
+                         std::uint64_t right, std::uint64_t result,
+                         std::size_t width) noexcept {
+    const auto mask = widthMask(width);
+    const auto sign = 1ULL << (width * 8U - 1U);
+    const auto a = left & mask;
+    const auto b = right & mask;
+    const auto r = result & mask;
+    updateWidthLogicFlags(state, r, width);
+    if (width == 8U ? result < a : (left + right) > mask)
+        state.rflags |= flags64::carry;
+    if (((a ^ b ^ r) & 0x10U) != 0U)
+        state.rflags |= flags64::auxiliaryCarry;
+    if (((~(a ^ b) & (a ^ r)) & sign) != 0U)
+        state.rflags |= flags64::overflow;
+}
+void updateWidthSubFlags(CpuState64& state, std::uint64_t left,
+                         std::uint64_t right, std::uint64_t result,
+                         std::size_t width) noexcept {
+    const auto mask = widthMask(width);
+    const auto sign = 1ULL << (width * 8U - 1U);
+    const auto a = left & mask;
+    const auto b = right & mask;
+    const auto r = result & mask;
+    updateWidthLogicFlags(state, r, width);
+    if (a < b) state.rflags |= flags64::carry;
+    if (((a ^ b ^ r) & 0x10U) != 0U)
+        state.rflags |= flags64::auxiliaryCarry;
+    if ((((a ^ b) & (a ^ r)) & sign) != 0U)
+        state.rflags |= flags64::overflow;
+}
+
 [[nodiscard]] bool conditionMet(std::uint8_t condition,
                                 std::uint64_t flags) noexcept {
     const bool cf = (flags & flags64::carry) != 0U;
@@ -211,14 +257,6 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
     }
     return memory != nullptr && memory->read64(operand.address, value);
 }
-[[nodiscard]] bool writeOperand(const Operand& operand, CpuState64& state,
-                                Memory64* memory, std::uint64_t value) noexcept {
-    if (operand.isRegister) {
-        state.registers[operand.registerNumber] = value;
-        return true;
-    }
-    return memory != nullptr && memory->write64(operand.address, value);
-}
 
 [[nodiscard]] bool readOperandWidth(const Operand& operand,
                                     const CpuState64& state,
@@ -238,9 +276,10 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
         else if (width == 4U) value &= 0xFFFFFFFFU;
         return true;
     }
-    if (memory == nullptr || (width != 1U && width != 2U && width != 4U))
+    if (memory == nullptr ||
+        (width != 1U && width != 2U && width != 4U && width != 8U))
         return false;
-    std::uint8_t bytes[4]{};
+    std::uint8_t bytes[8]{};
     if (!memory->readBytes(operand.address,
                            std::span<std::uint8_t>(bytes, width)))
         return false;
@@ -774,47 +813,76 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                "LEA requires a memory addressing form");
             state.registers[decoded.reg] = decoded.rm.address;
             state.rip = static_cast<std::uint64_t>(decoded.next);
-        } else if (hasRex && (rex & 0x08U) != 0U &&
-                   (
-                    opcode == 0x01U || opcode == 0x03U ||
-                    opcode == 0x29U || opcode == 0x2BU ||
-                    opcode == 0x31U || opcode == 0x33U ||
-                    opcode == 0x39U || opcode == 0x3BU)) {
+        } else if (
+            (opcode == 0x00U || opcode == 0x01U || opcode == 0x02U ||
+             opcode == 0x03U || opcode == 0x08U || opcode == 0x09U ||
+             opcode == 0x0AU || opcode == 0x0BU || opcode == 0x20U ||
+             opcode == 0x21U || opcode == 0x22U || opcode == 0x23U ||
+             opcode == 0x28U || opcode == 0x29U || opcode == 0x2AU ||
+             opcode == 0x2BU || opcode == 0x30U || opcode == 0x31U ||
+             opcode == 0x32U || opcode == 0x33U || opcode == 0x38U ||
+             opcode == 0x39U || opcode == 0x3AU || opcode == 0x3BU ||
+             opcode == 0x84U || opcode == 0x85U)) {
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
+            const bool byteWidth = (opcode & 1U) == 0U;
+            const std::size_t width = byteWidth ? 1U :
+                ((hasRex && (rex & 0x08U) != 0U) ? 8U :
+                 (operandSize16 ? 2U : 4U));
+            const bool reverse = opcode == 0x02U || opcode == 0x03U ||
+                opcode == 0x0AU || opcode == 0x0BU ||
+                opcode == 0x22U || opcode == 0x23U ||
+                opcode == 0x2AU || opcode == 0x2BU ||
+                opcode == 0x32U || opcode == 0x33U ||
+                opcode == 0x3AU || opcode == 0x3BU;
             const Operand regOperand{true, decoded.reg, 0U};
-            const bool reverse = opcode == 0x8BU || opcode == 0x03U ||
-                opcode == 0x2BU || opcode == 0x33U || opcode == 0x3BU;
             const Operand& destination = reverse ? regOperand : decoded.rm;
             const Operand& source = reverse ? decoded.rm : regOperand;
             std::uint64_t left = 0U;
             std::uint64_t right = 0U;
-            if (!readOperand(destination, state, memory, left) ||
-                !readOperand(source, state, memory, right))
+            if (!readOperandWidth(destination, state, memory, width,
+                                  hasRex, left) ||
+                !readOperandWidth(source, state, memory, width,
+                                  hasRex, right))
                 return failure(state, StopReason64::memoryFault, executed,
-                               "Guest data operand is unmapped or lacks permission");
+                               "Guest arithmetic operand is unmapped or unreadable");
+            const auto mask = widthMask(width);
+            left &= mask;
+            right &= mask;
             std::uint64_t result = right;
             bool shouldWrite = true;
-            if (opcode == 0x01U || opcode == 0x03U) {
-                result = left + right;
-                updateAddFlags(state, left, right, result);
-            } else if (opcode == 0x29U || opcode == 0x2BU ||
-                       opcode == 0x39U || opcode == 0x3BU) {
-                result = left - right;
-                updateSubFlags(state, left, right, result);
-                shouldWrite = opcode != 0x39U && opcode != 0x3BU;
-            } else if (opcode == 0x31U || opcode == 0x33U) {
+            if (opcode <= 0x03U) {
+                result = (left + right) & mask;
+                updateWidthAddFlags(state, left, right, left + right, width);
+            } else if (opcode >= 0x08U && opcode <= 0x0BU) {
+                result = left | right;
+                updateWidthLogicFlags(state, result, width);
+            } else if (opcode >= 0x20U && opcode <= 0x23U) {
+                result = left & right;
+                updateWidthLogicFlags(state, result, width);
+            } else if (opcode >= 0x28U && opcode <= 0x2BU) {
+                result = (left - right) & mask;
+                updateWidthSubFlags(state, left, right, result, width);
+            } else if (opcode >= 0x30U && opcode <= 0x33U) {
                 result = left ^ right;
-                state.rflags &= ~kArithmeticFlags;
-                state.rflags |= flags64::reserved;
-                updateCommonFlags(state, result);
+                updateWidthLogicFlags(state, result, width);
+            } else if (opcode >= 0x38U && opcode <= 0x3BU) {
+                result = (left - right) & mask;
+                updateWidthSubFlags(state, left, right, result, width);
+                shouldWrite = false;
+            } else {
+                result = left & right;
+                updateWidthLogicFlags(state, result, width);
+                shouldWrite = false;
             }
-            if (shouldWrite && !writeOperand(destination, state, memory, result))
+            if (shouldWrite &&
+                !writeOperandWidth(destination, state, memory, width,
+                                   hasRex, result))
                 return failure(state, StopReason64::memoryFault, executed,
-                               "Guest destination is not writable");
+                               "Guest arithmetic destination is not writable");
             state.rip = static_cast<std::uint64_t>(decoded.next);
         } else {
             return failure(state, StopReason64::invalidOpcode, executed,
