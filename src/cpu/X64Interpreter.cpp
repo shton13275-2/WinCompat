@@ -276,9 +276,10 @@ void updateWidthSubFlags(CpuState64& state, std::uint64_t left,
         else if (width == 4U) value &= 0xFFFFFFFFU;
         return true;
     }
-    if (memory == nullptr || (width != 1U && width != 2U && width != 4U))
+    if (memory == nullptr ||
+        (width != 1U && width != 2U && width != 4U && width != 8U))
         return false;
-    std::uint8_t bytes[4]{};
+    std::uint8_t bytes[8]{};
     if (!memory->readBytes(operand.address,
                            std::span<std::uint8_t>(bytes, width)))
         return false;
