@@ -205,5 +205,64 @@ int main() {
                          stackBase,
                  "RET rejects an out-of-range target without changing RSP");
 
+    constexpr std::array<std::uint8_t, 6> indirectCall{
+        0xFFU, 0xD0U, // call rax
+        0xEBU, 0x02U, // skip the function after returning
+        0xCCU, 0xC3U  // function: ret
+    };
+    CpuState64 indirectCallState{};
+    indirectCallState.registers[registerIndex(Register64::rax)] = 5U;
+    indirectCallState.registers[registerIndex(Register64::rsp)] = stackBase;
+    const auto indirectCallResult =
+        run64(indirectCall, memory, indirectCallState);
+    ok &= expect(indirectCallResult.completed() &&
+                     indirectCallResult.instructionsExecuted == 3U &&
+                     indirectCallResult.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase,
+                 "indirect CALL r64 stores a return address and RET restores RSP");
+
+    constexpr std::array<std::uint8_t, 4> indirectJump{
+        0xFFU, 0xE0U, // jmp rax
+        0xCCU, 0x90U
+    };
+    CpuState64 indirectJumpState{};
+    indirectJumpState.registers[registerIndex(Register64::rax)] = 3U;
+    const auto indirectJumpResult = run64(indirectJump, indirectJumpState);
+    ok &= expect(indirectJumpResult.completed() &&
+                     indirectJumpResult.instructionsExecuted == 2U,
+                 "indirect JMP r64 transfers to the selected code offset");
+
+    constexpr std::array<std::uint8_t, 3> indirectMemoryCall{
+        0xFFU, 0x10U, 0x90U // call qword ptr [rax]
+    };
+    constexpr std::uint64_t targetSlot = dataBase + 128U;
+    ok &= expect(memory.canWrite(targetSlot, 8U),
+                 "uses mapped storage for indirect memory target");
+    ok &= expect(memory.write64(targetSlot, 2U),
+                 "stores the indirect memory call target");
+    CpuState64 indirectMemoryState{};
+    indirectMemoryState.registers[registerIndex(Register64::rax)] = targetSlot;
+    indirectMemoryState.registers[registerIndex(Register64::rsp)] = stackBase;
+    const auto indirectMemoryResult =
+        run64(indirectMemoryCall, memory, indirectMemoryState);
+    ok &= expect(indirectMemoryResult.completed() &&
+                     indirectMemoryResult.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase - 8U,
+                 "indirect CALL reads its target from guest memory and pushes return address");
+
+    constexpr std::array<std::uint8_t, 2> truncatedIndirect{0xFFU, 0x10U};
+    CpuState64 missingTargetState{};
+    missingTargetState.registers[registerIndex(Register64::rax)] = targetSlot + 0x1000U;
+    ok &= expect(run64(truncatedIndirect, memory, missingTargetState).reason ==
+                     StopReason64::memoryFault,
+                 "indirect branch reports an unmapped target operand");
+
+    constexpr std::array<std::uint8_t, 2> invalidIndirect{0xFFU, 0xE0U};
+    CpuState64 invalidIndirectState{};
+    invalidIndirectState.registers[registerIndex(Register64::rax)] = 0x1000U;
+    ok &= expect(run64(invalidIndirect, invalidIndirectState).reason ==
+                     StopReason64::invalidBranchTarget,
+                 "indirect JMP rejects targets outside the code buffer");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
