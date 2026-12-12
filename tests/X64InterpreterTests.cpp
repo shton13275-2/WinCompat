@@ -363,5 +363,62 @@ int main() {
                      StopReason64::memoryFault,
                  "MOVZX reads only its byte width and faults beyond mapped memory");
 
+    constexpr std::array<std::uint8_t, 3> mov32Reg{
+        0x89U, 0xD8U, 0x90U // mov eax, ebx; nop
+    };
+    CpuState64 mov32State{};
+    mov32State.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDDEEFF0011ULL;
+    mov32State.registers[registerIndex(Register64::rbx)] =
+        0x1122334455667788ULL;
+    const auto mov32RegResult = run64(mov32Reg, mov32State);
+    ok &= expect(mov32RegResult.completed() &&
+                     mov32RegResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x55667788U,
+                 "32-bit register MOV zero-extends the destination");
+
+    constexpr std::array<std::uint8_t, 3> mov32Load{
+        0x8BU, 0x03U, 0x90U // mov eax, [rbx]; nop
+    };
+    CpuState64 mov32MemoryState{};
+    mov32MemoryState.registers[registerIndex(Register64::rbx)] = narrowBase;
+    const auto mov32LoadResult = run64(mov32Load, memory, mov32MemoryState);
+    ok &= expect(mov32LoadResult.completed() &&
+                     mov32LoadResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xFFFFFFFEU,
+                 "32-bit memory MOV reads exactly four bytes");
+
+    constexpr std::array<std::uint8_t, 4> mov32Store{
+        0x89U, 0x03U, 0x90U, 0x90U // mov [rbx], eax; nops
+    };
+    CpuState64 mov32StoreState{};
+    mov32StoreState.registers[registerIndex(Register64::rbx)] = narrowBase + 8U;
+    mov32StoreState.registers[registerIndex(Register64::rax)] =
+        0xAABBCCDDEEFF1234ULL;
+    const auto mov32StoreResult = run64(mov32Store, memory, mov32StoreState);
+    std::array<std::uint8_t, 4> mov32Stored{};
+    ok &= expect(mov32StoreResult.completed() &&
+                     memory.readBytes(narrowBase + 8U, mov32Stored) &&
+                     mov32Stored == std::array<std::uint8_t, 4>{
+                         0x34U, 0x12U, 0xFFU, 0xEEU},
+                 "32-bit memory MOV writes exactly four little-endian bytes");
+
+    constexpr std::array<std::uint8_t, 6> movR9dImmediate{
+        0x41U, 0xB9U, 0x78U, 0x56U, 0x34U, 0x12U
+    };
+    CpuState64 movImmediateState{};
+    movImmediateState.registers[registerIndex(Register64::r9)] =
+        0xFFFFFFFFAABBCCDDULL;
+    const auto movImmediateResult = run64(movR9dImmediate, movImmediateState);
+    ok &= expect(movImmediateResult.completed() &&
+                     movImmediateResult.state.registers[registerIndex(Register64::r9)] ==
+                         0x12345678U,
+                 "32-bit immediate MOV supports REX.B and zero-extends");
+
+    constexpr std::array<std::uint8_t, 2> truncatedMovImmediate{0xB8U, 0x01U};
+    ok &= expect(run64(truncatedMovImmediate).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated 32-bit MOV immediate");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
