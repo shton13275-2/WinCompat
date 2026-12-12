@@ -55,7 +55,7 @@ inline std::uint32_t eax(const CpuState32& state) {
 // A small guest process arena: stack plus a scratch region for string data.
 struct Fixture {
     Memory32 memory{1024U * 1024U};
-    Stack32 stack{memory, 0x30000U, 0x8000U};
+    Stack32 stack{memory, 0x28000U, 0x8000U};
     ApiRegistry registry;
     GuestApiDispatcher dispatcher;
     Win32ApiEnvironment environment;
@@ -70,8 +70,6 @@ struct Fixture {
     static constexpr std::uint32_t kBufferC = 0x10C000U;
 
     Fixture() {
-        check(memory.map(kStackBase, 0x8000U, MemoryPermissions{true, true, false}),
-              "stack maps");
         check(memory.map(kDataBase, kDataSize, MemoryPermissions{true, true, false}),
               "data maps");
     }
