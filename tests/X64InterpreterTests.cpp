@@ -483,5 +483,67 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated 8-bit MOV ModRM byte");
 
+    constexpr std::array<std::uint8_t, 4> mov16Register{
+        0x66U, 0x89U, 0xD8U, 0x90U // mov ax, bx; nop
+    };
+    CpuState64 mov16State{};
+    mov16State.registers[registerIndex(Register64::rax)] = 0xAABBCCDDEEFF0011ULL;
+    mov16State.registers[registerIndex(Register64::rbx)] = 0x123456789ABCDEF0ULL;
+    const auto mov16RegisterResult = run64(mov16Register, mov16State);
+    ok &= expect(mov16RegisterResult.completed() &&
+                     mov16RegisterResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xAABBCCDDEEFFDEF0ULL,
+                 "0x66 MOV register form writes AX and preserves upper RAX bits");
+
+    constexpr std::array<std::uint8_t, 4> mov16Immediate{
+        0x66U, 0xB8U, 0x34U, 0x12U
+    };
+    const auto mov16ImmediateResult = run64(mov16Immediate, mov16State);
+    ok &= expect(mov16ImmediateResult.completed() &&
+                     mov16ImmediateResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xAABBCCDDEEFF1234ULL,
+                 "0x66 MOV immediate form writes a 16-bit register");
+
+    constexpr std::array<std::uint8_t, 4> mov16Load{
+        0x66U, 0x8BU, 0x03U, 0x90U // mov ax, word ptr [rbx]; nop
+    };
+    constexpr std::uint64_t mov16Address = narrowBase + 32U;
+    constexpr std::array<std::uint8_t, 2> mov16Bytes{0xCDU, 0xABU};
+    ok &= expect(memory.writeBytes(mov16Address, mov16Bytes),
+                 "prepares a two-byte MOV source");
+    CpuState64 mov16MemoryState{};
+    mov16MemoryState.registers[registerIndex(Register64::rbx)] = mov16Address;
+    mov16MemoryState.registers[registerIndex(Register64::rax)] = 0x1122334455667788ULL;
+    const auto mov16LoadResult = run64(mov16Load, memory, mov16MemoryState);
+    ok &= expect(mov16LoadResult.completed() &&
+                     mov16LoadResult.state.registers[registerIndex(Register64::rax)] ==
+                         0x112233445566ABCDULL,
+                 "0x66 MOV memory load reads exactly two bytes");
+
+    constexpr std::array<std::uint8_t, 4> mov16Store{
+        0x66U, 0x89U, 0x03U, 0x90U // mov word ptr [rbx], ax; nop
+    };
+    mov16MemoryState.registers[registerIndex(Register64::rax)] = 0xAABBCCDDEEFF1357ULL;
+    const auto mov16StoreResult = run64(mov16Store, memory, mov16MemoryState);
+    std::array<std::uint8_t, 2> mov16Stored{};
+    ok &= expect(mov16StoreResult.completed() &&
+                     memory.readBytes(mov16Address, mov16Stored) &&
+                     mov16Stored == std::array<std::uint8_t, 2>{0x57U, 0x13U},
+                 "0x66 MOV memory store writes exactly two bytes");
+
+    constexpr std::array<std::uint8_t, 4> mov16RexW{
+        0x66U, 0x48U, 0x89U, 0xD8U // REX.W overrides 0x66: mov rax, rbx
+    };
+    const auto mov16RexWResult = run64(mov16RexW, mov16State);
+    ok &= expect(mov16RexWResult.completed() &&
+                     mov16RexWResult.state.registers[registerIndex(Register64::rax)] ==
+                         mov16State.registers[registerIndex(Register64::rbx)],
+                 "REX.W takes precedence over the 0x66 word-size override");
+
+    constexpr std::array<std::uint8_t, 1> truncatedOperandPrefix{0x66U};
+    ok &= expect(run64(truncatedOperandPrefix).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated operand-size prefix");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
