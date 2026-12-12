@@ -107,6 +107,32 @@ int main() {
     check(fixture.readWideAscii(Fixture::kBufferC, 32U).rfind("C:\\Windows", 0) == 0U,
           "wide PATH value");
 
+    // W environment values preserve UTF-16 even when ACP cannot represent them.
+    const std::uint32_t wideSetName = fixture.writeWide(Fixture::kBufferA, "WINCOMPAT_WIDE");
+    const std::uint32_t wideSetValue = Fixture::kBufferB;
+    check(fixture.memory.write8(wideSetValue, 0xE5U), "write Japanese UTF-16 low byte");
+    check(fixture.memory.write8(wideSetValue + 1U, 0x65U), "write Japanese UTF-16 high byte");
+    check(fixture.memory.write8(wideSetValue + 2U, 0x2CU), "write second Japanese UTF-16 low byte");
+    check(fixture.memory.write8(wideSetValue + 3U, 0x67U), "write second Japanese UTF-16 high byte");
+    check(fixture.memory.write8(wideSetValue + 4U, 0U), "write wide value terminator low byte");
+    check(fixture.memory.write8(wideSetValue + 5U, 0U), "write wide value terminator high byte");
+    fixture.reset();
+    check(fixture.invoke("SetEnvironmentVariableW", {wideSetName, wideSetValue}, result),
+          "SetEnvironmentVariableW Japanese value runs");
+    check(result == 1U, "SetEnvironmentVariableW Japanese value succeeds");
+    fixture.reset();
+    check(fixture.invoke("GetEnvironmentVariableW",
+                         {wideSetName, Fixture::kBufferC, 8U}, result),
+          "GetEnvironmentVariableW Japanese value runs");
+    check(result == 2U, "wide Japanese value reports two UTF-16 units");
+    std::uint8_t japaneseByte = 0U;
+    check(fixture.memory.read8(Fixture::kBufferC, japaneseByte) && japaneseByte == 0xE5U,
+          "wide Japanese value preserves first UTF-16 unit");
+    check(fixture.memory.read8(Fixture::kBufferC + 1U, japaneseByte) && japaneseByte == 0x65U,
+          "wide Japanese value preserves second byte");
+    check(fixture.memory.read8(Fixture::kBufferC + 2U, japaneseByte) && japaneseByte == 0x2CU,
+          "wide Japanese value preserves second character");
+
     // GetCommandLineA returns a stable pointer into the scratch block.
     fixture.reset();
     check(fixture.invoke("GetCommandLineA", {}, result), "GetCommandLineA runs");
