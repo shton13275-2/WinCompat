@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace wincompat::cpu {
 namespace {
@@ -261,7 +262,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 state.registers[stackPointer] = newStackPointer;
             } else {
                 if (state.registers[stackPointer] >
-                    UINT64_MAX - 8U)
+                    std::numeric_limits<std::uint64_t>::max() - 8U)
                     return failure(state, StopReason64::memoryFault, executed,
                                    "POP would overflow the guest stack pointer");
                 const auto oldStackPointer = state.registers[stackPointer];
