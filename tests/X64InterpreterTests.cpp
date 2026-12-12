@@ -141,5 +141,39 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated short conditional branch");
 
+    constexpr std::array<std::uint8_t, 2> pushPop{
+        0x53U, 0x59U // push rbx; pop rcx
+    };
+    CpuState64 stackState{};
+    constexpr std::uint64_t stackBase = 0x0000001200001080ULL;
+    stackState.registers[registerIndex(Register64::rsp)] = stackBase;
+    stackState.registers[registerIndex(Register64::rbx)] =
+        0x1122334455667788ULL;
+    const auto pushPopResult = run64(pushPop, memory, stackState);
+    ok &= expect(pushPopResult.completed() &&
+                     pushPopResult.state.registers[registerIndex(Register64::rcx)] ==
+                         0x1122334455667788ULL &&
+                     pushPopResult.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase,
+                 "PUSH and POP transfer a 64-bit value and restore RSP");
+
+    constexpr std::array<std::uint8_t, 4> extendedPushPop{
+        0x41U, 0x54U, 0x41U, 0x5DU // push r12; pop r13
+    };
+    stackState.registers[registerIndex(Register64::r12)] =
+        0x8877665544332211ULL;
+    const auto extendedStackResult = run64(extendedPushPop, memory, stackState);
+    ok &= expect(extendedStackResult.completed() &&
+                     extendedStackResult.state.registers[registerIndex(Register64::r13)] ==
+                         0x8877665544332211ULL &&
+                     extendedStackResult.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase,
+                 "REX.B selects extended registers for PUSH and POP");
+
+    constexpr std::array<std::uint8_t, 1> pushWithoutMemory{0x50U};
+    ok &= expect(run64(pushWithoutMemory, stackState).reason ==
+                     StopReason64::memoryFault,
+                 "PUSH fails safely when no guest memory is supplied");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
