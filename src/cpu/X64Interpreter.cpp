@@ -5,17 +5,25 @@
 
 namespace wincompat::cpu {
 namespace {
-
 constexpr std::uint64_t kArithmeticFlags =
     flags64::carry | flags64::parity | flags64::auxiliaryCarry |
     flags64::zero | flags64::sign | flags64::overflow;
 
+struct Operand {
+    bool isRegister{false};
+    std::size_t registerNumber{0U};
+    std::uint64_t address{0U};
+};
+struct DecodedModRm {
+    std::size_t reg{0U};
+    Operand rm{};
+    std::size_t next{0U};
+};
+
 [[nodiscard]] bool hasRange(std::span<const std::uint8_t> code,
-                            std::size_t offset,
-                            std::size_t length) noexcept {
+                            std::size_t offset, std::size_t length) noexcept {
     return offset <= code.size() && length <= code.size() - offset;
 }
-
 [[nodiscard]] std::uint32_t readU32(std::span<const std::uint8_t> code,
                                     std::size_t offset) noexcept {
     return static_cast<std::uint32_t>(code[offset]) |
@@ -23,29 +31,24 @@ constexpr std::uint64_t kArithmeticFlags =
            (static_cast<std::uint32_t>(code[offset + 2U]) << 16U) |
            (static_cast<std::uint32_t>(code[offset + 3U]) << 24U);
 }
-
 [[nodiscard]] std::uint64_t readU64(std::span<const std::uint8_t> code,
                                     std::size_t offset) noexcept {
     std::uint64_t value = 0U;
-    for (unsigned int i = 0U; i < 8U; ++i) {
+    for (unsigned int i = 0U; i < 8U; ++i)
         value |= static_cast<std::uint64_t>(code[offset + i]) << (i * 8U);
-    }
     return value;
 }
-
 [[nodiscard]] bool evenParity(std::uint64_t value) noexcept {
     auto byte = static_cast<std::uint8_t>(value & 0xFFU);
     byte ^= static_cast<std::uint8_t>(byte >> 4U);
     byte &= 0x0FU;
     return ((0x9669U >> byte) & 1U) != 0U;
 }
-
 void updateCommonFlags(CpuState64& state, std::uint64_t result) noexcept {
     if (result == 0U) state.rflags |= flags64::zero;
     if ((result & (1ULL << 63U)) != 0U) state.rflags |= flags64::sign;
     if (evenParity(result)) state.rflags |= flags64::parity;
 }
-
 void updateAddFlags(CpuState64& state, std::uint64_t left,
                     std::uint64_t right, std::uint64_t result) noexcept {
     state.rflags &= ~kArithmeticFlags;
@@ -57,7 +60,6 @@ void updateAddFlags(CpuState64& state, std::uint64_t left,
     if (((~(left ^ right) & (left ^ result)) & (1ULL << 63U)) != 0U)
         state.rflags |= flags64::overflow;
 }
-
 void updateSubFlags(CpuState64& state, std::uint64_t left,
                     std::uint64_t right, std::uint64_t result) noexcept {
     state.rflags &= ~kArithmeticFlags;
@@ -70,88 +72,222 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
         state.rflags |= flags64::overflow;
 }
 
+[[nodiscard]] bool decodeModRm(std::span<const std::uint8_t> code,
+                               std::size_t cursor, std::uint8_t rex,
+                               const CpuState64& state,
+                               DecodedModRm& decoded, std::string& error) {
+    if (!hasRange(code, cursor, 1U)) {
+        error = "Truncated ModRM byte";
+        return false;
+    }
+    const auto modrm = code[cursor++];
+    const auto mod = static_cast<std::uint8_t>(modrm >> 6U);
+    const auto rawReg = static_cast<std::uint8_t>((modrm >> 3U) & 7U);
+    const auto rawRm = static_cast<std::uint8_t>(modrm & 7U);
+    decoded.reg = static_cast<std::size_t>(rawReg) +
+                  (((rex & 0x04U) != 0U) ? 8U : 0U);
+    if (mod == 3U) {
+        decoded.rm = Operand{true, static_cast<std::size_t>(rawRm) +
+            (((rex & 0x01U) != 0U) ? 8U : 0U), 0U};
+        decoded.next = cursor;
+        return true;
+    }
+
+    std::uint64_t address = 0U;
+    std::int64_t displacement = 0;
+    bool ripRelative = false;
+    if (rawRm == 4U) {
+        if (!hasRange(code, cursor, 1U)) {
+            error = "Truncated SIB byte";
+            return false;
+        }
+        const auto sib = code[cursor++];
+        const auto scale = static_cast<unsigned int>(sib >> 6U);
+        const auto rawIndex = static_cast<std::uint8_t>((sib >> 3U) & 7U);
+        const auto rawBase = static_cast<std::uint8_t>(sib & 7U);
+        if (rawIndex != 4U || (rex & 0x02U) != 0U) {
+            const auto index = static_cast<std::size_t>(rawIndex) +
+                (((rex & 0x02U) != 0U) ? 8U : 0U);
+            address += state.registers[index] << scale;
+        }
+        if (mod == 0U && rawBase == 5U) {
+            if (!hasRange(code, cursor, 4U)) {
+                error = "Truncated SIB no-base displacement";
+                return false;
+            }
+            displacement = static_cast<std::int32_t>(readU32(code, cursor));
+            cursor += 4U;
+        } else {
+            const auto base = static_cast<std::size_t>(rawBase) +
+                (((rex & 0x01U) != 0U) ? 8U : 0U);
+            address += state.registers[base];
+        }
+    } else if (mod == 0U && rawRm == 5U) {
+        ripRelative = true;
+        if (!hasRange(code, cursor, 4U)) {
+            error = "Truncated RIP-relative displacement";
+            return false;
+        }
+        displacement = static_cast<std::int32_t>(readU32(code, cursor));
+        cursor += 4U;
+    } else {
+        const auto base = static_cast<std::size_t>(rawRm) +
+            (((rex & 0x01U) != 0U) ? 8U : 0U);
+        address = state.registers[base];
+    }
+    if (mod == 1U) {
+        if (!hasRange(code, cursor, 1U)) {
+            error = "Truncated 8-bit displacement";
+            return false;
+        }
+        displacement += static_cast<std::int8_t>(code[cursor++]);
+    } else if (mod == 2U) {
+        if (!hasRange(code, cursor, 4U)) {
+            error = "Truncated 32-bit displacement";
+            return false;
+        }
+        displacement += static_cast<std::int32_t>(readU32(code, cursor));
+        cursor += 4U;
+    }
+    if (ripRelative) address = static_cast<std::uint64_t>(cursor);
+    decoded.rm = Operand{false, 0U,
+        address + static_cast<std::uint64_t>(displacement)};
+    decoded.next = cursor;
+    return true;
+}
+
+[[nodiscard]] bool readOperand(const Operand& operand, const CpuState64& state,
+                               Memory64* memory, std::uint64_t& value) noexcept {
+    if (operand.isRegister) {
+        value = state.registers[operand.registerNumber];
+        return true;
+    }
+    return memory != nullptr && memory->read64(operand.address, value);
+}
+[[nodiscard]] bool writeOperand(const Operand& operand, CpuState64& state,
+                                Memory64* memory, std::uint64_t value) noexcept {
+    if (operand.isRegister) {
+        state.registers[operand.registerNumber] = value;
+        return true;
+    }
+    return memory != nullptr && memory->write64(operand.address, value);
+}
 [[nodiscard]] ExecutionResult64 failure(CpuState64 state, StopReason64 reason,
                                         std::uint64_t executed,
-                                        const char* message) {
+                                        const std::string& message) {
     return ExecutionResult64{state, reason, executed, message};
 }
 
-} // namespace
-
-ExecutionResult64 run64(std::span<const std::uint8_t> code,
-                        CpuState64 initialState,
-                        std::uint64_t instructionLimit) {
-    if (initialState.rip > static_cast<std::uint64_t>(code.size())) {
+ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
+                          CpuState64 initialState,
+                          std::uint64_t instructionLimit) {
+    if (initialState.rip > static_cast<std::uint64_t>(code.size()))
         return failure(initialState, StopReason64::invalidState, 0U,
                        "Initial RIP is outside the code buffer");
-    }
-
     auto state = initialState;
     state.rflags |= flags64::reserved;
     std::uint64_t executed = 0U;
-
     while (state.rip < static_cast<std::uint64_t>(code.size())) {
-        if (executed >= instructionLimit) {
+        if (executed >= instructionLimit)
             return failure(state, StopReason64::instructionLimit, executed,
                            "Instruction budget exhausted");
-        }
-
         auto cursor = static_cast<std::size_t>(state.rip);
         bool hasRex = false;
         std::uint8_t rex = 0U;
         if (code[cursor] >= 0x40U && code[cursor] <= 0x4FU) {
             hasRex = true;
             rex = code[cursor++];
-            if (!hasRange(code, cursor, 1U)) {
+            if (!hasRange(code, cursor, 1U))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated REX-prefixed instruction");
-            }
         }
-
         const auto opcode = code[cursor++];
         if (opcode == 0x90U && !hasRex) {
             state.rip = static_cast<std::uint64_t>(cursor);
         } else if (opcode >= 0xB8U && opcode <= 0xBFU &&
                    hasRex && (rex & 0x08U) != 0U) {
-            if (!hasRange(code, cursor, 8U)) {
+            if (!hasRange(code, cursor, 8U))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated MOV r64,imm64");
-            }
-            const auto lowRegister = static_cast<std::size_t>(opcode - 0xB8U);
-            const auto registerNumber =
-                lowRegister + (((rex & 0x01U) != 0U) ? 8U : 0U);
-            state.registers[registerNumber] = readU64(code, cursor);
-            cursor += 8U;
-            state.rip = static_cast<std::uint64_t>(cursor);
+            const auto reg = static_cast<std::size_t>(opcode - 0xB8U) +
+                (((rex & 0x01U) != 0U) ? 8U : 0U);
+            state.registers[reg] = readU64(code, cursor);
+            state.rip = static_cast<std::uint64_t>(cursor + 8U);
         } else if ((opcode == 0x05U || opcode == 0x2DU) &&
                    hasRex && (rex & 0x08U) != 0U) {
-            if (!hasRange(code, cursor, 4U)) {
+            if (!hasRange(code, cursor, 4U))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated 64-bit arithmetic immediate");
-            }
-            const auto raw = readU32(code, cursor);
-            const auto signedImmediate = static_cast<std::int64_t>(
-                static_cast<std::int32_t>(raw));
-            const auto immediate = static_cast<std::uint64_t>(signedImmediate);
+            const auto immediate = static_cast<std::uint64_t>(
+                static_cast<std::int64_t>(
+                    static_cast<std::int32_t>(readU32(code, cursor))));
             const auto left = state.registers[registerIndex(Register64::rax)];
-            const auto result = opcode == 0x05U
-                ? left + immediate : left - immediate;
+            const auto result = opcode == 0x05U ? left + immediate
+                                                : left - immediate;
             state.registers[registerIndex(Register64::rax)] = result;
-            if (opcode == 0x05U) {
-                updateAddFlags(state, left, immediate, result);
-            } else {
-                updateSubFlags(state, left, immediate, result);
+            if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
+            else updateSubFlags(state, left, immediate, result);
+            state.rip = static_cast<std::uint64_t>(cursor + 4U);
+        } else if (hasRex && (rex & 0x08U) != 0U &&
+                   (opcode == 0x89U || opcode == 0x8BU ||
+                    opcode == 0x01U || opcode == 0x03U ||
+                    opcode == 0x29U || opcode == 0x2BU ||
+                    opcode == 0x31U || opcode == 0x33U ||
+                    opcode == 0x39U || opcode == 0x3BU)) {
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            const Operand regOperand{true, decoded.reg, 0U};
+            const bool reverse = opcode == 0x8BU || opcode == 0x03U ||
+                opcode == 0x2BU || opcode == 0x33U || opcode == 0x3BU;
+            const Operand& destination = reverse ? regOperand : decoded.rm;
+            const Operand& source = reverse ? decoded.rm : regOperand;
+            std::uint64_t left = 0U;
+            std::uint64_t right = 0U;
+            if (!readOperand(destination, state, memory, left) ||
+                !readOperand(source, state, memory, right))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "Guest data operand is unmapped or lacks permission");
+            std::uint64_t result = right;
+            bool shouldWrite = true;
+            if (opcode == 0x01U || opcode == 0x03U) {
+                result = left + right;
+                updateAddFlags(state, left, right, result);
+            } else if (opcode == 0x29U || opcode == 0x2BU ||
+                       opcode == 0x39U || opcode == 0x3BU) {
+                result = left - right;
+                updateSubFlags(state, left, right, result);
+                shouldWrite = opcode != 0x39U && opcode != 0x3BU;
+            } else if (opcode == 0x31U || opcode == 0x33U) {
+                result = left ^ right;
+                state.rflags &= ~kArithmeticFlags;
+                state.rflags |= flags64::reserved;
+                updateCommonFlags(state, result);
             }
-            cursor += 4U;
-            state.rip = static_cast<std::uint64_t>(cursor);
+            if (shouldWrite && !writeOperand(destination, state, memory, result))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "Guest destination is not writable");
+            state.rip = static_cast<std::uint64_t>(decoded.next);
         } else {
             return failure(state, StopReason64::invalidOpcode, executed,
                            "Unsupported x64 opcode or prefix combination");
         }
         ++executed;
     }
-
     return ExecutionResult64{state, StopReason64::completed, executed, {}};
 }
+} // namespace
 
+ExecutionResult64 run64(std::span<const std::uint8_t> code,
+                        CpuState64 initialState,
+                        std::uint64_t instructionLimit) {
+    return execute(code, nullptr, initialState, instructionLimit);
+}
+ExecutionResult64 run64(std::span<const std::uint8_t> code, Memory64& memory,
+                        CpuState64 initialState,
+                        std::uint64_t instructionLimit) {
+    return execute(code, &memory, initialState, instructionLimit);
+}
 } // namespace wincompat::cpu

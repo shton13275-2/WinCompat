@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wincompat/cpu/CpuState64.hpp"
+#include "wincompat/cpu/Memory64.hpp"
 
 #include <cstdint>
 #include <span>
@@ -13,7 +14,8 @@ enum class StopReason64 {
     instructionLimit,
     invalidOpcode,
     truncatedInstruction,
-    invalidState
+    invalidState,
+    memoryFault
 };
 
 struct ExecutionResult64 {
@@ -27,10 +29,16 @@ struct ExecutionResult64 {
     }
 };
 
-// Initial register-only x64 subset: NOP, REX.W MOV r64,imm64,
-// and REX.W ADD/SUB RAX,imm32. RIP is an offset into the supplied buffer.
+// RIP is an offset into the supplied code buffer. The memory overload uses
+// Memory64 for guest data operands; instruction fetch remains bounded by code.
 [[nodiscard]] ExecutionResult64 run64(
     std::span<const std::uint8_t> code,
+    CpuState64 initialState = {},
+    std::uint64_t instructionLimit = 100000U);
+
+[[nodiscard]] ExecutionResult64 run64(
+    std::span<const std::uint8_t> code,
+    Memory64& memory,
     CpuState64 initialState = {},
     std::uint64_t instructionLimit = 100000U);
 
