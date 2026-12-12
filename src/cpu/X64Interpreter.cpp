@@ -72,6 +72,46 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
         state.rflags |= flags64::overflow;
 }
 
+[[nodiscard]] bool conditionMet(std::uint8_t condition,
+                                std::uint64_t flags) noexcept {
+    const bool cf = (flags & flags64::carry) != 0U;
+    const bool pf = (flags & flags64::parity) != 0U;
+    const bool zf = (flags & flags64::zero) != 0U;
+    const bool sf = (flags & flags64::sign) != 0U;
+    const bool of = (flags & flags64::overflow) != 0U;
+    switch (condition & 0x0FU) {
+    case 0x0U: return of;
+    case 0x1U: return !of;
+    case 0x2U: return cf;
+    case 0x3U: return !cf;
+    case 0x4U: return zf;
+    case 0x5U: return !zf;
+    case 0x6U: return cf || zf;
+    case 0x7U: return !cf && !zf;
+    case 0x8U: return sf;
+    case 0x9U: return !sf;
+    case 0xAU: return pf;
+    case 0xBU: return !pf;
+    case 0xCU: return sf != of;
+    case 0xDU: return sf == of;
+    case 0xEU: return zf || (sf != of);
+    case 0xFU: return !zf && (sf == of);
+    default: return false;
+    }
+}
+
+[[nodiscard]] bool relativeTarget(std::size_t next,
+                                  std::int64_t displacement,
+                                  std::size_t codeSize,
+                                  std::uint64_t& target) noexcept {
+    const auto candidate = static_cast<std::int64_t>(next) + displacement;
+    if (candidate < 0 ||
+        candidate > static_cast<std::int64_t>(codeSize))
+        return false;
+    target = static_cast<std::uint64_t>(candidate);
+    return true;
+}
+
 [[nodiscard]] bool decodeModRm(std::span<const std::uint8_t> code,
                                std::size_t cursor, std::uint8_t rex,
                                const CpuState64& state,
@@ -202,7 +242,60 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                executed, "Truncated REX-prefixed instruction");
         }
         const auto opcode = code[cursor++];
-        if (opcode == 0x90U && !hasRex) {
+        if (!hasRex && (opcode == 0xEBU || opcode == 0xE9U)) {
+            const std::size_t displacementSize = opcode == 0xEBU ? 1U : 4U;
+            if (!hasRange(code, cursor, displacementSize))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated relative JMP displacement");
+            const std::int64_t displacement = opcode == 0xEBU
+                ? static_cast<std::int8_t>(code[cursor])
+                : static_cast<std::int32_t>(readU32(code, cursor));
+            cursor += displacementSize;
+            std::uint64_t target = 0U;
+            if (!relativeTarget(cursor, displacement, code.size(), target))
+                return failure(state, StopReason64::invalidBranchTarget,
+                               executed, "Relative JMP target is outside the code buffer");
+            state.rip = target;
+        } else if (!hasRex && opcode >= 0x70U && opcode <= 0x7FU) {
+            if (!hasRange(code, cursor, 1U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated short Jcc displacement");
+            const auto displacement = static_cast<std::int8_t>(code[cursor++]);
+            if (conditionMet(static_cast<std::uint8_t>(opcode & 0x0FU),
+                             state.rflags)) {
+                std::uint64_t target = 0U;
+                if (!relativeTarget(cursor, displacement, code.size(), target))
+                    return failure(state, StopReason64::invalidBranchTarget,
+                                   executed, "Short Jcc target is outside the code buffer");
+                state.rip = target;
+            } else {
+                state.rip = static_cast<std::uint64_t>(cursor);
+            }
+        } else if (!hasRex && opcode == 0x0FU) {
+            if (!hasRange(code, cursor, 1U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated two-byte opcode");
+            const auto secondOpcode = code[cursor++];
+            if (secondOpcode < 0x80U || secondOpcode > 0x8FU)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported 0F-prefixed x64 opcode");
+            if (!hasRange(code, cursor, 4U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated near Jcc displacement");
+            const auto displacement =
+                static_cast<std::int32_t>(readU32(code, cursor));
+            cursor += 4U;
+            if (conditionMet(static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                             state.rflags)) {
+                std::uint64_t target = 0U;
+                if (!relativeTarget(cursor, displacement, code.size(), target))
+                    return failure(state, StopReason64::invalidBranchTarget,
+                                   executed, "Near Jcc target is outside the code buffer");
+                state.rip = target;
+            } else {
+                state.rip = static_cast<std::uint64_t>(cursor);
+            }
+        } else if (opcode == 0x90U && !hasRex) {
             state.rip = static_cast<std::uint64_t>(cursor);
         } else if (opcode >= 0xB8U && opcode <= 0xBFU &&
                    hasRex && (rex & 0x08U) != 0U) {
