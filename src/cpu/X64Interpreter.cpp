@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 
 namespace wincompat::cpu {
 namespace {
@@ -82,8 +81,7 @@ void updateSubFlags(CpuState64& state, std::uint64_t left,
 ExecutionResult64 run64(std::span<const std::uint8_t> code,
                         CpuState64 initialState,
                         std::uint64_t instructionLimit) {
-    if (code.size() > std::numeric_limits<std::uint64_t>::max() ||
-        initialState.rip > static_cast<std::uint64_t>(code.size())) {
+    if (initialState.rip > static_cast<std::uint64_t>(code.size())) {
         return failure(initialState, StopReason64::invalidState, 0U,
                        "Initial RIP is outside the code buffer");
     }
