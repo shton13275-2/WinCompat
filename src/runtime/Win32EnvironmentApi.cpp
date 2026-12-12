@@ -189,11 +189,29 @@ const std::string* Win32EnvironmentStore::find(const std::string& name) const {
 }
 
 void Win32EnvironmentStore::set(const std::string& name, const std::string& value) {
-    variables[toUpperAscii(name)] = value;
+    const std::string key = toUpperAscii(name);
+    variables[key] = value;
+    wideVariables.erase(key);
+}
+
+void Win32EnvironmentStore::setWide(
+    const std::string& name, const std::vector<std::uint16_t>& value) {
+    const std::string key = toUpperAscii(name);
+    variables[key] = wideToNarrowOrEmpty(value);
+    wideVariables[key] = value;
+}
+
+const std::vector<std::uint16_t>* Win32EnvironmentStore::findWide(
+    const std::string& name) const {
+    const auto found = wideVariables.find(toUpperAscii(name));
+    return found == wideVariables.end() ? nullptr : &found->second;
 }
 
 bool Win32EnvironmentStore::erase(const std::string& name) {
-    return variables.erase(toUpperAscii(name)) != 0U;
+    const std::string key = toUpperAscii(name);
+    const bool removedNarrow = variables.erase(key) != 0U;
+    const bool removedWide = wideVariables.erase(key) != 0U;
+    return removedNarrow || removedWide;
 }
 
 Win32ApiInstallResult registerEnvironmentWin32Apis(
@@ -348,7 +366,9 @@ Win32ApiInstallResult registerEnvironmentWin32Apis(
             return true;
         }
         std::vector<std::uint16_t> wideValue;
-        if (!narrowToWide(*value, wideValue)) {
+        if (const auto* storedWide = store.findWide(name); storedWide != nullptr) {
+            wideValue = *storedWide;
+        } else if (!narrowToWide(*value, wideValue)) {
             env.setLastError(kEnvironmentErrorInvalidParameter);
             setEax(s, 0U);
             return true;
@@ -476,7 +496,7 @@ Win32ApiInstallResult registerEnvironmentWin32Apis(
             setEax(s, 0U);
             return true;
         }
-        store.set(name, wideToNarrowOrEmpty(valueUnits));
+        store.setWide(name, valueUnits);
         setEax(s, 1U);
         return true;
     };
