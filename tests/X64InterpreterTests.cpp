@@ -235,7 +235,7 @@ int main() {
     constexpr std::array<std::uint8_t, 3> indirectMemoryCall{
         0xFFU, 0x10U, 0x90U // call qword ptr [rax]
     };
-    constexpr std::uint64_t targetSlot = 0x0000001200001100ULL;
+    constexpr std::uint64_t targetSlot = dataBase + 128U;
     ok &= expect(memory.map(targetSlot, 8U),
                  "maps storage for indirect memory target");
     ok &= expect(memory.write64(targetSlot, 2U),
