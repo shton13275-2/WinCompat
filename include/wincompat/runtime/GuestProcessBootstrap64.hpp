@@ -8,9 +8,12 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wincompat::runtime {
+
+class GuestModuleManager64;
 
 struct GuestProcessBootstrapOptions64 {
     std::uint64_t stackBase{0x0000000070000000ULL};
@@ -36,6 +39,16 @@ struct GuestProcessBootstrapResult64 {
 [[nodiscard]] GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
     std::span<const std::uint8_t> file,
     cpu::Memory64& memory,
+    const GuestProcessBootstrapOptions64& options = {});
+
+// Variant that resolves the EXE's imports through a persistent module manager.
+// The caller must keep the manager, its VFS, and its registry alive while the
+// returned process image can execute.
+[[nodiscard]] GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
+    std::span<const std::uint8_t> file,
+    std::string_view imagePath,
+    cpu::Memory64& memory,
+    GuestModuleManager64& moduleManager,
     const GuestProcessBootstrapOptions64& options = {});
 
 } // namespace wincompat::runtime
