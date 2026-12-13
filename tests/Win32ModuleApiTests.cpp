@@ -606,11 +606,15 @@ int main(){
             environment.lastError()==runtime::kErrorInvalidHandle,
             "FreeLibrary rejects an unknown module handle");
 
- // Repeated LoadLibrary calls hold independent references.
+ // ANSI, UTF-16, and repeated ANSI loads each hold an independent reference.
  result=invoke(memory,stack,dispatcher,freeLibrary,{base});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             modules.loadedModuleCount()==9U&&memory.canExecute(base+0x1000U,1U),
-            "the first FreeLibrary keeps a twice-loaded DLL mapped");
+            "the first FreeLibrary leaves two DLL references mapped");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{base});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==9U&&memory.canExecute(base+0x1000U,1U),
+            "the second FreeLibrary leaves the final DLL reference mapped");
  result=invoke(memory,stack,dispatcher,freeLibrary,{base});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             modules.loadedModuleCount()==8U&&!memory.canExecute(base+0x1000U,1U),
