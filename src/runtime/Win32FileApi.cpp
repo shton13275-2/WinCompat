@@ -247,7 +247,7 @@ bool buildFullPath(
             if (uncRoot.size() != 2U) {
                 return false;
             }
-            root = "\\\\" + uncRoot[0U] + "\\" + uncRoot[1U] + "\\";
+            root = "\\" + uncRoot[0U] + "\\" + uncRoot[1U] + "\\";
         } else {
             return false;
         }
