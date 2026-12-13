@@ -3046,6 +3046,138 @@ Win32ApiInstallResult registerFileWin32Apis(
     const auto getFullPathNameA = makeGetFullPathName(false);
     const auto getFullPathNameW = makeGetFullPathName(true);
 
+    const auto makeGetFullPathName =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t inputAddress = 0U;
+                std::uint32_t capacity = 0U;
+                std::uint32_t output = 0U;
+                std::uint32_t filePartOutput = 0U;
+                if (!readArgument(guestMemory, stack, 0U, inputAddress) ||
+                    !readArgument(guestMemory, stack, 1U, capacity) ||
+                    !readArgument(guestMemory, stack, 2U, output) ||
+                    !readArgument(guestMemory, stack, 3U, filePartOutput)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string input;
+                const bool inputRead = wide
+                    ? readGuestWideString(guestMemory, inputAddress, input)
+                    : readGuestAnsiString(guestMemory, inputAddress, input);
+                if (!inputRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string fullPath;
+                std::size_t filePartByteOffset = 0U;
+                if (!resolveFullPathName(
+                        input, processEnvironment->currentDirectory(),
+                        fullPath, filePartByteOffset)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint16_t> widePath;
+                std::size_t filePartOffset = filePartByteOffset;
+                if (wide) {
+                    std::vector<std::uint16_t> widePrefix;
+                    if (!encodeUtf8ToUtf16(fullPath, widePath) ||
+                        !encodeUtf8ToUtf16(
+                            std::string_view(fullPath).substr(
+                                0U, filePartByteOffset),
+                            widePrefix)) {
+                        environment.setLastError(kErrorFilenameExcedRange);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                    filePartOffset = widePrefix.size();
+                }
+                const auto required = static_cast<std::uint32_t>(
+                    wide ? widePath.size() : fullPath.size());
+                if (required >= kMaximumPathLength) {
+                    environment.setLastError(kErrorFilenameExcedRange);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (capacity == 0U || capacity <= required) {
+                    setEax(state, required + 1U);
+                    return true;
+                }
+
+                const auto characterSize = wide ? 2U : 1U;
+                const auto outputSize =
+                    (static_cast<std::uint64_t>(required) + 1ULL) *
+                    characterSize;
+                if (output == 0U ||
+                    static_cast<std::uint64_t>(output) + outputSize - 1ULL >
+                        std::numeric_limits<std::uint32_t>::max() ||
+                    !guestMemory.canWrite(
+                        output, static_cast<std::uint32_t>(outputSize)) ||
+                    (filePartOutput != 0U &&
+                     !guestMemory.canWrite(filePartOutput, 4U))) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                bool written = true;
+                if (wide) {
+                    for (std::uint32_t index = 0U; index <= required; ++index) {
+                        const auto unit = index < required
+                            ? widePath[index]
+                            : 0U;
+                        const auto address = output + index * 2U;
+                        if (!guestMemory.write8(
+                                address,
+                                static_cast<std::uint8_t>(unit & 0xFFU)) ||
+                            !guestMemory.write8(
+                                address + 1U,
+                                static_cast<std::uint8_t>(unit >> 8U))) {
+                            written = false;
+                            break;
+                        }
+                    }
+                } else {
+                    const auto bytes = std::span<const std::uint8_t>(
+                        reinterpret_cast<const std::uint8_t*>(fullPath.data()),
+                        fullPath.size());
+                    written = guestMemory.writeBytes(output, bytes) &&
+                        guestMemory.write8(output + required, 0U);
+                }
+                const auto filePartAddress =
+                    static_cast<std::uint64_t>(output) +
+                    static_cast<std::uint64_t>(filePartOffset) *
+                        characterSize;
+                if (!written ||
+                    (filePartOutput != 0U &&
+                     (filePartAddress >
+                          std::numeric_limits<std::uint32_t>::max() ||
+                      !guestMemory.write32(
+                          filePartOutput,
+                          static_cast<std::uint32_t>(filePartAddress))))) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required);
+                return true;
+            };
+        };
+    const auto getFullPathNameA = makeGetFullPathName(false);
+    const auto getFullPathNameW = makeGetFullPathName(true);
+
     const auto makeSetCurrentDirectory =
         [&fileSystem, processEnvironment, &environment](bool wide) {
             return [&fileSystem, processEnvironment, &environment, wide](
