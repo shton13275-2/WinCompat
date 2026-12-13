@@ -1049,7 +1049,7 @@ int main() {
     {
         constexpr std::uint64_t codeBase = 0x0000000142001000ULL;
         constexpr std::uint64_t stackBase = 0x0000000071000000ULL;
-        constexpr std::uint64_t hostReturn = 0x0000000180001000ULL;
+        constexpr std::uint64_t hostReturn = codeBase + 6U;
         Memory64 guestMemory(0x4000U);
         ok &= expect(guestMemory.map(
                          codeBase, 0x100U,
