@@ -178,13 +178,17 @@ int main() {
         resolve(registry, "kernel32.dll", "GetCommandLineW");
     const auto commandLineResult = invoke(
         memory, stack, dispatcher, getCommandLineW);
-    std::uint32_t commandLineBuffer = 0U;
+    std::uint8_t commandLineFirstByte = 0U;
+    std::uint8_t commandLineSecondByte = 0xFFU;
     ok &= expect(getCommandLineW != 0U &&
                      commandLineResult.reason == cpu::StopReason::halted &&
                      reg(commandLineResult.state, cpu::Register32::eax) != 0U &&
-                     memory.read32(reg(commandLineResult.state, cpu::Register32::eax) + 4U,
-                                   commandLineBuffer) &&
-                     commandLineBuffer != 0U,
+                     memory.read8(reg(commandLineResult.state, cpu::Register32::eax),
+                                  commandLineFirstByte) &&
+                     memory.read8(reg(commandLineResult.state, cpu::Register32::eax) + 1U,
+                                  commandLineSecondByte) &&
+                     commandLineFirstByte == static_cast<std::uint8_t>('C') &&
+                     commandLineSecondByte == 0U,
                  "returns the process command line buffer as UTF-16");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
