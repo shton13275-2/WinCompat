@@ -23,16 +23,18 @@ void u64(std::vector<std::uint8_t>& b, std::size_t o, std::uint64_t v) {
     for (unsigned i = 0; i < 8U; ++i) b[o + i] = static_cast<std::uint8_t>(v >> (i * 8U));
 }
 std::vector<std::uint8_t> makeDll() {
-    std::vector<std::uint8_t> b(0x600U, 0U);
+    std::vector<std::uint8_t> b(0xA00U, 0U);
     b[0] = 'M'; b[1] = 'Z'; u32(b, 0x3CU, static_cast<std::uint32_t>(kPe));
     b[kPe] = 'P'; b[kPe + 1U] = 'E';
-    u16(b, kPe + 4U, 0x8664U); u16(b, kPe + 6U, 2U);
+    u16(b, kPe + 4U, 0x8664U); u16(b, kPe + 6U, 3U);
     u16(b, kPe + 20U, 0xF0U); u16(b, kPe + 22U, 0x2022U);
     u16(b, kOptional, 0x20BU); u32(b, kOptional + 16U, 0U);
     u64(b, kOptional + 24U, kBase);
     u32(b, kOptional + 32U, 0x1000U); u32(b, kOptional + 36U, 0x200U);
-    u32(b, kOptional + 56U, 0x3000U); u32(b, kOptional + 60U, 0x200U);
+    u32(b, kOptional + 56U, 0x4000U); u32(b, kOptional + 60U, 0x200U);
     u32(b, kOptional + 108U, 16U);
+    u32(b, kOptional + 152U, 0x3000U);
+    u32(b, kOptional + 156U, 12U);
     u32(b, kOptional + 112U, 0x2000U);
     u32(b, kOptional + 116U, 0x100U);
     const std::string name = ".text";
@@ -68,6 +70,20 @@ std::vector<std::uint8_t> makeDll() {
     for (std::size_t i = 0; i < exportName.size(); ++i)
         b[0x490U + i] = static_cast<std::uint8_t>(exportName[i]);
     b[0x500U] = 0x5AU;
+    u64(b, 0x220U, kBase + 0x1234U);
+    const auto relocSection = dataSection + 40U;
+    const std::string relocName = ".reloc";
+    for (std::size_t i = 0; i < relocName.size(); ++i)
+        b[relocSection + i] = static_cast<std::uint8_t>(relocName[i]);
+    u32(b, relocSection + 8U, 0x200U);
+    u32(b, relocSection + 12U, 0x3000U);
+    u32(b, relocSection + 16U, 0x200U);
+    u32(b, relocSection + 20U, 0x800U);
+    u32(b, relocSection + 36U, 0x42000040U);
+    u32(b, 0x800U, 0x1000U);
+    u32(b, 0x804U, 12U);
+    u16(b, 0x808U, 0xA020U);
+    u16(b, 0x80AU, 0U);
     b[0x200U] = 0xC3U;
     return b;
 }
@@ -76,7 +92,7 @@ std::vector<std::uint8_t> makeDllWithImport(
     const std::string& dependency, std::uint64_t imageBase = kBase) {
     auto bytes = makeDll();
     u64(bytes, kOptional + 24U, imageBase);
-    bytes.resize(0x800U, 0U);
+    bytes.resize(0xA00U, 0U);
     const auto dataSection = kSection + 40U;
     u32(bytes, dataSection + 8U, 0x400U);
     u32(bytes, dataSection + 16U, 0x400U);
@@ -132,6 +148,35 @@ int main() {
     std::string error;
     ok &= expect(manager.loadLibrary("C:/app/sample.dll", handle, error),
                  "maps a PE32+ DLL with no imports");
+
+    {
+        cpu::Memory64 relocationMemory(0x20000U);
+        runtime::VirtualFileSystem relocationFs(1024U * 1024U);
+        runtime::ApiRegistry relocationRegistry;
+        runtime::GuestModuleManager64 relocationManager(
+            relocationMemory, relocationFs, relocationRegistry);
+        const auto first = makeDll();
+        const auto second = makeDll();
+        ok &= expect(putFile(relocationFs, "C:/reloc/first.dll", first) &&
+                         putFile(relocationFs, "C:/reloc/second.dll", second),
+                     "stores two DLLs with the same preferred image base");
+        std::uint64_t firstHandle = 0U;
+        std::uint64_t secondHandle = 0U;
+        std::string relocationError;
+        ok &= expect(relocationManager.loadLibrary(
+                         "C:/reloc/first.dll", firstHandle, relocationError) &&
+                         firstHandle == kBase,
+                     "loads the first DLL at its preferred image base");
+        ok &= expect(relocationManager.loadLibrary(
+                         "C:/reloc/second.dll", secondHandle, relocationError) &&
+                         secondHandle != kBase && secondHandle > kBase,
+                     "relocates a second DLL when its preferred base is occupied");
+        std::uint64_t relocatedPointer = 0U;
+        ok &= expect(relocationMemory.read64(
+                         secondHandle + 0x1020U, relocatedPointer) &&
+                         relocatedPointer == secondHandle + 0x1234U,
+                     "applies DIR64 relocation entries at the selected image base");
+    }
     ok &= expect(handle == kBase && manager.loadedModuleCount() == 1U,
                  "returns the mapped 64-bit image base and tracks the module");
     ok &= expect(registry.hasModule("sample.dll"),
