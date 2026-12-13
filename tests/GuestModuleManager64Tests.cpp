@@ -213,5 +213,32 @@ int main() {
                      "rolls back the root module, exports, and mapped image");
     }
 
+
+    {
+        cpu::Memory64 transitiveMemory(0x30000U);
+        runtime::VirtualFileSystem transitiveFs(1024U * 1024U);
+        runtime::ApiRegistry transitiveRegistry;
+        runtime::GuestModuleManager64 transitiveManager(
+            transitiveMemory, transitiveFs, transitiveRegistry);
+        const auto root = makeDllWithImport("child.dll");
+        const auto child = makeDllWithImport(
+            "missing-grandchild.dll", kBase + 0x10000U);
+        ok &= expect(putFile(transitiveFs, "C:/transitive/root.dll", root) &&
+                         putFile(transitiveFs, "C:/transitive/child.dll", child),
+                     "stores a two-level dependency chain with a missing leaf");
+        std::uint64_t transitiveHandle = 0U;
+        std::string transitiveError;
+        ok &= expect(!transitiveManager.loadLibrary(
+                         "C:/transitive/root.dll", transitiveHandle,
+                         transitiveError),
+                     "fails a dependency chain when its nested dependency is missing");
+        ok &= expect(transitiveManager.loadedModuleCount() == 0U &&
+                         transitiveRegistry.moduleCount() == 0U &&
+                         !transitiveMemory.canRead(kBase + 0x1000U, 1U) &&
+                         !transitiveMemory.canRead(
+                             kBase + 0x10000U + 0x1000U, 1U),
+                     "rolls back both parent and child after nested dependency failure");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
