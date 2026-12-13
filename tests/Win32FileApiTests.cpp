@@ -208,6 +208,123 @@ int main() {
                      commandLineABytes.back() == 0U,
                  "returns the process command line buffer as ANSI");
 
+    const auto setCurrentDirectoryA =
+        resolve(registry, "kernel32.dll", "SetCurrentDirectoryA");
+    const auto setCurrentDirectoryW =
+        resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");
+    std::uint32_t directorySetupError = 0U;
+    ok &= expect(setCurrentDirectoryA != 0U && setCurrentDirectoryW != 0U &&
+                     fileSystem.createDirectory("C:\\app", directorySetupError) &&
+                     fileSystem.createDirectory(
+                         "C:\\app\\subdir", directorySetupError) &&
+                     fileSystem.createDirectory(
+                         "C:\\app\\subdir\\child", directorySetupError),
+                 "registers current-directory setters and creates test directories");
+
+    const char subdirectoryA[] = "C:\\app\\subdir";
+    const auto subdirectoryABytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(subdirectoryA),
+        sizeof(subdirectoryA));
+    ok &= expect(memory.writeBytes(kPath, subdirectoryABytes),
+                 "writes an ANSI directory path");
+    auto setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 1U &&
+                     processEnvironment.currentDirectory() == "C:\\app\\subdir",
+                 "SetCurrentDirectoryA updates the process current directory");
+
+    const char relativeChildA[] = "child";
+    const auto relativeChildBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(relativeChildA),
+        sizeof(relativeChildA));
+    ok &= expect(memory.writeBytes(kPath, relativeChildBytes),
+                 "writes a relative current-directory path");
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 1U &&
+                     processEnvironment.currentDirectory() ==
+                         "C:\\app\\subdir\\child",
+                 "SetCurrentDirectoryA resolves paths relative to the current directory");
+
+    const char16_t parentDirectoryW[] = u"C:\\app";
+    for (std::size_t index = 0U;
+         index < sizeof(parentDirectoryW) / sizeof(parentDirectoryW[0]);
+         ++index) {
+        const auto unit = static_cast<std::uint16_t>(parentDirectoryW[index]);
+        ok &= expect(
+            memory.write8(
+                kUnicodePath + static_cast<std::uint32_t>(index * 2U),
+                static_cast<std::uint8_t>(unit & 0xFFU)) &&
+                memory.write8(
+                    kUnicodePath + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U)),
+            "writes a UTF-16 current-directory path");
+    }
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryW, {kUnicodePath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 1U &&
+                     processEnvironment.currentDirectory() == "C:\\app",
+                 "SetCurrentDirectoryW updates the process current directory");
+
+    std::uint32_t currentDirectoryDescriptorBuffer = 0U;
+    std::uint8_t processParametersDirectoryFirstByte = 0U;
+    ok &= expect(
+        memory.read32(
+            processEnvironment.processParametersAddress() +
+                runtime::kGuestProcessParameters32CurrentDirectoryOffset +
+                runtime::kGuestUnicodeString32BufferOffset,
+            currentDirectoryDescriptorBuffer) &&
+            currentDirectoryDescriptorBuffer != 0U &&
+            memory.read8(currentDirectoryDescriptorBuffer,
+                         processParametersDirectoryFirstByte) &&
+            processParametersDirectoryFirstByte ==
+                static_cast<std::uint8_t>('C'),
+        "updates the PEB process-parameters current-directory UNICODE_STRING");
+
+    const char fileInsteadOfDirectory[] = "C:\\app\\not-a-directory.txt";
+    std::uint32_t directoryTestFile = runtime::kInvalidFileHandle;
+    ok &= expect(
+        fileSystem.createFile(
+            fileInsteadOfDirectory, runtime::kGenericRead,
+            runtime::kFileShareRead, runtime::kCreateNew,
+            directoryTestFile, directorySetupError) &&
+            fileSystem.closeHandle(directoryTestFile, directorySetupError),
+        "creates a file for the not-a-directory error test");
+    const auto filePathBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(fileInsteadOfDirectory),
+        sizeof(fileInsteadOfDirectory));
+    ok &= expect(memory.writeBytes(kPath, filePathBytes),
+                 "writes a file path for SetCurrentDirectoryA");
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 0U &&
+                     environment.lastError() == 267U &&
+                     processEnvironment.currentDirectory() == "C:\\app",
+                 "rejects a file path without changing the current directory");
+
+    const char missingDirectory[] = "C:\\app\\missing";
+    const auto missingDirectoryBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(missingDirectory),
+        sizeof(missingDirectory));
+    ok &= expect(memory.writeBytes(kPath, missingDirectoryBytes),
+                 "writes a missing directory path");
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorPathNotFound &&
+                     processEnvironment.currentDirectory() == "C:\\app",
+                 "reports a missing directory without changing process state");
+
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
     const auto readFile = resolve(registry, "kernel32.dll", "ReadFile");
