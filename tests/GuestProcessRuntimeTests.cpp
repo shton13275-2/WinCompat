@@ -87,7 +87,7 @@ int main() {
     ok &= expect(firstRuntime.registeredApiCount() ==
                      wincompat::runtime::kProcessRuntimeApiCount32 &&
                      firstRuntime.registeredApiCount() == 100U,
-                 "registers all 99 currently implemented Win32 APIs");
+                 "registers all 100 currently implemented Win32 APIs");
     ok &= expect(firstRuntime.threadScheduler().valid(),
                  "creates a process-local child-thread scheduler");
     ok &= expect(firstRuntime.moduleManager().loadedModuleCount() == 0U,
