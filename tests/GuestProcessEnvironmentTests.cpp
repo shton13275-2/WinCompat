@@ -292,6 +292,26 @@ int main() {
                     readU16(memory, processParameters +
                         wincompat::runtime::kGuestProcessParameters32CommandLineOffset)) == 0U,
             "stores normalized process parameters and absolute UTF-16 string pointers");
+
+        const std::string environmentValue = "C:\\Temp";
+        ok &= expect(
+            environment.setEnvironmentVariable(
+                "TEMP", std::string_view(environmentValue), error) &&
+                error == 0U,
+            "updates the process environment");
+        std::array<std::uint8_t, 28U> expectedEnvironmentBytes{};
+        const std::string environmentEntry = "TEMP=" + environmentValue;
+        for (std::size_t index = 0U; index < environmentEntry.size(); ++index) {
+            expectedEnvironmentBytes[index * 2U] =
+                static_cast<std::uint8_t>(environmentEntry[index]);
+        }
+        std::array<std::uint8_t, 28U> actualEnvironmentBytes{};
+        ok &= expect(
+            memory.readBytes(
+                environment.environmentAddress(), actualEnvironmentBytes) &&
+                actualEnvironmentBytes == expectedEnvironmentBytes,
+            "serializes UTF-16 NAME=VALUE entries with a double-NUL block terminator");
+
         std::uint32_t debugEnvironment = 0U;
         std::uint32_t debugLength = 0U;
         std::uint32_t debugMaximum = 0U;
