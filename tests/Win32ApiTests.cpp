@@ -25,6 +25,7 @@ using wincompat::runtime::Win32ApiEnvironment;
 constexpr std::uint32_t kIatAddress = 0x3000U;
 constexpr std::uint32_t kCodeAddress = 0x4000U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
+constexpr std::uint32_t kSystemInfoAddress = 0x9000U;
 constexpr std::uint32_t kThunkBase = 0x7000U;
 constexpr std::uint32_t kStackBase = 0x8000U;
 constexpr std::uint32_t kStackSize = 512U;
@@ -61,6 +62,8 @@ bool prepareGuest(Memory32& memory) {
         !memory.map(kCodeAddress, static_cast<std::uint32_t>(code.size()),
                     MemoryPermissions{true, true, false}) ||
         !memory.map(kOutputAddress, 16U,
+                    MemoryPermissions{true, true, false}) ||
+        !memory.map(kSystemInfoAddress, 36U,
                     MemoryPermissions{true, true, false})) {
         return false;
     }
@@ -139,8 +142,8 @@ int main() {
     const auto installed = wincompat::runtime::registerCoreWin32Apis(
         registry, dispatcher, memory, environment, kThunkBase);
     ok &= expect(installed.success, "installs the core Win32 API set");
-    ok &= expect(installed.apiCount == 10U,
-                 "registers ten core Win32 APIs");
+    ok &= expect(installed.apiCount == 12U,
+                 "registers twelve core Win32 APIs");
 
     const auto setLastErrorAddress =
         resolveAddress(registry, "KERNEL32.DLL", "SetLastError");
@@ -240,6 +243,40 @@ int main() {
                      environment.lastError() ==
                          wincompat::runtime::kWin32ErrorInvalidParameter,
                  "QueryPerformanceFrequency rejects invalid output pointers");
+
+    const auto systemInfoAddress =
+        resolveAddress(registry, "kernel32.dll", "GetSystemInfo");
+    result = invoke(memory, stack, dispatcher, systemInfoAddress,
+                    {kSystemInfoAddress});
+    std::uint32_t pageSize = 0U;
+    std::uint32_t processorCount = 0U;
+    std::uint32_t allocationGranularity = 0U;
+    ok &= expect(result.completed() &&
+                     memory.read32(kSystemInfoAddress + 4U, pageSize) &&
+                     memory.read32(kSystemInfoAddress + 20U, processorCount) &&
+                     memory.read32(kSystemInfoAddress + 28U, allocationGranularity) &&
+                     pageSize == 4096U && processorCount == 1U &&
+                     allocationGranularity == 65536U,
+                 "GetSystemInfo reports the emulated x86 guest system");
+
+    const auto nativeSystemInfoAddress =
+        resolveAddress(registry, "kernelbase.dll", "GetNativeSystemInfo");
+    result = invoke(memory, stack, dispatcher, nativeSystemInfoAddress,
+                    {kSystemInfoAddress});
+    std::uint32_t architecture = 0U;
+    ok &= expect(result.completed() &&
+                     memory.read32(kSystemInfoAddress + 4U, pageSize) &&
+                     memory.read32(kSystemInfoAddress + 20U, processorCount) &&
+                     memory.read32(kSystemInfoAddress, architecture) &&
+                     architecture == 0U && pageSize == 4096U &&
+                     processorCount == 1U,
+                 "GetNativeSystemInfo reports the guest-visible architecture");
+
+    result = invoke(memory, stack, dispatcher, systemInfoAddress, {0x6000U});
+    ok &= expect(result.completed() &&
+                     environment.lastError() ==
+                         wincompat::runtime::kWin32ErrorInvalidParameter,
+                 "GetSystemInfo rejects an invalid output pointer");
 
     const auto originalHandlerCount = dispatcher.hasHandler(kThunkBase);
     const auto duplicateInstall = wincompat::runtime::registerCoreWin32Apis(

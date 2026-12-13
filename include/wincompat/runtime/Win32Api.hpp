@@ -14,7 +14,7 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter = 87U;
-inline constexpr std::size_t kCoreWin32ApiCount = 10U;
+inline constexpr std::size_t kCoreWin32ApiCount = 12U;
 
 // Process-wide clock and error state exposed to registered Win32 APIs. Keep
 // this object alive for as long as the dispatcher may invoke its handlers.
