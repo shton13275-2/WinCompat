@@ -474,7 +474,7 @@ int main() {
 
     environmentResult = invoke(
         memory, stack, dispatcher, expandEnvironmentStringsA,
-        {kPath, kData + 0xA00U, 4U});
+        {kData + 0x500U, kData + 0xA00U, 4U});
     ok &= expect(environmentResult.completed() &&
                      reg(environmentResult.state, cpu::Register32::eax) == 17U,
                  "ExpandEnvironmentStringsA reports required buffer size");
