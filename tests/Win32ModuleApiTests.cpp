@@ -249,6 +249,8 @@ int main(){
  result=invoke(memory,stack,dispatcher,loadW,{kPath});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==base,
             "LoadLibraryW resolves an already loaded DLL by UTF-16 path");
+ ok&=expect(memory.writeBytes(kPath,dllPathBytes),
+            "restores the ANSI DLL path before the repeated LoadLibraryA call");
 
  ok&=expect(modules.loadedModuleCount()==1U&&
   memory.canExecute(base+0x1000U,1U),
