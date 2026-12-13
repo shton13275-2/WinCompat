@@ -2982,8 +2982,12 @@ Win32ApiInstallResult registerFileWin32Apis(
 
                 std::string name;
                 const bool nameRead = wide
-                    ? readGuestWideString(guestMemory, nameAddress, name)
-                    : readGuestAnsiString(guestMemory, nameAddress, name);
+                    ? readGuestWideString(
+                          guestMemory, nameAddress, name,
+                          kMaximumEnvironmentStringLength)
+                    : readGuestAnsiString(
+                          guestMemory, nameAddress, name,
+                          kMaximumEnvironmentStringLength);
                 if (!nameRead) {
                     environment.setLastError(kWin32ErrorInvalidParameter);
                     setEax(state, 0U);
@@ -2997,6 +3001,17 @@ Win32ApiInstallResult registerFileWin32Apis(
                     return true;
                 }
                 if (value.empty()) {
+                    if (capacity != 0U && outputAddress != 0U) {
+                        const auto terminatorSize = wide ? 2U : 1U;
+                        if (!guestMemory.canWrite(outputAddress, terminatorSize) ||
+                            !guestMemory.write8(outputAddress, 0U) ||
+                            (wide &&
+                             !guestMemory.write8(outputAddress + 1U, 0U))) {
+                            environment.setLastError(kErrorNoAccess);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                    }
                     setEax(state, 0U);
                     return true;
                 }
