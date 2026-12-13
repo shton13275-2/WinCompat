@@ -179,7 +179,7 @@ int main(){
 
  const auto apis=runtime::registerModuleWin32Apis(
   registry,dispatcher,memory,environment,modules,kModuleThunk);
- ok&=expect(apis.success&&apis.apiCount==7U,"installs five module APIs");
+ ok&=expect(apis.success&&apis.apiCount==7U,"installs seven module APIs");
  const auto load=resolve(registry,"LoadLibraryA");
  const auto getModule=resolve(registry,"GetModuleHandleA");
  const auto loadW=resolve(registry,"LoadLibraryW");
@@ -199,6 +199,7 @@ int main(){
  result=invoke(memory,stack,dispatcher,getModule,{kPath});
  const auto kernel32Handle=reg(result.state,cpu::Register32::eax);
  ok&=expect(result.completed()&&kernel32Handle==0x7FFB0000U,
+  "GetModuleHandleA returns the built-in kernel32 module handle");
 
  // Wide module names are decoded from guest UTF-16 before VFS lookup.
  const char16_t wideKernel32[] = u"kernel32.dll";
@@ -212,7 +213,6 @@ int main(){
  result=invoke(memory,stack,dispatcher,getModuleW,{kPath});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0x7FFB0000U,
             "GetModuleHandleW resolves the built-in kernel32 module");
-  "GetModuleHandleA returns the built-in kernel32 module handle");
  const char apiName[]="LoadLibraryA";
  const auto apiNameBytes=std::span<const std::uint8_t>(
   reinterpret_cast<const std::uint8_t*>(apiName),sizeof(apiName));
