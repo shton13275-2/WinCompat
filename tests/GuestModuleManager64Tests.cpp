@@ -71,6 +71,36 @@ std::vector<std::uint8_t> makeDll() {
     b[0x200U] = 0xC3U;
     return b;
 }
+
+std::vector<std::uint8_t> makeDllWithImport(const std::string& dependency) {
+    auto bytes = makeDll();
+    bytes.resize(0x800U, 0U);
+    const auto dataSection = kSection + 40U;
+    u32(bytes, dataSection + 8U, 0x400U);
+    u32(bytes, dataSection + 16U, 0x400U);
+    u32(bytes, dataSection + 36U, 0xC0000040U);
+    // Keep the existing export directory at RVA 0x2000 and place the
+    // import table in the remaining writable portion of .rdata.
+    u32(bytes, kOptional + 120U, 0x2200U);
+    u32(bytes, kOptional + 124U, 40U);
+    u32(bytes, 0x600U, 0x2240U); // OriginalFirstThunk
+    u32(bytes, 0x60CU, 0x2230U); // Name RVA
+    u32(bytes, 0x610U, 0x2260U); // FirstThunk
+    for (std::size_t i = 0U; i < dependency.size(); ++i) {
+        bytes[0x630U + i] = static_cast<std::uint8_t>(dependency[i]);
+    }
+    u64(bytes, 0x640U, 0x2270U);
+    u64(bytes, 0x648U, 0U);
+    u16(bytes, 0x670U, 0U);
+    const std::string symbol = "SampleData";
+    for (std::size_t i = 0U; i < symbol.size(); ++i) {
+        bytes[0x672U + i] = static_cast<std::uint8_t>(symbol[i]);
+    }
+    // Imports need a callable target, so expose the .text entry as well.
+    u32(bytes, 0x440U, 0x1000U);
+    return bytes;
+}
+
 bool expect(bool ok, const char* message) {
     if (!ok) std::cerr << "FAILED: " << message << '\n';
     return ok;
@@ -132,6 +162,49 @@ int main() {
     ok &= expect(!manager.loadLibrary("C:/app/not-a-dll.exe", repeated, error) &&
                      manager.loadedModuleCount() == 1U,
                  "rejects PE32+ images that are not DLLs");
+
+
+    {
+        cpu::Memory64 cycleMemory(0x20000U);
+        runtime::VirtualFileSystem cycleFs(1024U * 1024U);
+        runtime::ApiRegistry cycleRegistry;
+        runtime::GuestModuleManager64 cycleManager(
+            cycleMemory, cycleFs, cycleRegistry);
+        const auto dllA = makeDllWithImport("B.dll");
+        const auto dllB = makeDllWithImport("A.dll");
+        ok &= expect(putFile(cycleFs, "C:/cycle/A.dll", dllA) &&
+                         putFile(cycleFs, "C:/cycle/B.dll", dllB),
+                     "stores both DLLs in a circular dependency fixture");
+        std::uint64_t cycleHandle = 0U;
+        std::string cycleError;
+        ok &= expect(cycleManager.loadLibrary(
+                         "C:/cycle/A.dll", cycleHandle, cycleError),
+                     "loads a two-module circular dependency graph");
+        ok &= expect(cycleManager.loadedModuleCount() == 2U &&
+                         cycleRegistry.hasModule("a.dll") &&
+                         cycleRegistry.hasModule("b.dll"),
+                     "keeps both modules and their exports after circular binding");
+    }
+
+    {
+        cpu::Memory64 rollbackMemory(0x20000U);
+        runtime::VirtualFileSystem rollbackFs(1024U * 1024U);
+        runtime::ApiRegistry rollbackRegistry;
+        runtime::GuestModuleManager64 rollbackManager(
+            rollbackMemory, rollbackFs, rollbackRegistry);
+        const auto root = makeDllWithImport("absent.dll");
+        ok &= expect(putFile(rollbackFs, "C:/rollback/root.dll", root),
+                     "stores a DLL with a missing dependency");
+        std::uint64_t rollbackHandle = 0U;
+        std::string rollbackError;
+        ok &= expect(!rollbackManager.loadLibrary(
+                         "C:/rollback/root.dll", rollbackHandle, rollbackError),
+                     "fails a top-level load when a dependency is missing");
+        ok &= expect(rollbackManager.loadedModuleCount() == 0U &&
+                         rollbackRegistry.moduleCount() == 0U &&
+                         !rollbackMemory.canRead(kBase + 0x1000U, 1U),
+                     "rolls back the root module, exports, and mapped image");
+    }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
