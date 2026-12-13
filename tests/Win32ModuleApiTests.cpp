@@ -770,6 +770,10 @@ int main(){
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
             environment.lastError()==runtime::kWin32ErrorInvalidParameter,
             "GetModuleHandleEx rejects PIN combined with UNCHANGED_REFCOUNT");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{0U,kPath,0U});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kWin32ErrorInvalidParameter,
+            "GetModuleHandleEx rejects a null output pointer");
  result=invoke(memory,stack,dispatcher,getModuleExA,{1U,kPath,kOutput});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
