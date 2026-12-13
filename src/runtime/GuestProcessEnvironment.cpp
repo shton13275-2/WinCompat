@@ -613,7 +613,8 @@ bool GuestProcessEnvironment32::initialize(
         options_.environmentAddress == options_.processParametersAddress ||
         options_.environmentAddress == options_.commandLineAnsiAddress ||
         (processHeapAddress != 0U &&
-            options_.commandLineAnsiAddress == processHeapAddress)) {
+            (options_.environmentAddress == processHeapAddress ||
+             options_.commandLineAnsiAddress == processHeapAddress))) {
         error = kErrorInvalidParameter;
         error_ = "The guest PEB/TEB/process-parameters configuration is invalid";
         return false;
