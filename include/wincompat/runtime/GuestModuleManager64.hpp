@@ -3,12 +3,14 @@
 #include "wincompat/cpu/Memory64.hpp"
 #include "wincompat/pe/PELoader64.hpp"
 #include "wincompat/runtime/ApiRegistry.hpp"
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
 #include "wincompat/runtime/Win32FileApi.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <span>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -32,6 +34,13 @@ public:
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint64_t& moduleHandle,
                                    std::string& error);
+    [[nodiscard]] bool loadDependenciesForImage(
+        std::string_view importerPath,
+        std::span<const std::uint8_t> file,
+        const pe::LoadedImage64& image,
+        std::string& error);
+    [[nodiscard]] std::vector<GuestCodeRegion64>
+    snapshotExecutableRegions() const;
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
     [[nodiscard]] std::vector<GuestLoadedModuleInfo64>
     snapshotLoadedModules() const;
