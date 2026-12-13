@@ -4,9 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    # WC-054 is intentionally stacked on WC-053; validate that PR against
-    # its actual base branch instead of silently skipping CI.
-    branches: [main, wc-053-get-module-file-name-w, wc-054-integrated, wc-055-integrated, wc-056-integrated, wc-057-integrated, wc-058-integrated, wc-059-integrated]
+    # Run CI for every pull request, including stacked feature branches.
   workflow_dispatch:
 
 permissions:
