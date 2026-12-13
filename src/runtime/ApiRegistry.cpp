@@ -62,7 +62,7 @@ bool ApiRegistry::registerModule(std::string_view moduleName) {
 
 bool ApiRegistry::registerFunction(std::string_view moduleName,
                                    std::string_view functionName,
-                                   std::uint32_t guestAddress) {
+                                   std::uint64_t guestAddress) {
     if (functionName.empty() || functionName.size() > 1024U ||
         guestAddress == 0U) {
         return false;
@@ -85,7 +85,7 @@ bool ApiRegistry::registerFunction(std::string_view moduleName,
 
 bool ApiRegistry::registerOrdinal(std::string_view moduleName,
                                   std::uint16_t ordinal,
-                                  std::uint32_t guestAddress) {
+                                  std::uint64_t guestAddress) {
     if (ordinal == 0U || guestAddress == 0U) {
         return false;
     }
