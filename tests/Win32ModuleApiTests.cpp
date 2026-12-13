@@ -224,6 +224,8 @@ int main(){
  result=invoke(memory,stack,dispatcher,getProc,{kernel32Handle,kProcName});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==load,
   "GetProcAddress resolves built-in kernel32 exports");
+ ok&=expect(memory.writeBytes(kPath,kernel32Bytes),
+  "restores the ANSI built-in module name before LoadLibraryA");
  result=invoke(memory,stack,dispatcher,load,{kPath});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==kernel32Handle,
   "LoadLibraryA returns the built-in kernel32 module handle");
