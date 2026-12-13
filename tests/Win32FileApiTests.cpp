@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 33U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 34U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -151,6 +151,28 @@ int main() {
     ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
                      reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
                  "reports required ANSI buffer size including terminator");
+
+    const auto getCurrentDirectoryW =
+        resolve(registry, "kernel32.dll", "GetCurrentDirectoryW");
+    ok &= expect(getCurrentDirectoryW != 0U,
+                 "registers GetCurrentDirectoryW");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {32U, kData + 0x100U});
+    std::array<std::uint8_t, 14U> currentDirectoryWideBytes{};
+    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData + 0x100U, currentDirectoryWideBytes) &&
+                     currentDirectoryWideBytes[0] == 'C' &&
+                     currentDirectoryWideBytes[2] == ':' &&
+                     currentDirectoryWideBytes[4] == '\\\\' &&
+                     currentDirectoryWideBytes[12] == 0U &&
+                     currentDirectoryWideBytes[13] == 0U,
+                 "returns the guest current directory as UTF-16");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {6U, kData + 0x100U});
+    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
+                 "reports required UTF-16 buffer size including terminator");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
