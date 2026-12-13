@@ -1,6 +1,7 @@
 #include "wincompat/pe/PELoader64.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -88,7 +89,6 @@ std::vector<std::uint8_t> makeRelocatablePE32Plus() {
     bytes.resize(0x600U, 0U);
     writeU16(bytes, kPeOffset + 6U, 2U);
     writeU32(bytes, kOptionalOffset + 56U, 0x3000U);
-    writeU32(bytes, kOptionalHeaderSize + kOptionalOffset + 108U, 16U);
     writeU32(bytes, kRelocationDirectoryOffset, 0x2000U);
     writeU32(bytes, kRelocationDirectoryOffset + 4U, 12U);
 
