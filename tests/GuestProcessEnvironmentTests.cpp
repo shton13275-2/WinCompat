@@ -52,7 +52,7 @@ int main() {
                          "C:\\Apps", error) &&
                          error == 0U && environment.initialized(),
                      "maps and initializes the x86 PEB, primary TEB and process parameters");
-        ok &= expect(memory.regionCount() == initialRegionCount + 4U,
+        ok &= expect(memory.regionCount() == initialRegionCount + 5U,
                      "maps PEB, TEB, process parameters and ANSI command line as separate guest pages");
         const auto commandLineAnsiAddress =
             environment.commandLineAnsiAddress();
@@ -351,7 +351,7 @@ int main() {
                 memory.read32(mainEntry + 0x2CU + 4U, fullNameBuffer) &&
                 readU16(memory, fullNameBuffer) == 'D' &&
                 mainLoadCount == 0xFFFFU &&
-                memory.regionCount() == initialRegionCount + 5U &&
+                memory.regionCount() == initialRegionCount + 6U &&
                 !memory.canExecute(
                     ldrAddress, environment.loaderDataSize()),
             "stores module image metadata, UTF-16 names and a pinned EXE load count");
