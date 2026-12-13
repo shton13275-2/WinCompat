@@ -493,6 +493,42 @@ int main() {
                      environment.lastError() == 203U,
                  "reports a missing environment variable");
 
+    const char emptyEnvironmentName[] = "EMPTY_TEST";
+    const char emptyEnvironmentValue[] = "";
+    ok &= expect(
+        memory.writeBytes(
+            kPath,
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(emptyEnvironmentName),
+                sizeof(emptyEnvironmentName))) &&
+            memory.writeBytes(
+                kData + 0x600U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(emptyEnvironmentValue),
+                    sizeof(emptyEnvironmentValue))),
+        "writes an empty environment-variable value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, kData + 0x600U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA accepts an empty value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 1U});
+    std::uint8_t emptyEnvironmentOutput = 0xFFU;
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 0U &&
+                     memory.read8(kData + 0x700U, emptyEnvironmentOutput) &&
+                     emptyEnvironmentOutput == 0U,
+                 "GetEnvironmentVariableA writes a terminator for an empty value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, 0U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "deletes the empty environment variable");
+
     const auto setCurrentDirectoryW =
         resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");
     std::uint32_t directorySetupError = 0U;
