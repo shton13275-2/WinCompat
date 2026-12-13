@@ -1093,5 +1093,24 @@ int main() {
                      "rejects instruction fetch from non-executable guest memory");
     }
 
+    {
+        constexpr std::uint64_t codeBase = 0x0000000144001000ULL;
+        Memory64 guestMemory(0x1000U);
+        ok &= expect(guestMemory.map(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "maps code for a backward external branch");
+        constexpr std::array<std::uint8_t, 5U> jumpBackward{
+            0xE9U, 0xEBU, 0xFFU, 0xFFU, 0xFFU
+        };
+        ok &= expect(guestMemory.writeBytes(codeBase, jumpBackward),
+                     "writes a negative-displacement external JMP");
+        const auto result =
+            run64FromMemory(guestMemory, codeBase, jumpBackward.size());
+        ok &= expect(result.reason == StopReason64::externalBranch &&
+                         result.state.rip == codeBase - 0x10U,
+                     "preserves backward external branch targets below the code region");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
