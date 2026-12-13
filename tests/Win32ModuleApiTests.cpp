@@ -719,7 +719,7 @@ int main(){
   reinterpret_cast<const std::uint8_t*>(handleExName),sizeof(handleExName));
  ok&=expect(memory.writeBytes(kPath,handleExNameBytes),
             "writes the ANSI module name for GetModuleHandleEx");
- result=invoke(memory,stack,dispatcher,getModuleExA,{0U,kPath,kOutput});
+ result=invoke(memory,stack,dispatcher,getModuleExA,{2U,kPath,kOutput});
  std::uint32_t returnedHandle=0U;
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
@@ -746,6 +746,10 @@ int main(){
  handleExBase=reg(result.state,cpu::Register32::eax);
  ok&=expect(result.completed()&&handleExBase==0x01900000U,
             "reloads the module for FROM_ADDRESS and PIN tests");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{0U,kPath,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
+            "GetModuleHandleExA adds a reference for a normal name lookup");
  result=invoke(memory,stack,dispatcher,getModuleExA,{4U,handleExBase+0x1000U,kOutput});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
