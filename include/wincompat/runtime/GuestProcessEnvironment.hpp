@@ -141,6 +141,7 @@ public:
         std::uint32_t value) noexcept;
 
     [[nodiscard]] bool initialized() const noexcept;
+    [[nodiscard]] const std::string& currentDirectory() const noexcept;
     [[nodiscard]] bool loaderDataInitialized() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataSize() const noexcept;
