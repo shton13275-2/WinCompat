@@ -719,7 +719,7 @@ int main(){
   reinterpret_cast<const std::uint8_t*>(handleExName),sizeof(handleExName));
  ok&=expect(memory.writeBytes(kPath,handleExNameBytes),
             "writes the ANSI module name for GetModuleHandleEx");
- result=invoke(memory,stack,dispatcher,getModuleExA,{2U,kPath,kOutput});
+ result=invoke(memory,stack,dispatcher,getModuleExA,{0U,kPath,kOutput});
  std::uint32_t returnedHandle=0U;
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
@@ -738,8 +738,12 @@ int main(){
             "GetModuleHandleExW resolves UNCHANGED_REFCOUNT without adding a reference");
  result=invoke(memory,stack,dispatcher,freeLibrary,{handleExBase});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==1U&&memory.canExecute(handleExBase+0x1000U,1U),
+            "UNCHANGED_REFCOUNT does not add a reference");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{handleExBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             modules.loadedModuleCount()==0U&&!memory.canExecute(handleExBase+0x1000U,1U),
-            "UNCHANGED_REFCOUNT leaves the original reference as the only unload reference");
+            "normal GetModuleHandleExA reference is released by FreeLibrary");
  ok&=expect(memory.writeBytes(kPath,handleExPathBytes),
             "restores the ANSI path before reloading the module");
  result=invoke(memory,stack,dispatcher,load,{kPath});
