@@ -233,6 +233,18 @@ int main(){
  const auto base=reg(result.state,cpu::Register32::eax);
  ok&=expect(result.completed()&&base==0x00600000U,
   "LoadLibraryA maps the PE32 DLL at its preferred ImageBase");
+ const char16_t wideDllPath[] = u"C:\\Apps\\Sample.dll";
+ for (std::size_t i=0U;i<sizeof(wideDllPath)/sizeof(wideDllPath[0]);++i) {
+  ok&=expect(memory.write8(kPath+static_cast<std::uint32_t>(i*2U),
+                           static_cast<std::uint8_t>(wideDllPath[i]&0xFFU))&&
+             memory.write8(kPath+static_cast<std::uint32_t>(i*2U)+1U,
+                           static_cast<std::uint8_t>((wideDllPath[i]>>8U)&0xFFU)),
+             "writes UTF-16 DLL path");
+ }
+ result=invoke(memory,stack,dispatcher,loadW,{kPath});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==base,
+            "LoadLibraryW resolves an already loaded DLL by UTF-16 path");
+
  ok&=expect(modules.loadedModuleCount()==1U&&
   memory.canExecute(base+0x1000U,1U),
   "tracks the loaded module and executable section");
