@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace wincompat::cpu {
 namespace {
@@ -1121,11 +1122,43 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
 ExecutionResult64 run64(std::span<const std::uint8_t> code,
                         CpuState64 initialState,
                         std::uint64_t instructionLimit) {
-    return execute(code, nullptr, initialState, instructionLimit);
+    return execute(code, nullptr, initialState, instructionLimit, 0U);
 }
 ExecutionResult64 run64(std::span<const std::uint8_t> code, Memory64& memory,
                         CpuState64 initialState,
                         std::uint64_t instructionLimit) {
-    return execute(code, &memory, initialState, instructionLimit);
+    return execute(code, &memory, initialState, instructionLimit, 0U);
+}
+
+ExecutionResult64 run64FromMemory(Memory64& memory,
+                                  std::uint64_t codeBase,
+                                  std::uint64_t codeSize,
+                                  CpuState64 initialState,
+                                  std::uint64_t instructionLimit) {
+    if (codeSize == 0U ||
+        codeSize > static_cast<std::uint64_t>(
+            std::numeric_limits<std::size_t>::max()) ||
+        codeSize > static_cast<std::uint64_t>(memory.capacityBytes()) ||
+        codeSize > std::numeric_limits<std::uint64_t>::max() - codeBase) {
+        return failure(initialState, StopReason64::invalidState, 0U,
+                       "Invalid or oversized x64 guest code region");
+    }
+
+    const auto hostSize = static_cast<std::size_t>(codeSize);
+    if (!memory.canExecute(codeBase, hostSize)) {
+        return failure(initialState, StopReason64::memoryFault, 0U,
+                       "x64 instruction fetch region is not executable guest memory");
+    }
+
+    std::vector<std::uint8_t> code(hostSize);
+    if (!memory.readBytes(codeBase, code)) {
+        return failure(initialState, StopReason64::memoryFault, 0U,
+                       "Could not read x64 instructions from guest memory");
+    }
+
+    if (initialState.rip == 0U) {
+        initialState.rip = codeBase;
+    }
+    return execute(code, &memory, initialState, instructionLimit, codeBase);
 }
 } // namespace wincompat::cpu
