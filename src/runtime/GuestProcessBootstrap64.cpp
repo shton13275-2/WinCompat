@@ -13,6 +13,15 @@ namespace {
 constexpr std::uint16_t kImageFileDll = 0x2000U;
 constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
+constexpr std::uint64_t kEnvironmentPageSize = 0x1000ULL;
+constexpr std::uint64_t kPebBeingDebuggedOffset = 0x02ULL;
+constexpr std::uint64_t kPebImageBaseOffset = 0x10ULL;
+constexpr std::uint64_t kTebStackBaseOffset = 0x08ULL;
+constexpr std::uint64_t kTebStackLimitOffset = 0x10ULL;
+constexpr std::uint64_t kTebSelfOffset = 0x30ULL;
+constexpr std::uint64_t kTebClientIdOffset = 0x40ULL;
+constexpr std::uint64_t kTebPebOffset = 0x60ULL;
+constexpr std::uint64_t kTebLastErrorOffset = 0x68ULL;
 
 void unmapImage(cpu::Memory64& memory,
                 const pe::LoadedImage64& image,
@@ -74,7 +83,13 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         (options.stackBase & 0xFULL) != 0U ||
         (options.stackSize & 0xFULL) != 0U ||
         options.exitAddress == 0U ||
-        options.exitAddress > kMaximumUserAddress) {
+        options.exitAddress > kMaximumUserAddress ||
+        options.pebBase == 0U || options.tebBase == 0U ||
+        (options.pebBase % kEnvironmentPageSize) != 0U ||
+        (options.tebBase % kEnvironmentPageSize) != 0U ||
+        options.pebBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
+        options.tebBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
+        options.processId == 0U || options.threadId == 0U) {
         return failure("The x64 process stack or exit sentinel is invalid");
     }
 
@@ -140,6 +155,75 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         return failure("Could not initialize the x64 process entry stack");
     }
 
+    const auto overlaps = [](std::uint64_t firstBase,
+                             std::uint64_t firstSize,
+                             std::uint64_t secondBase,
+                             std::uint64_t secondSize) {
+        return firstBase < secondBase + secondSize &&
+            secondBase < firstBase + firstSize;
+    };
+    if (overlaps(options.pebBase, kEnvironmentPageSize,
+                 options.tebBase, kEnvironmentPageSize) ||
+        overlaps(options.pebBase, kEnvironmentPageSize,
+                 options.stackBase, options.stackSize) ||
+        overlaps(options.tebBase, kEnvironmentPageSize,
+                 options.stackBase, options.stackSize) ||
+        overlaps(options.pebBase, kEnvironmentPageSize,
+                 options.exitAddress, 1U) ||
+        overlaps(options.tebBase, kEnvironmentPageSize,
+                 options.exitAddress, 1U) ||
+        std::any_of(codeRegions.begin(), codeRegions.end(),
+            [&overlaps, &options](const GuestCodeRegion64& region) {
+                return overlaps(options.pebBase, kEnvironmentPageSize,
+                                region.base, region.size) ||
+                    overlaps(options.tebBase, kEnvironmentPageSize,
+                             region.base, region.size);
+            })) {
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("The x64 PEB/TEB mappings overlap another process region");
+    }
+
+    const cpu::MemoryPermissions64 environmentPermissions{true, true, false};
+    if (!memory.map(options.pebBase, kEnvironmentPageSize,
+                    environmentPermissions)) {
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not reserve the x64 process PEB");
+    }
+    if (!memory.map(options.tebBase, kEnvironmentPageSize,
+                    environmentPermissions)) {
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not reserve the x64 process TEB");
+    }
+
+    const std::uint8_t notDebugged = 0U;
+    const bool pebInitialized =
+        memory.writeBytes(options.pebBase + kPebBeingDebuggedOffset,
+                          std::span<const std::uint8_t>(&notDebugged, 1U)) &&
+        memory.write64(options.pebBase + kPebImageBaseOffset,
+                       loaded.imageBase);
+    const bool tebInitialized =
+        memory.write64(options.tebBase + kTebStackBaseOffset, stackTop) &&
+        memory.write64(options.tebBase + kTebStackLimitOffset,
+                       options.stackBase) &&
+        memory.write64(options.tebBase + kTebSelfOffset, options.tebBase) &&
+        memory.write64(options.tebBase + kTebClientIdOffset,
+                       options.processId) &&
+        memory.write64(options.tebBase + kTebClientIdOffset + 8U,
+                       options.threadId) &&
+        memory.write64(options.tebBase + kTebPebOffset, options.pebBase) &&
+        memory.write64(options.tebBase + kTebLastErrorOffset, 0U);
+    if (!pebInitialized || !tebInitialized) {
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not initialize the x64 process PEB/TEB");
+    }
+
     if (moduleManager != nullptr) {
         std::string dependencyError;
         if (!moduleManager->loadDependenciesForImage(
@@ -161,7 +245,10 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     result.stackBase = options.stackBase;
     result.stackSize = options.stackSize;
     result.exitAddress = options.exitAddress;
+    result.pebBase = options.pebBase;
+    result.tebBase = options.tebBase;
     result.initialState.rip = result.image.entryPoint;
+    result.initialState.gsBase = options.tebBase;
     result.initialState.registers[
         cpu::registerIndex(cpu::Register64::rsp)] = initialRsp;
     result.initialState.rflags = cpu::flags64::reserved;
