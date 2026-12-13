@@ -212,7 +212,9 @@ Win32ApiInstallResult registerCoreWin32Apis(
         "IsDebuggerPresent",
         "QueryPerformanceCounter",
         "QueryPerformanceFrequency",
-        "GetSystemTimeAsFileTime"
+        "GetSystemTimeAsFileTime",
+        "GetSystemInfo",
+        "GetNativeSystemInfo"
     };
 
     // Reject collisions before mapping memory or changing either registry.
@@ -330,6 +332,46 @@ Win32ApiInstallResult registerCoreWin32Apis(
         setEax(state, 1U);
         return true;
     };
+    const auto getSystemInfo = [&environment](
+        CpuState32&, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t outputAddress = 0U;
+        if (!readStackArgument(guestMemory, stack, 0U, outputAddress) ||
+            outputAddress == 0U) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            return true;
+        }
+
+        // SYSTEM_INFO layout for a 32-bit guest (36 bytes).
+        // The guest reports the emulated x86 environment, not host hardware.
+        std::array<std::uint8_t, 36U> information{};
+        const auto writeU16 = [&information](std::size_t offset,
+                                             std::uint16_t value) {
+            information[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+            information[offset + 1U] =
+                static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+        };
+        const auto writeU32 = [&information](std::size_t offset,
+                                             std::uint32_t value) {
+            for (std::size_t byte = 0U; byte < 4U; ++byte) {
+                information[offset + byte] = static_cast<std::uint8_t>(
+                    value >> (byte * 8U));
+            }
+        };
+        writeU16(0U, 0U);              // PROCESSOR_ARCHITECTURE_INTEL
+        writeU32(4U, 4096U);           // dwPageSize
+        writeU32(8U, 0x00010000U);     // lpMinimumApplicationAddress
+        writeU32(12U, 0x7FFEFFFFU);    // lpMaximumApplicationAddress
+        writeU32(16U, 1U);             // dwActiveProcessorMask
+        writeU32(20U, 1U);             // dwNumberOfProcessors
+        writeU32(24U, 586U);           // dwProcessorType (legacy)
+        writeU32(28U, 65536U);          // dwAllocationGranularity
+        writeU16(32U, 6U);             // wProcessorLevel
+        writeU16(34U, 0U);             // wProcessorRevision
+        if (!guestMemory.writeBytes(outputAddress, information)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+        }
+        return true;
+    };
     const auto getSystemTimeAsFileTime = [&environment](
         CpuState32&, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t outputAddress = 0U;
@@ -354,7 +396,9 @@ Win32ApiInstallResult registerCoreWin32Apis(
         {"IsDebuggerPresent", 0U, isDebuggerPresent},
         {"QueryPerformanceCounter", 4U, queryPerformanceCounter},
         {"QueryPerformanceFrequency", 4U, queryPerformanceFrequency},
-        {"GetSystemTimeAsFileTime", 4U, getSystemTimeAsFileTime}
+        {"GetSystemTimeAsFileTime", 4U, getSystemTimeAsFileTime},
+        {"GetSystemInfo", 4U, getSystemInfo},
+        {"GetNativeSystemInfo", 4U, getSystemInfo}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
