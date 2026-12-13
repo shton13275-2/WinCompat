@@ -55,7 +55,7 @@ int main(){
             "maps a stable non-executable guest process-heap anchor");
  ok&=expect(prepare(memory),"maps guest code and IAT");
  const auto base=runtime::registerCoreWin32Apis(registry,dispatcher,memory,environment,coreThunk);
- ok&=expect(base.success&&base.apiCount==10U,"installs base Win32 APIs");
+ ok&=expect(base.success&&base.apiCount==12U,"installs base Win32 APIs");
  const auto install=runtime::registerMemoryWin32Apis(registry,dispatcher,memory,environment,manager,memoryThunk);
  ok&=expect(install.success&&install.apiCount==9U,"installs nine memory-management APIs");
  const auto va=resolve(registry,"kernel32.dll","VirtualAlloc");
