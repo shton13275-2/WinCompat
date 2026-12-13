@@ -326,6 +326,9 @@ bool readGuestWideStringAllowEmpty(
     if (address == 0U) {
         return false;
     }
+    if (address == std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
     std::uint8_t low = 0U;
     std::uint8_t high = 0U;
     if (!memory.read8(address, low) ||
