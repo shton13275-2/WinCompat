@@ -28,6 +28,10 @@ GuestTlsVectorResult64 initializeGuestTlsVector64(
 
     const auto vectorSize =
         static_cast<std::uint64_t>(moduleTlsBlocks.size()) * kPointerSize;
+    if (vectorSize > std::numeric_limits<std::size_t>::max() ||
+        vectorBase > std::numeric_limits<std::uint64_t>::max() - vectorSize) {
+        return fail("The guest TLS vector size overflows the address space");
+    }
     const auto tebSlot = tebBase + kTebThreadLocalStoragePointerOffset;
     if (!memory.canWrite(tebSlot, kPointerSize)) {
         return fail("The TEB TLS-vector slot is not writable");
