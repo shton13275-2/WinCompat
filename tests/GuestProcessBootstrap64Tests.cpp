@@ -165,6 +165,41 @@ int main() {
         ok &= expect(memory.canExecute(result.initialState.rip, 1U) &&
                          memory.canWrite(result.stackBase, 1U),
                      "keeps image code executable and process stack writable");
+        ok &= expect(result.pebBase != 0U && result.tebBase != 0U &&
+                         result.initialState.gsBase == result.tebBase,
+                     "allocates PEB/TEB and sets GS base to the TEB");
+        std::uint64_t pebImageBase = 0U;
+        std::uint64_t tebSelf = 0U;
+        std::uint64_t tebPeb = 0U;
+        std::uint64_t tebStackBase = 0U;
+        std::uint64_t tebStackLimit = 0U;
+        std::uint64_t tebProcessId = 0U;
+        std::uint64_t tebThreadId = 0U;
+        std::uint64_t tebLastError = 1U;
+        std::uint8_t beingDebugged = 1U;
+        ok &= expect(memory.read64(result.pebBase + 0x10U, pebImageBase) &&
+                         pebImageBase == result.image.imageBase &&
+                         memory.readBytes(result.pebBase + 0x02U,
+                             std::span<std::uint8_t>(&beingDebugged, 1U)) &&
+                         beingDebugged == 0U,
+                     "initializes PEB image base and BeingDebugged fields");
+        ok &= expect(memory.read64(result.tebBase + 0x30U, tebSelf) &&
+                         tebSelf == result.tebBase &&
+                         memory.read64(result.tebBase + 0x60U, tebPeb) &&
+                         tebPeb == result.pebBase,
+                     "initializes TEB self pointer and PEB link");
+        ok &= expect(memory.read64(result.tebBase + 0x08U, tebStackBase) &&
+                         tebStackBase == result.stackBase + result.stackSize &&
+                         memory.read64(result.tebBase + 0x10U, tebStackLimit) &&
+                         tebStackLimit == result.stackBase,
+                     "initializes TEB stack bounds");
+        ok &= expect(memory.read64(result.tebBase + 0x40U, tebProcessId) &&
+                         tebProcessId == 1U &&
+                         memory.read64(result.tebBase + 0x48U, tebThreadId) &&
+                         tebThreadId == 1U &&
+                         memory.read64(result.tebBase + 0x68U, tebLastError) &&
+                         tebLastError == 0U,
+                     "initializes TEB client IDs and thread last-error slot");
     }
 
     {
@@ -254,6 +289,17 @@ int main() {
                          dispatcher.hasHandler(iatAddress) &&
                          memory.canExecute(iatAddress, 1U),
                      "binds the EXE IAT to the registered executable API thunk");
+    }
+
+    {
+        cpu::Memory64 memory(0x400000U);
+        runtime::GuestProcessBootstrapOptions64 options{};
+        options.tebBase = options.pebBase;
+        const auto file = makeExe();
+        const auto result = runtime::bootstrapPE32PlusProcess(
+            file, memory, options);
+        ok &= expect(!result.valid && memory.mappedBytes() == 0U,
+                     "rejects overlapping PEB and TEB mappings without leaks");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
