@@ -179,15 +179,16 @@ int main(){
 
  const auto apis=runtime::registerModuleWin32Apis(
   registry,dispatcher,memory,environment,modules,kModuleThunk);
- ok&=expect(apis.success&&apis.apiCount==7U,"installs seven module APIs");
+ ok&=expect(apis.success&&apis.apiCount==8U,"installs eight module APIs");
  const auto load=resolve(registry,"LoadLibraryA");
  const auto getModule=resolve(registry,"GetModuleHandleA");
  const auto loadW=resolve(registry,"LoadLibraryW");
  const auto getModuleW=resolve(registry,"GetModuleHandleW");
  const auto getProc=resolve(registry,"GetProcAddress");
  const auto getFileName=resolve(registry,"GetModuleFileNameA");
+ const auto getFileNameW=resolve(registry,"GetModuleFileNameW");
  const auto freeLibrary=resolve(registry,"FreeLibrary");
- ok&=expect(load&&getModule&&loadW&&getModuleW&&getProc&&getFileName&&freeLibrary,
+ ok&=expect(load&&getModule&&loadW&&getModuleW&&getProc&&getFileName&&getFileNameW&&freeLibrary,
   "registers module APIs in kernel32");
 
 
@@ -290,6 +291,26 @@ int main(){
  ok&=expect(memory.readBytes(kOutput,pathBuffer)&&
   std::string(reinterpret_cast<const char*>(pathBuffer.data()))=="c:/apps/sample.dll",
   "GetModuleFileNameA writes a null-terminated guest path");
+
+ result=invoke(memory,stack,dispatcher,getFileNameW,{base,kOutput,128U});
+ ok&=expect(result.completed()&&
+  reg(result.state,cpu::Register32::eax)==std::string("c:/apps/sample.dll").size(),
+  "GetModuleFileNameW returns the UTF-16 path length");
+ std::array<std::uint8_t,64> widePathBuffer{};
+ ok&=expect(memory.readBytes(kOutput,widePathBuffer)&&
+  widePathBuffer[0]=='c'&&widePathBuffer[2]==':'&&
+  widePathBuffer[4]=='/'&&widePathBuffer[6]=='a'&&
+  widePathBuffer[widePathBuffer.size()-1U]==0U,
+  "GetModuleFileNameW writes a null-terminated UTF-16 guest path");
+
+ result=invoke(memory,stack,dispatcher,getFileNameW,{base,kOutput,4U});
+ std::uint8_t wideTerminatorLow=1U,wideTerminatorHigh=1U;
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==4U&&
+  environment.lastError()==runtime::kErrorInsufficientBuffer&&
+  memory.read8(kOutput+6U,wideTerminatorLow)&&
+  memory.read8(kOutput+7U,wideTerminatorHigh)&&
+  wideTerminatorLow==0U&&wideTerminatorHigh==0U,
+  "GetModuleFileNameW reports truncation and terminates the short buffer");
 
  result=invoke(memory,stack,dispatcher,getModule,{0U});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U,
