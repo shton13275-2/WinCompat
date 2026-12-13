@@ -217,7 +217,11 @@ void updateWidthSbbFlags(CpuState64& state, std::uint64_t left,
 [[nodiscard]] bool isInCodeRange(std::uint64_t address,
                                  std::uint64_t codeBase,
                                  std::uint64_t codeSize) noexcept {
-    return address >= codeBase && address - codeBase <= codeSize;
+    if (codeBase == 0U) {
+        // Preserve the span-based interpreter's historical one-past-end behavior.
+        return address <= codeSize;
+    }
+    return address >= codeBase && address - codeBase < codeSize;
 }
 
 [[nodiscard]] bool decodeModRm(std::span<const std::uint8_t> code,
