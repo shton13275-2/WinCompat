@@ -12,6 +12,8 @@
 #include <limits>
 #include <optional>
 #include <map>
+#include <memory>
+#include <unordered_map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,6 +38,85 @@ constexpr std::uint32_t kMaximumEnvironmentStringLength = 2048U;
 constexpr std::uint32_t kMaximumExpandedEnvironmentStringLength = 32767U;
 constexpr std::size_t kMaximumUtf8PathBytes =
     static_cast<std::size_t>(kMaximumPathLength) * 4U;
+
+constexpr std::uint32_t kEnvironmentSnapshotPageSize = 0x1000U;
+constexpr std::uint32_t kEnvironmentSnapshotStart = 0x60000000U;
+constexpr std::uint32_t kEnvironmentSnapshotEnd = 0x70000000U;
+
+struct EnvironmentStringAllocations {
+    std::unordered_map<std::uint32_t, bool> blocks;
+    std::uint32_t nextAddress{kEnvironmentSnapshotStart};
+};
+
+bool appendUtf8CodePoint(std::uint32_t codePoint, std::string& output) {
+    if (codePoint <= 0x7FU) {
+        output.push_back(static_cast<char>(codePoint));
+    } else if (codePoint <= 0x7FFU) {
+        output.push_back(static_cast<char>(0xC0U | (codePoint >> 6U)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+    } else if (codePoint <= 0xFFFFU) {
+        output.push_back(static_cast<char>(0xE0U | (codePoint >> 12U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+    } else if (codePoint <= 0x10FFFFU) {
+        output.push_back(static_cast<char>(0xF0U | (codePoint >> 18U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3FU)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool buildAnsiEnvironmentBlock(
+    const Memory32& memory,
+    std::uint32_t sourceAddress,
+    std::vector<std::uint8_t>& output) {
+    std::vector<std::uint8_t> source(kEnvironmentSnapshotPageSize, 0U);
+    if (sourceAddress == 0U || !memory.readBytes(sourceAddress, source)) {
+        return false;
+    }
+    output.clear();
+    try {
+        std::size_t offset = 0U;
+        bool ended = false;
+        while (offset + 1U < source.size()) {
+            const auto unit = static_cast<std::uint16_t>(
+                source[offset] | (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
+            offset += 2U;
+            if (unit == 0U) {
+                output.push_back(0U);
+                ended = true;
+                break;
+            }
+            std::uint32_t codePoint = unit;
+            if (unit >= 0xD800U && unit <= 0xDBFFU) {
+                if (offset + 1U >= source.size()) return false;
+                const auto low = static_cast<std::uint16_t>(
+                    source[offset] | (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
+                if (low < 0xDC00U || low > 0xDFFFU) return false;
+                offset += 2U;
+                codePoint = 0x10000U +
+                    ((static_cast<std::uint32_t>(unit) - 0xD800U) << 10U) +
+                    (static_cast<std::uint32_t>(low) - 0xDC00U);
+            } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+                return false;
+            }
+            std::string encoded;
+            if (!appendUtf8CodePoint(codePoint, encoded)) return false;
+            output.insert(output.end(), encoded.begin(), encoded.end());
+        }
+        if (!ended) return false;
+        // Preserve the second NUL that terminates the complete block.
+        output.push_back(0U);
+        if (output.size() > kEnvironmentSnapshotPageSize) return false;
+        output.resize(kEnvironmentSnapshotPageSize, 0U);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
     state.registers[static_cast<std::size_t>(Register32::eax)] = value;
@@ -1889,6 +1970,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         "GetEnvironmentVariableA", "GetEnvironmentVariableW",
         "SetEnvironmentVariableA", "SetEnvironmentVariableW",
         "ExpandEnvironmentStringsA", "ExpandEnvironmentStringsW",
+        "GetEnvironmentStringsA", "GetEnvironmentStringsW",
+        "FreeEnvironmentStringsA", "FreeEnvironmentStringsW",
         "GetCommandLineA", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
@@ -2747,6 +2830,101 @@ Win32ApiInstallResult registerFileWin32Apis(
     };
 
 
+
+    auto environmentStringAllocations =
+        std::make_shared<EnvironmentStringAllocations>();
+    const auto makeGetEnvironmentStrings =
+        [processEnvironment, environmentStringAllocations, &environment](bool wide) {
+            return [processEnvironment, environmentStringAllocations, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32&) {
+                if (processEnvironment == nullptr || !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                const auto source = processEnvironment->environmentAddress();
+                std::vector<std::uint8_t> snapshot;
+                try {
+                    if (wide) {
+                        snapshot.assign(kEnvironmentSnapshotPageSize, 0U);
+                        if (source == 0U || !guestMemory.readBytes(source, snapshot)) {
+                            environment.setLastError(kErrorNoAccess);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                    } else if (!buildAnsiEnvironmentBlock(guestMemory, source, snapshot)) {
+                        environment.setLastError(kErrorNoAccess);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                auto candidate = environmentStringAllocations->nextAddress;
+                bool mapped = false;
+                while (candidate < kEnvironmentSnapshotEnd) {
+                    if (guestMemory.map(
+                            candidate, kEnvironmentSnapshotPageSize,
+                            MemoryPermissions{true, true, false})) {
+                        mapped = true;
+                        break;
+                    }
+                    candidate += kEnvironmentSnapshotPageSize;
+                }
+                if (!mapped || !guestMemory.writeBytes(candidate, snapshot)) {
+                    if (mapped) static_cast<void>(
+                        guestMemory.unmap(candidate, kEnvironmentSnapshotPageSize));
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+                try {
+                    environmentStringAllocations->blocks.emplace(candidate, wide);
+                    environmentStringAllocations->nextAddress =
+                        candidate + kEnvironmentSnapshotPageSize;
+                } catch (...) {
+                    static_cast<void>(
+                        guestMemory.unmap(candidate, kEnvironmentSnapshotPageSize));
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, candidate);
+                return true;
+            };
+        };
+    const auto getEnvironmentStringsA = makeGetEnvironmentStrings(false);
+    const auto getEnvironmentStringsW = makeGetEnvironmentStrings(true);
+
+    const auto makeFreeEnvironmentStrings =
+        [environmentStringAllocations, &environment](bool wide) {
+            return [environmentStringAllocations, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t address = 0U;
+                if (!readArgument(guestMemory, stack, 0U, address)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                const auto found = environmentStringAllocations->blocks.find(address);
+                if (found == environmentStringAllocations->blocks.end() ||
+                    found->second != wide ||
+                    !guestMemory.unmap(address, kEnvironmentSnapshotPageSize)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                environmentStringAllocations->blocks.erase(found);
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto freeEnvironmentStringsA = makeFreeEnvironmentStrings(false);
+    const auto freeEnvironmentStringsW = makeFreeEnvironmentStrings(true);
+
     const auto getCommandLineA = [processEnvironment, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32&) {
         if (processEnvironment == nullptr ||
@@ -3397,6 +3575,10 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"SetEnvironmentVariableW", 8U, setEnvironmentVariableW},
         {"ExpandEnvironmentStringsA", 12U, expandEnvironmentStringsA},
         {"ExpandEnvironmentStringsW", 12U, expandEnvironmentStringsW},
+        {"GetEnvironmentStringsA", 0U, getEnvironmentStringsA},
+        {"GetEnvironmentStringsW", 0U, getEnvironmentStringsW},
+        {"FreeEnvironmentStringsA", 4U, freeEnvironmentStringsA},
+        {"FreeEnvironmentStringsW", 4U, freeEnvironmentStringsW},
         {"GetCommandLineA", 0U, getCommandLineA},
         {"GetCommandLineW", 0U, getCommandLineW}
     }};
