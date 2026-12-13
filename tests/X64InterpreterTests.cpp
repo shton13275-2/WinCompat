@@ -960,5 +960,30 @@ int main() {
                      (adcMemoryResult.state.rflags & flags64::carry) != 0U,
                  "ADC immediate updates memory and sets carry-out");
 
+    constexpr std::array<std::uint8_t, 3> incEax{
+        0xFFU, 0xC0U, 0x90U // inc eax
+    };
+    CpuState64 incState{};
+    incState.registers[registerIndex(Register64::rax)] = 0xFFFFFFFFULL;
+    incState.rflags |= flags64::carry;
+    const auto incResult = run64(incEax, incState);
+    ok &= expect(incResult.completed() &&
+                     incResult.state.registers[registerIndex(Register64::rax)] == 0U &&
+                     (incResult.state.rflags & flags64::zero) != 0U &&
+                     (incResult.state.rflags & flags64::carry) != 0U,
+                 "FF /0 INC wraps at operand width and preserves CF");
+
+    constexpr std::array<std::uint8_t, 3> decEax{
+        0xFFU, 0xC8U, 0x90U // dec eax
+    };
+    CpuState64 decState{};
+    decState.registers[registerIndex(Register64::rax)] = 0U;
+    const auto decResult = run64(decEax, decState);
+    ok &= expect(decResult.completed() &&
+                     decResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xFFFFFFFFULL &&
+                     (decResult.state.rflags & flags64::sign) != 0U,
+                 "FF /1 DEC updates result and arithmetic flags");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
