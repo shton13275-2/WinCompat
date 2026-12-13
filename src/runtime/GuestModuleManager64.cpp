@@ -350,6 +350,71 @@ void GuestModuleManager64::rollbackTransaction(
     }
 }
 
+bool GuestModuleManager64::loadDependenciesForImage(
+    std::string_view importerPath,
+    std::span<const std::uint8_t> file,
+    const pe::LoadedImage64& image,
+    std::string& error) {
+    const auto metadata = pe::loadMetadata(file);
+    if (!metadata.valid) {
+        error = metadata.error;
+        return false;
+    }
+    const auto imports = pe::loadImports(file, metadata.image);
+    if (!imports.valid) {
+        error = imports.error;
+        return false;
+    }
+
+    std::vector<std::string> transaction;
+    for (const auto& dependency : imports.modules) {
+        std::string resolvedPath;
+        std::vector<std::uint8_t> dependencyBytes;
+        if (!resolveDependencyPath(importerPath, dependency.name,
+                                   resolvedPath, dependencyBytes)) {
+            error = "Could not locate PE32+ dependency: " + dependency.name;
+            rollbackTransaction(transaction);
+            return false;
+        }
+        std::uint64_t dependencyHandle = 0U;
+        if (!loadLibraryInternal(resolvedPath, dependencyHandle, error,
+                                 transaction)) {
+            rollbackTransaction(transaction);
+            return false;
+        }
+    }
+
+    const auto binding = bindPE32PlusImports(file, image, *registry_, *memory_);
+    if (!binding.valid) {
+        error = binding.error;
+        if (!binding.unresolved.empty()) {
+            error += ": unresolved imports remain";
+        }
+        rollbackTransaction(transaction);
+        return false;
+    }
+    return true;
+}
+
+std::vector<GuestCodeRegion64>
+GuestModuleManager64::snapshotExecutableRegions() const {
+    constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
+    std::vector<GuestCodeRegion64> result;
+    for (const auto& module : modules_) {
+        for (const auto& section : module.image.sections) {
+            if ((section.characteristics & kSectionMemExecute) == 0U ||
+                section.mappedSize == 0U ||
+                !memory_->canExecute(section.base, section.mappedSize)) {
+                continue;
+            }
+            result.push_back(GuestCodeRegion64{
+                section.base, section.mappedSize
+            });
+        }
+    }
+    return result;
+}
+
 std::size_t GuestModuleManager64::loadedModuleCount() const noexcept {
     return modules_.size();
 }
