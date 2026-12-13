@@ -3001,9 +3001,10 @@ Win32ApiInstallResult registerFileWin32Apis(
                     return true;
                 }
                 if (value.empty()) {
-                    if (capacity != 0U && outputAddress != 0U) {
+                    if (capacity != 0U) {
                         const auto terminatorSize = wide ? 2U : 1U;
-                        if (!guestMemory.canWrite(outputAddress, terminatorSize) ||
+                        if (outputAddress == 0U ||
+                            !guestMemory.canWrite(outputAddress, terminatorSize) ||
                             !guestMemory.write8(outputAddress, 0U) ||
                             (wide &&
                              !guestMemory.write8(outputAddress + 1U, 0U))) {
@@ -3012,6 +3013,7 @@ Win32ApiInstallResult registerFileWin32Apis(
                             return true;
                         }
                     }
+                    environment.setLastError(0U);
                     setEax(state, 0U);
                     return true;
                 }
