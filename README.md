@@ -80,6 +80,10 @@ implemented x86 instruction set and Win32 API handlers. Static TLS allocation
 and callback execution, child-process creation, PE32+ execution, and general
 Windows application compatibility are not implied by this milestone.
 
+## x64 thread-local storage vector
+
+WC-075 adds `initializeGuestTlsVector64`, which builds a module-indexed array of guest TLS block pointers and publishes its address through the x64 TEB `ThreadLocalStoragePointer` field at offset `0x58`. The helper supports multiple module slots (including zero entries for modules without static TLS), validates referenced blocks and the existing TEB slot, and rolls back the vector mapping if publication fails. The caller owns the vector and TLS block mappings. This is a publication primitive only: automatic module TLS-index allocation, integration with the PE32+ module manager and thread scheduler, teardown ownership, and TLS callback execution remain future work.
+
 ## Build
 
 Requires CMake 3.20+ and a C++20 compiler.
