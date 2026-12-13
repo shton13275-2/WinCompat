@@ -368,6 +368,10 @@ bool GuestModuleManager64::loadDependenciesForImage(
 
     std::vector<std::string> transaction;
     for (const auto& dependency : imports.modules) {
+        // Built-in API modules are registered without a backing PE file.
+        if (registry_->hasModule(dependency.name)) {
+            continue;
+        }
         std::string resolvedPath;
         std::vector<std::uint8_t> dependencyBytes;
         if (!resolveDependencyPath(importerPath, dependency.name,
