@@ -96,9 +96,10 @@ int main() {
                      firstRuntime.environment().threadId() == 77U,
                  "initializes the process and primary-thread identity");
 
-    constexpr std::array<std::string_view, 7> representativeApis{
+    constexpr std::array<std::string_view, 9> representativeApis{
         "GetLastError", "VirtualAlloc", "CreateEventA",
-        "GetCurrentProcess", "CreateFileA", "LoadLibraryA", "CreateThread"
+        "GetCurrentProcess", "CreateFileA", "LoadLibraryA", "CreateThread",
+        "GetModuleHandleExA", "GetModuleHandleExW"
     };
     for (const auto name : representativeApis) {
         ok &= expect(hasRegisteredApi(firstRuntime, name),
