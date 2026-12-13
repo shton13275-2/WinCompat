@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestProcessBootstrap64.hpp"
+#include "wincompat/runtime/GuestModuleManager64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -89,6 +90,24 @@ std::vector<std::uint8_t> makeExe(bool dll = false, bool withImport = false) {
     return bytes;
 }
 
+bool storeFile(wincompat::runtime::VirtualFileSystem& fileSystem,
+               const std::string& path,
+               const std::vector<std::uint8_t>& bytes) {
+    std::uint32_t handle = 0U;
+    std::uint32_t error = 0U;
+    std::uint32_t written = 0U;
+    if (!fileSystem.createFile(path, wincompat::runtime::kGenericWrite,
+                               wincompat::runtime::kCreateAlways,
+                               handle, error)) {
+        return false;
+    }
+    const bool writeOk =
+        fileSystem.writeFile(handle, bytes, written, error) &&
+        written == bytes.size();
+    std::uint32_t closeError = 0U;
+    return fileSystem.closeHandle(handle, closeError) && writeOk;
+}
+
 bool expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "FAILED: " << message << '\n';
@@ -150,6 +169,41 @@ int main() {
             runtime::bootstrapPE32PlusProcess(file, memory, options);
         ok &= expect(!result.valid && memory.mappedBytes() == 0U,
                      "rolls back the mapped image when stack reservation collides");
+    }
+
+    {
+        cpu::Memory64 memory(0x400000U);
+        runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        runtime::ApiRegistry registry;
+        runtime::GuestModuleManager64 moduleManager(
+            memory, fileSystem, registry);
+        auto dependency = makeExe(true);
+        writeU64(dependency, kOptionalOffset + 24U, 0x0000000180000000ULL);
+        ok &= expect(storeFile(fileSystem, "C:/app/x.dll", dependency),
+                     "stores the EXE's imported DLL in the virtual filesystem");
+        const auto file = makeExe(false, true);
+        const auto result = runtime::bootstrapPE32PlusProcess(
+            file, "C:/app/main.exe", memory, moduleManager);
+        ok &= expect(result.valid && moduleManager.loadedModuleCount() == 1U &&
+                         registry.hasModule("x.dll"),
+                     "loads and registers the EXE's imported DLL during bootstrap");
+        ok &= expect(result.codeRegions.size() == 2U &&
+                         result.codeRegions[1U].base == 0x0000000180001000ULL,
+                     "adds the dependency DLL executable section to runtime regions");
+    }
+
+    {
+        cpu::Memory64 memory(0x400000U);
+        runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        runtime::ApiRegistry registry;
+        runtime::GuestModuleManager64 moduleManager(
+            memory, fileSystem, registry);
+        const auto file = makeExe(false, true);
+        const auto result = runtime::bootstrapPE32PlusProcess(
+            file, "C:/app/main.exe", memory, moduleManager);
+        ok &= expect(!result.valid && moduleManager.loadedModuleCount() == 0U &&
+                         memory.mappedBytes() == 0U,
+                     "rolls back the EXE image and stack when a dependency is missing");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
