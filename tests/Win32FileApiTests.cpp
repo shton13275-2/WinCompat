@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 38U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 40U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -210,6 +210,66 @@ int main() {
 
     const auto setCurrentDirectoryA =
         resolve(registry, "kernel32.dll", "SetCurrentDirectoryA");
+    const auto getFullPathNameA =
+        resolve(registry, "kernel32.dll", "GetFullPathNameA");
+    const auto getFullPathNameW =
+        resolve(registry, "kernel32.dll", "GetFullPathNameW");
+    const char relativeFullPath[] = "..\\\\subdir\\\\.\\\\file.txt";
+    const auto relativeFullPathBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(relativeFullPath),
+        sizeof(relativeFullPath));
+    ok &= expect(getFullPathNameA != 0U && getFullPathNameW != 0U &&
+                     memory.writeBytes(kPath, relativeFullPathBytes),
+                 "registers GetFullPathNameA/W and writes a relative path");
+    std::uint32_t filePartAddress = 0U;
+    auto fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameA,
+        {kPath, 64U, kData + 0x300U, kData + 0x200U});
+    std::array<std::uint8_t, 32U> fullPathBytes{};
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 16U &&
+                     memory.readBytes(kData + 0x300U, fullPathBytes) &&
+                     std::string(fullPathBytes.begin(),
+                                 fullPathBytes.begin() + 16) ==
+                         "C:\\\\subdir\\\\file.txt" &&
+                     memory.read32(kData + 0x200U, filePartAddress) &&
+                     filePartAddress == kData + 0x300U + 9U,
+                 "resolves dot segments and returns the ANSI file-part pointer");
+    fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameA,
+        {kPath, 4U, kData + 0x300U, 0U});
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 17U,
+                 "reports required ANSI buffer size when output is too small");
+
+    const char16_t unicodeFullPath[] = u"child\\\\item.txt";
+    for (std::size_t index = 0U;
+         index < sizeof(unicodeFullPath) / sizeof(unicodeFullPath[0]);
+         ++index) {
+        const auto unit = static_cast<std::uint16_t>(unicodeFullPath[index]);
+        ok &= expect(
+            memory.write8(
+                kUnicodePath + static_cast<std::uint32_t>(index * 2U),
+                static_cast<std::uint8_t>(unit & 0xFFU)) &&
+                memory.write8(
+                    kUnicodePath + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U)),
+            "writes a UTF-16 full-path input");
+    }
+    fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameW,
+        {kUnicodePath, 64U, kData + 0x400U, kData + 0x204U});
+    std::array<std::uint8_t, 32U> fullPathWideBytes{};
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 17U &&
+                     memory.readBytes(kData + 0x400U, fullPathWideBytes) &&
+                     fullPathWideBytes[0U] == 'C' &&
+                     fullPathWideBytes[2U] == ':' &&
+                     fullPathWideBytes[4U] == '\\\\' &&
+                     memory.read32(kData + 0x204U, filePartAddress) &&
+                     filePartAddress == kData + 0x400U + 24U,
+                 "resolves a UTF-16 relative path and returns its file-part pointer");
+
     const auto setCurrentDirectoryW =
         resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");
     std::uint32_t directorySetupError = 0U;
