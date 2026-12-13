@@ -2691,6 +2691,9 @@ Win32ApiInstallResult registerFileWin32Apis(
                 const bool hasDrive = path.size() >= 2U && path[1U] == ':';
                 const bool rooted = !path.empty() &&
                     (path.front() == '\\' || path.front() == '/');
+                const bool unc = path.size() >= 2U &&
+                    (path[0U] == '\\' || path[0U] == '/') &&
+                    (path[1U] == '\\' || path[1U] == '/');
                 if (hasDrive && path.size() > 2U &&
                     path[2U] != '\\' && path[2U] != '/') {
                     if (currentDirectory.size() >= 2U &&
@@ -2702,12 +2705,12 @@ Win32ApiInstallResult registerFileWin32Apis(
                     } else {
                         path = path.substr(0U, 2U) + "\\" + path.substr(2U);
                     }
-                } else if (!hasDrive && rooted) {
+                } else if (!hasDrive && rooted && !unc) {
                     if (currentDirectory.size() >= 2U &&
                         currentDirectory[1U] == ':') {
                         path = currentDirectory.substr(0U, 2U) + path;
                     }
-                } else if (!hasDrive) {
+                } else if (!hasDrive && !rooted) {
                     if (currentDirectory.empty()) {
                         environment.setLastError(kErrorPathNotFound);
                         setEax(state, 0U);
