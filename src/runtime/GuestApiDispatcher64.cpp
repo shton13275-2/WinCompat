@@ -183,9 +183,9 @@ cpu::ExecutionResult64 run64WithApiDispatch(
                                "External x64 CALL target is neither guest code nor a registered API thunk");
             }
             const auto dispatched = dispatcher.dispatch(
-                state.rip, state, memory);
+                state.rip, state, memory, exitAddress);
             if (!dispatched.success) {
-                return failure(state, cpu::StopReason64::memoryFault,
+                return failure(state, cpu::StopReason64::apiDispatchFailed,
                                totalInstructions, dispatched.error);
             }
             continue;
