@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 44U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 46U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -421,6 +421,64 @@ int main() {
             environmentBlockFirstByte == static_cast<std::uint8_t>('T'),
         "PEB process parameters reference the live sorted environment block");
 
+    const auto expandEnvironmentStringsA =
+        resolve(registry, "kernel32.dll", "ExpandEnvironmentStringsA");
+    const auto expandEnvironmentStringsW =
+        resolve(registry, "kernel32.dll", "ExpandEnvironmentStringsW");
+    const char expansionSourceA[] = "Path=%TEMP%\\bin";
+    ok &= expect(
+        expandEnvironmentStringsA != 0U &&
+            expandEnvironmentStringsW != 0U &&
+            memory.writeBytes(
+                kData + 0x500U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(expansionSourceA),
+                    sizeof(expansionSourceA))),
+        "registers environment expansion APIs and writes an ANSI template");
+    environmentResult = invoke(
+        memory, stack, dispatcher, expandEnvironmentStringsA,
+        {kData + 0x500U, kData + 0xA00U, 64U});
+    std::array<std::uint8_t, 17U> expandedAnsi{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 17U &&
+                     memory.readBytes(kData + 0xA00U, expandedAnsi) &&
+                     std::string(
+                         expandedAnsi.begin(), expandedAnsi.end() - 1) ==
+                         "Path=C:\\Temp\\bin" &&
+                     expandedAnsi.back() == 0U,
+                 "ExpandEnvironmentStringsA expands process variables");
+
+    const char16_t expansionSourceW[] = u"Value=%UNICODE_TEST%";
+    ok &= expect(
+        writeWideTestString(
+            kUnicodePath, expansionSourceW,
+            sizeof(expansionSourceW) / sizeof(expansionSourceW[0])),
+        "writes a UTF-16 environment expansion template");
+    environmentResult = invoke(
+        memory, stack, dispatcher, expandEnvironmentStringsW,
+        {kUnicodePath, kData + 0xB00U, 64U});
+    std::array<std::uint8_t, 20U> expandedWide{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 10U &&
+                     memory.readBytes(kData + 0xB00U, expandedWide) &&
+                     expandedWide[0U] == 'V' &&
+                     expandedWide[12U] == 0xE5U &&
+                     expandedWide[13U] == 0x65U &&
+                     expandedWide[14U] == 0x2CU &&
+                     expandedWide[15U] == 0x67U &&
+                     expandedWide[16U] == 0x9EU &&
+                     expandedWide[17U] == 0x8AU &&
+                     expandedWide[18U] == 0U &&
+                     expandedWide[19U] == 0U,
+                 "ExpandEnvironmentStringsW expands Unicode values");
+
+    environmentResult = invoke(
+        memory, stack, dispatcher, expandEnvironmentStringsA,
+        {kData + 0x500U, kData + 0xA00U, 4U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 17U,
+                 "ExpandEnvironmentStringsA reports required buffer size");
+
     environmentResult = invoke(
         memory, stack, dispatcher, setEnvironmentVariableA,
         {kPath, 0U});
@@ -434,6 +492,42 @@ int main() {
                      reg(environmentResult.state, cpu::Register32::eax) == 0U &&
                      environment.lastError() == 203U,
                  "reports a missing environment variable");
+
+    const char emptyEnvironmentName[] = "EMPTY_TEST";
+    const char emptyEnvironmentValue[] = "";
+    ok &= expect(
+        memory.writeBytes(
+            kPath,
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(emptyEnvironmentName),
+                sizeof(emptyEnvironmentName))) &&
+            memory.writeBytes(
+                kData + 0x600U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(emptyEnvironmentValue),
+                    sizeof(emptyEnvironmentValue))),
+        "writes an empty environment-variable value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, kData + 0x600U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA accepts an empty value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 1U});
+    std::uint8_t emptyEnvironmentOutput = 0xFFU;
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 0U &&
+                     memory.read8(kData + 0x700U, emptyEnvironmentOutput) &&
+                     emptyEnvironmentOutput == 0U,
+                 "GetEnvironmentVariableA writes a terminator for an empty value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, 0U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "deletes the empty environment variable");
 
     const auto setCurrentDirectoryW =
         resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");

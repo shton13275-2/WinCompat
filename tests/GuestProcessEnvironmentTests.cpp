@@ -341,7 +341,7 @@ int main() {
                       wincompat::runtime::kGuestProcessParameters32CommandLineOffset)
                   << " commandMax=" << readU16(memory, processParameters +
                       wincompat::runtime::kGuestProcessParameters32CommandLineOffset + 2U)
-                  << std::dec << '\\n';
+                  << std::dec << '\n';
 
         const std::array<wincompat::runtime::GuestLoaderModule32, 2U>
             loaderModules{{

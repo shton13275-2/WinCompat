@@ -60,7 +60,7 @@ inline constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
 inline constexpr std::uint32_t kFileTypeUnknown = 0U;
 inline constexpr std::uint32_t kFileTypeDisk = 1U;
-inline constexpr std::size_t kFileWin32ApiCount = 44U;
+inline constexpr std::size_t kFileWin32ApiCount = 46U;
 
 struct VirtualFileEntry {
     std::string name;
