@@ -462,8 +462,14 @@ int main() {
                      reg(environmentResult.state, cpu::Register32::eax) == 10U &&
                      memory.readBytes(kData + 0xB00U, expandedWide) &&
                      expandedWide[0U] == 'V' &&
-                     expandedWide[12U] == 0U &&
-                     expandedWide[13U] == 0U,
+                     expandedWide[12U] == 0xE5U &&
+                     expandedWide[13U] == 0x65U &&
+                     expandedWide[14U] == 0x2CU &&
+                     expandedWide[15U] == 0x67U &&
+                     expandedWide[16U] == 0x9EU &&
+                     expandedWide[17U] == 0x8AU &&
+                     expandedWide[18U] == 0U &&
+                     expandedWide[19U] == 0U,
                  "ExpandEnvironmentStringsW expands Unicode values");
 
     environmentResult = invoke(
