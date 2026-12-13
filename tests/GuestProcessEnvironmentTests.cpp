@@ -262,8 +262,8 @@ int main() {
                         wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
                     environmentBuffer) &&
                 memory.read32(environmentBuffer, emptyEnvironment) &&
-                environmentBuffer > processParameters &&
-                environmentBuffer - processParameters == processParameterLength &&
+                environmentBuffer == environment.environmentAddress() &&
+                environmentBuffer != processParameters &&
                 emptyEnvironment == 0U &&
                 memory.read8(currentDirectoryBuffer,
                              firstCurrentDirectoryCharacter) &&
