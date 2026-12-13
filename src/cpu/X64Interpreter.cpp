@@ -447,7 +447,15 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                     std::uint64_t target = 0U;
                     if (!relativeTarget(next, displacement, codeBase, target))
                         return failure(state, StopReason64::invalidBranchTarget,
-                                       executed, "Near conditional branch target is outside code");
+                                       executed, "Near conditional branch address overflows");
+                    if (!isInCodeRange(target, codeBase, codeSize)) {
+                        if (codeBase == 0U)
+                            return failure(state, StopReason64::invalidBranchTarget,
+                                           executed, "Near conditional branch target is outside code");
+                        state.rip = target;
+                        return failure(state, StopReason64::externalBranch,
+                                       executed + 1U, "Near conditional branch leaves the current code region");
+                    }
                     state.rip = target;
                 } else {
                     state.rip = codeBase + static_cast<std::uint64_t>(next);
@@ -538,7 +546,9 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 if (!readOperand(decoded.rm, state, memory, target))
                     return failure(state, StopReason64::memoryFault, executed,
                                    "Indirect branch target is unmapped or unreadable");
-                if (target > static_cast<std::uint64_t>(code.size()))
+                const bool targetInCode =
+                    isInCodeRange(target, codeBase, codeSize);
+                if (!targetInCode && codeBase == 0U)
                     return failure(state, StopReason64::invalidBranchTarget, executed,
                                    "Indirect branch target is outside the code buffer");
                 if (operation == 2U) {
@@ -549,12 +559,20 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                     const auto newStackPointer = state.registers[stackPointer] - 8U;
                     if (memory == nullptr ||
                         !memory->write64(newStackPointer,
-                                         static_cast<std::uint64_t>(decoded.next)))
+                                         codeBase + static_cast<std::uint64_t>(decoded.next)))
                         return failure(state, StopReason64::memoryFault, executed,
                                        "Indirect CALL return address slot is unmapped or not writable");
                     state.registers[stackPointer] = newStackPointer;
+                    state.rip = target;
+                    if (!targetInCode)
+                        return failure(state, StopReason64::externalCall,
+                                       executed + 1U, "Indirect CALL leaves the current code region");
+                } else {
+                    state.rip = target;
+                    if (!targetInCode)
+                        return failure(state, StopReason64::externalBranch,
+                                       executed + 1U, "Indirect JMP leaves the current code region");
                 }
-                state.rip = target;
             } else {
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "Unsupported FF-group x64 operation");
@@ -569,6 +587,11 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             std::uint64_t target = 0U;
             if (!relativeTarget(returnAddress, displacement, codeBase, target))
                 return failure(state, StopReason64::invalidBranchTarget,
+                               executed, "Relative CALL target address overflows");
+            const bool targetInCode =
+                isInCodeRange(target, codeBase, codeSize);
+            if (!targetInCode && codeBase == 0U)
+                return failure(state, StopReason64::invalidBranchTarget,
                                executed, "Relative CALL target is outside the code buffer");
             const auto stackPointer = registerIndex(Register64::rsp);
             if (state.registers[stackPointer] < 8U)
@@ -576,12 +599,14 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                "CALL would underflow the guest stack pointer");
             const auto newStackPointer = state.registers[stackPointer] - 8U;
             if (memory == nullptr ||
-                !memory->write64(newStackPointer,
-                                 static_cast<std::uint64_t>(returnAddress)))
+                !memory->write64(newStackPointer, codeBase + returnAddress))
                 return failure(state, StopReason64::memoryFault, executed,
                                "CALL return address stack slot is unmapped or not writable");
             state.registers[stackPointer] = newStackPointer;
             state.rip = target;
+            if (!targetInCode)
+                return failure(state, StopReason64::externalCall,
+                               executed + 1U, "Relative CALL leaves the current code region");
         } else if (!hasRex && opcode == 0xC3U) {
             const auto stackPointer = registerIndex(Register64::rsp);
             if (state.registers[stackPointer] >
@@ -593,11 +618,16 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 !memory->read64(state.registers[stackPointer], returnAddress))
                 return failure(state, StopReason64::memoryFault, executed,
                                "RET return address is unmapped or not readable");
-            if (returnAddress > static_cast<std::uint64_t>(code.size()))
+            const bool targetInCode =
+                isInCodeRange(returnAddress, codeBase, codeSize);
+            if (!targetInCode && codeBase == 0U)
                 return failure(state, StopReason64::invalidBranchTarget, executed,
                                "RET target is outside the code buffer");
             state.registers[stackPointer] += 8U;
             state.rip = returnAddress;
+            if (!targetInCode)
+                return failure(state, StopReason64::externalReturn,
+                               executed + 1U, "RET leaves the current code region");
         } else if (!hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
             const bool isPop = opcode >= 0x58U;
             const auto rawRegister = static_cast<std::size_t>(
@@ -674,7 +704,15 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             std::uint64_t target = 0U;
             if (!relativeTarget(cursor, displacement, codeBase, target))
                 return failure(state, StopReason64::invalidBranchTarget,
-                               executed, "Relative JMP target is outside the code buffer");
+                               executed, "Relative JMP target address overflows");
+            if (!isInCodeRange(target, codeBase, codeSize)) {
+                if (codeBase == 0U)
+                    return failure(state, StopReason64::invalidBranchTarget,
+                                   executed, "Relative JMP target is outside the code buffer");
+                state.rip = target;
+                return failure(state, StopReason64::externalBranch,
+                               executed + 1U, "Relative JMP leaves the current code region");
+            }
             state.rip = target;
         } else if (!hasRex && opcode >= 0x70U && opcode <= 0x7FU) {
             if (!hasRange(code, cursor, 1U))
@@ -684,9 +722,17 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (conditionMet(static_cast<std::uint8_t>(opcode & 0x0FU),
                              state.rflags)) {
                 std::uint64_t target = 0U;
-                if (!relativeTarget(cursor, displacement, code.size(), target))
+                if (!relativeTarget(cursor, displacement, codeBase, target))
                     return failure(state, StopReason64::invalidBranchTarget,
-                                   executed, "Short Jcc target is outside the code buffer");
+                                   executed, "Short Jcc target address overflows");
+                if (!isInCodeRange(target, codeBase, codeSize)) {
+                    if (codeBase == 0U)
+                        return failure(state, StopReason64::invalidBranchTarget,
+                                       executed, "Short Jcc target is outside the code buffer");
+                    state.rip = target;
+                    return failure(state, StopReason64::externalBranch,
+                                   executed + 1U, "Short Jcc leaves the current code region");
+                }
                 state.rip = target;
             } else {
                 state.rip = codeBase + static_cast<std::uint64_t>(cursor);
@@ -708,9 +754,17 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (conditionMet(static_cast<std::uint8_t>(secondOpcode & 0x0FU),
                              state.rflags)) {
                 std::uint64_t target = 0U;
-                if (!relativeTarget(cursor, displacement, code.size(), target))
+                if (!relativeTarget(cursor, displacement, codeBase, target))
                     return failure(state, StopReason64::invalidBranchTarget,
-                                   executed, "Near Jcc target is outside the code buffer");
+                                   executed, "Near Jcc target address overflows");
+                if (!isInCodeRange(target, codeBase, codeSize)) {
+                    if (codeBase == 0U)
+                        return failure(state, StopReason64::invalidBranchTarget,
+                                       executed, "Near Jcc target is outside the code buffer");
+                    state.rip = target;
+                    return failure(state, StopReason64::externalBranch,
+                                   executed + 1U, "Near Jcc leaves the current code region");
+                }
                 state.rip = target;
             } else {
                 state.rip = codeBase + static_cast<std::uint64_t>(cursor);
