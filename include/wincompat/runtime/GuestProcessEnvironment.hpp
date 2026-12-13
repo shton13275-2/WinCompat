@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 #include <unordered_map>
 
 namespace wincompat::runtime {
@@ -149,11 +150,6 @@ public:
     [[nodiscard]] const std::string& currentDirectory() const noexcept;
     [[nodiscard]] bool setCurrentDirectory(
         std::string_view path, std::uint32_t& error);
-    [[nodiscard]] bool getEnvironmentVariable(
-        std::string_view name, std::string& value) const;
-    [[nodiscard]] bool setEnvironmentVariable(
-        std::string_view name, std::string_view value, bool remove,
-        std::uint32_t& error);
     [[nodiscard]] bool loaderDataInitialized() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataSize() const noexcept;
@@ -161,7 +157,6 @@ public:
     [[nodiscard]] std::uint32_t primaryTebAddress() const noexcept;
     [[nodiscard]] std::uint32_t processParametersAddress() const noexcept;
     [[nodiscard]] std::uint32_t commandLineAnsiAddress() const noexcept;
-    [[nodiscard]] std::uint32_t environmentBlockAddress() const noexcept;
     [[nodiscard]] std::uint32_t environmentAddress() const noexcept;
     [[nodiscard]] bool getEnvironmentVariable(
         std::string_view name, std::string& value) const;
@@ -185,7 +180,6 @@ private:
     std::string imagePath_;
     std::string commandLine_;
     std::string currentDirectory_;
-    std::unordered_map<std::string, std::pair<std::string, std::string>> environmentVariables_;
     std::uint32_t currentDirectoryBufferAddress_{0U};
     std::uint16_t currentDirectoryBufferCapacity_{0U};
     std::uint32_t processParametersUsedBytes_{0U};
@@ -195,7 +189,6 @@ private:
     bool tebMapped_{false};
     bool processParametersMapped_{false};
     bool commandLineAnsiMapped_{false};
-    bool environmentBlockMapped_{false};
     bool loaderDataMapped_{false};
     bool loaderDataInitialized_{false};
     std::uint32_t loaderDataSize_{0U};
