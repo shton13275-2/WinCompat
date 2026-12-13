@@ -1267,6 +1267,125 @@ std::uint32_t GuestProcessEnvironment32::commandLineAnsiAddress() const noexcept
         : 0U;
 }
 
+std::uint32_t GuestProcessEnvironment32::environmentAddress() const noexcept {
+    return initialized_ && environmentMapped_
+        ? options_.environmentAddress
+        : 0U;
+}
+
+bool GuestProcessEnvironment32::getEnvironmentVariable(
+    std::string_view name,
+    std::string& value) const {
+    if (!initialized_ || name.empty()) {
+        return false;
+    }
+    const auto found = std::find_if(
+        environmentVariables_.begin(), environmentVariables_.end(),
+        [name](const auto& entry) {
+            return environmentNameEqual(entry.first, name);
+        });
+    if (found == environmentVariables_.end()) {
+        return false;
+    }
+    try {
+        value = found->second;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool GuestProcessEnvironment32::setEnvironmentVariable(
+    std::string_view name,
+    std::optional<std::string_view> value,
+    std::uint32_t& error) {
+    error = 0U;
+    if (!initialized_ || memory_ == nullptr || !environmentMapped_ ||
+        name.empty() || name.size() > kMaximumInputUtf8Bytes ||
+        name.find('=') != std::string_view::npos ||
+        name.find('\0') != std::string_view::npos ||
+        (value.has_value() &&
+         value->size() > kMaximumInputUtf8Bytes)) {
+        error = kErrorInvalidParameter;
+        error_ = "The environment-variable name or value is invalid";
+        return false;
+    }
+
+    std::vector<std::pair<std::string, std::string>> updated;
+    std::vector<std::uint8_t> block;
+    try {
+        updated = environmentVariables_;
+        const auto found = std::find_if(
+            updated.begin(), updated.end(),
+            [name](const auto& entry) {
+                return environmentNameEqual(entry.first, name);
+            });
+        if (value.has_value()) {
+            if (found == updated.end()) {
+                updated.emplace_back(std::string(name), std::string(*value));
+            } else {
+                found->second.assign(value->begin(), value->end());
+            }
+        } else if (found != updated.end()) {
+            updated.erase(found);
+        }
+
+        std::sort(
+            updated.begin(), updated.end(),
+            [](const auto& left, const auto& right) {
+                return environmentNameLess(left.first, right.first);
+            });
+        block.reserve(kGuestEnvironmentPageSize32);
+        for (const auto& entry : updated) {
+            std::vector<std::uint8_t> encodedName;
+            std::vector<std::uint8_t> encodedValue;
+            if (!encodeUtf8ToUtf16(entry.first, encodedName) ||
+                !encodeUtf8ToUtf16(entry.second, encodedValue)) {
+                error = kErrorInvalidParameter;
+                error_ = "An environment variable is not valid UTF-8";
+                return false;
+            }
+            if (block.size() + encodedName.size() + 2U +
+                    encodedValue.size() + 2U + 2U >
+                kGuestEnvironmentPageSize32) {
+                error = kErrorNotEnoughMemory;
+                error_ = "The guest environment block exceeds its page";
+                return false;
+            }
+            block.insert(block.end(), encodedName.begin(), encodedName.end());
+            block.push_back(static_cast<std::uint8_t>('='));
+            block.push_back(0U);
+            block.insert(block.end(), encodedValue.begin(), encodedValue.end());
+            block.push_back(0U);
+            block.push_back(0U);
+        }
+        if (updated.empty()) {
+            block.push_back(0U);
+            block.push_back(0U);
+        } else {
+            block.push_back(0U);
+            block.push_back(0U);
+        }
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not build the guest environment block";
+        return false;
+    }
+
+    std::array<std::uint8_t, kGuestEnvironmentPageSize32> page{};
+    std::copy(block.begin(), block.end(), page.begin());
+    if (!memory_->canWrite(
+            options_.environmentAddress, kGuestEnvironmentPageSize32) ||
+        !memory_->writeBytes(options_.environmentAddress, page)) {
+        error = kErrorNoAccess;
+        error_ = "Could not update the guest environment block";
+        return false;
+    }
+    environmentVariables_.swap(updated);
+    error_.clear();
+    return true;
+}
+
 const std::string& GuestProcessEnvironment32::error() const noexcept {
     return error_;
 }
