@@ -711,7 +711,7 @@ int main(){
  ok&=expect(memory.writeBytes(kPath,handleExPathBytes),
             "writes the GetModuleHandleEx DLL path");
  result=invoke(memory,stack,dispatcher,load,{kPath});
- const auto handleExBase=reg(result.state,cpu::Register32::eax);
+ std::uint32_t handleExBase=reg(result.state,cpu::Register32::eax);
  ok&=expect(result.completed()&&handleExBase==0x01900000U,
             "loads the GetModuleHandleEx test module");
  const char handleExName[]="HandleEx.dll";
@@ -736,6 +736,16 @@ int main(){
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
             "GetModuleHandleExW resolves UNCHANGED_REFCOUNT without adding a reference");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{handleExBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==0U&&!memory.canExecute(handleExBase+0x1000U,1U),
+            "UNCHANGED_REFCOUNT leaves the original reference as the only unload reference");
+ ok&=expect(memory.writeBytes(kPath,handleExPathBytes),
+            "restores the ANSI path before reloading the module");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ handleExBase=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&handleExBase==0x01900000U,
+            "reloads the module for FROM_ADDRESS and PIN tests");
  result=invoke(memory,stack,dispatcher,getModuleExA,{4U,handleExBase+0x1000U,kOutput});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
