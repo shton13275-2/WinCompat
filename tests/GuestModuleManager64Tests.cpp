@@ -369,7 +369,7 @@ int main() {
         const bool chainLoaded = chainManager.loadLibrary(
             "C:/chain/root.dll", chainHandle, chainError);
         if (!chainLoaded) {
-            std::cerr << "Forwarder chain load error: " << chainError << '\\n';
+            std::cerr << "Forwarder chain load error: " << chainError << '\n';
         }
         pe::ImportedSymbol chainSymbol{};
         chainSymbol.name = "SampleData";
