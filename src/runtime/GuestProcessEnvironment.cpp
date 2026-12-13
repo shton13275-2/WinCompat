@@ -438,6 +438,12 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
             loaderDataAddress_ = 0U;
             loaderDataInitialized_ = false;
         }
+        if (commandLineAnsiMapped_) {
+            static_cast<void>(memory_->unmap(
+                options_.commandLineAnsiAddress,
+                kGuestEnvironmentPageSize32));
+            commandLineAnsiMapped_ = false;
+        }
         if (processParametersMapped_) {
             static_cast<void>(memory_->unmap(
                 options_.processParametersAddress,
@@ -524,9 +530,18 @@ bool GuestProcessEnvironment32::initialize(
         !validPageAddress(options_.pebAddress) ||
         !validPageAddress(options_.primaryTebAddress) ||
         !validPageAddress(options_.processParametersAddress) ||
+        !validPageAddress(options_.commandLineAnsiAddress) ||
+        !validPageAddress(options_.loaderDataAddress) ||
+        static_cast<std::uint64_t>(options_.commandLineAnsiAddress) +
+                kGuestEnvironmentPageSize32 > options_.loaderDataAddress ||
         options_.pebAddress == options_.primaryTebAddress ||
         options_.pebAddress == options_.processParametersAddress ||
-        options_.primaryTebAddress == options_.processParametersAddress) {
+        options_.pebAddress == options_.commandLineAnsiAddress ||
+        options_.primaryTebAddress == options_.processParametersAddress ||
+        options_.primaryTebAddress == options_.commandLineAnsiAddress ||
+        options_.processParametersAddress == options_.commandLineAnsiAddress ||
+        (processHeapAddress != 0U &&
+            options_.commandLineAnsiAddress == processHeapAddress)) {
         error = kErrorInvalidParameter;
         error_ = "The guest PEB/TEB/process-parameters configuration is invalid";
         return false;
@@ -579,6 +594,30 @@ bool GuestProcessEnvironment32::initialize(
         return false;
     }
     processParametersMapped_ = true;
+
+    if (commandLine_.size() >= kGuestEnvironmentPageSize32 ||
+        !memory_->map(
+            options_.commandLineAnsiAddress, kGuestEnvironmentPageSize32,
+            cpu::MemoryPermissions{true, true, false})) {
+        releaseMappings();
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not map the ANSI command-line buffer";
+        return false;
+    }
+    commandLineAnsiMapped_ = true;
+    const auto commandLineBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(commandLine_.data()),
+        commandLine_.size());
+    if (!memory_->writeBytes(options_.commandLineAnsiAddress, commandLineBytes) ||
+        !memory_->write8(
+            options_.commandLineAnsiAddress +
+                static_cast<std::uint32_t>(commandLine_.size()),
+            0U)) {
+        releaseMappings();
+        error = kErrorNoAccess;
+        error_ = "Could not initialize the ANSI command-line buffer";
+        return false;
+    }
 
     const auto pebInitialized =
         memory_->write8(
@@ -1018,6 +1057,12 @@ std::uint32_t GuestProcessEnvironment32::primaryTebAddress() const noexcept {
 
 std::uint32_t GuestProcessEnvironment32::processParametersAddress() const noexcept {
     return initialized_ ? options_.processParametersAddress : 0U;
+}
+
+std::uint32_t GuestProcessEnvironment32::commandLineAnsiAddress() const noexcept {
+    return initialized_ && commandLineAnsiMapped_
+        ? options_.commandLineAnsiAddress
+        : 0U;
 }
 
 const std::string& GuestProcessEnvironment32::error() const noexcept {

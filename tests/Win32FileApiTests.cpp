@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 35U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 36U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -190,6 +190,23 @@ int main() {
                      commandLineFirstByte == static_cast<std::uint8_t>('C') &&
                      commandLineSecondByte == 0U,
                  "returns the process command line buffer as UTF-16");
+
+    const auto getCommandLineA =
+        resolve(registry, "kernel32.dll", "GetCommandLineA");
+    const auto commandLineAResult = invoke(
+        memory, stack, dispatcher, getCommandLineA);
+    std::array<std::uint8_t, 16U> commandLineABytes{};
+    ok &= expect(getCommandLineA != 0U &&
+                     commandLineAResult.completed() &&
+                     reg(commandLineAResult.state, cpu::Register32::eax) != 0U &&
+                     memory.readBytes(
+                         reg(commandLineAResult.state, cpu::Register32::eax),
+                         commandLineABytes) &&
+                     std::string(
+                         commandLineABytes.begin(),
+                         commandLineABytes.end() - 1) == "C:\\app\\demo.exe" &&
+                     commandLineABytes.back() == 0U,
+                 "returns the process command line buffer as ANSI");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");

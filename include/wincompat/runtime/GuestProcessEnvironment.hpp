@@ -74,6 +74,7 @@ struct GuestProcessEnvironmentOptions32 {
     std::uint32_t primaryTebAddress{0x7FFDD000U};
     std::uint32_t processParametersAddress{0x7FFDC000U};
     std::uint32_t processHeapAddress{0x7FFDB000U};
+    std::uint32_t commandLineAnsiAddress{0x7FFD9000U};
 };
 
 // Minimal x86 process environment: a PEB, primary-thread TEB, normalized
@@ -148,6 +149,7 @@ public:
     [[nodiscard]] std::uint32_t pebAddress() const noexcept;
     [[nodiscard]] std::uint32_t primaryTebAddress() const noexcept;
     [[nodiscard]] std::uint32_t processParametersAddress() const noexcept;
+    [[nodiscard]] std::uint32_t commandLineAnsiAddress() const noexcept;
     [[nodiscard]] const std::string& error() const noexcept;
 
 private:
@@ -168,6 +170,7 @@ private:
     bool pebMapped_{false};
     bool tebMapped_{false};
     bool processParametersMapped_{false};
+    bool commandLineAnsiMapped_{false};
     bool loaderDataMapped_{false};
     bool loaderDataInitialized_{false};
     std::uint32_t loaderDataSize_{0U};

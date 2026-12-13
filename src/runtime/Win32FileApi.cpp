@@ -1697,7 +1697,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
         "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
-        "GetCurrentDirectoryA", "GetCurrentDirectoryW", "GetCommandLineW"
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW", "GetCommandLineA",
+        "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -2555,6 +2556,24 @@ Win32ApiInstallResult registerFileWin32Apis(
     };
 
 
+    const auto getCommandLineA = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32&) {
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto buffer = processEnvironment->commandLineAnsiAddress();
+        if (buffer == 0U || !guestMemory.canRead(buffer, 1U)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, buffer);
+        return true;
+    };
+
     const auto getCommandLineW = [processEnvironment, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32&) {
         if (processEnvironment == nullptr ||
@@ -2674,6 +2693,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"MoveFileW", 8U, moveFileW},
         {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA},
         {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW},
+        {"GetCommandLineA", 0U, getCommandLineA},
         {"GetCommandLineW", 0U, getCommandLineW}
     }};
 

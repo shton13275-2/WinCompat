@@ -52,8 +52,24 @@ int main() {
                          "C:\\Apps", error) &&
                          error == 0U && environment.initialized(),
                      "maps and initializes the x86 PEB, primary TEB and process parameters");
-        ok &= expect(memory.regionCount() == initialRegionCount + 3U,
-                     "maps PEB, TEB and process parameters as separate guest pages");
+        ok &= expect(memory.regionCount() == initialRegionCount + 4U,
+                     "maps PEB, TEB, process parameters and ANSI command line as separate guest pages");
+        const auto commandLineAnsiAddress =
+            environment.commandLineAnsiAddress();
+        const std::string expectedCommandLine =
+            "\"C:\\Apps\\Demo.exe\" --self-test";
+        std::array<std::uint8_t, 36U> commandLineAnsiBytes{};
+        ok &= expect(commandLineAnsiAddress != 0U &&
+                         memory.readBytes(commandLineAnsiAddress,
+                                          commandLineAnsiBytes) &&
+                         std::string(
+                             commandLineAnsiBytes.begin(),
+                             commandLineAnsiBytes.begin() +
+                                 static_cast<std::ptrdiff_t>(
+                                     expectedCommandLine.size())) ==
+                             expectedCommandLine &&
+                         commandLineAnsiBytes[expectedCommandLine.size()] == 0U,
+                     "stores a persistent NUL-terminated ANSI command line");
 
         std::uint32_t imageBase = 0U;
         std::uint32_t self = 0U;
@@ -335,7 +351,7 @@ int main() {
                 memory.read32(mainEntry + 0x2CU + 4U, fullNameBuffer) &&
                 readU16(memory, fullNameBuffer) == 'D' &&
                 mainLoadCount == 0xFFFFU &&
-                memory.regionCount() == initialRegionCount + 4U &&
+                memory.regionCount() == initialRegionCount + 5U &&
                 !memory.canExecute(
                     ldrAddress, environment.loaderDataSize()),
             "stores module image metadata, UTF-16 names and a pinned EXE load count");
