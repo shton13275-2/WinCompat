@@ -128,7 +128,7 @@ bool GuestModuleManager64::loadLibraryInternal(
     for (const auto& symbol : exports.symbols) {
         if (symbol.forwarded) {
             error = "Forwarded PE32+ exports are not supported in WC-065";
-            registry_->unregisterModule(baseName);
+            (void)registry_->unregisterModule(baseName);
             unmapModule(module);
             return false;
         }
@@ -142,7 +142,7 @@ bool GuestModuleManager64::loadLibraryInternal(
             });
         if (!mapped) {
             error = "PE32+ export does not point into a mapped image section";
-            registry_->unregisterModule(baseName);
+            (void)registry_->unregisterModule(baseName);
             unmapModule(module);
             return false;
         }
@@ -150,14 +150,14 @@ bool GuestModuleManager64::loadLibraryInternal(
             !registry_->registerOrdinal(baseName,
                 static_cast<std::uint16_t>(symbol.ordinal), address)) {
             error = "Could not register PE32+ ordinal export";
-            registry_->unregisterModule(baseName);
+            (void)registry_->unregisterModule(baseName);
             unmapModule(module);
             return false;
         }
         for (const auto& name : symbol.names) {
             if (!registry_->registerFunction(baseName, name, address)) {
                 error = "Could not register PE32+ named export";
-                registry_->unregisterModule(baseName);
+                (void)registry_->unregisterModule(baseName);
                 unmapModule(module);
                 return false;
             }
@@ -234,7 +234,7 @@ void GuestModuleManager64::rollbackTransaction(
         if (found == modules_.end()) {
             continue;
         }
-        registry_->unregisterModule(found->info.baseName);
+        (void)registry_->unregisterModule(found->info.baseName);
         unmapModule(*found);
         modules_.erase(found);
     }
