@@ -1346,8 +1346,8 @@ bool GuestProcessEnvironment32::setEnvironmentVariable(
                 error_ = "An environment variable is not valid UTF-8";
                 return false;
             }
-            if (block.size() + encodedName.size() + 1U +
-                    encodedValue.size() + 1U + 1U >
+            if (block.size() + encodedName.size() + 2U +
+                    encodedValue.size() + 2U + 2U >
                 kGuestEnvironmentPageSize32) {
                 error = kErrorNotEnoughMemory;
                 error_ = "The guest environment block exceeds its page";
@@ -1355,13 +1355,16 @@ bool GuestProcessEnvironment32::setEnvironmentVariable(
             }
             block.insert(block.end(), encodedName.begin(), encodedName.end());
             block.push_back(static_cast<std::uint8_t>('='));
+            block.push_back(0U);
             block.insert(block.end(), encodedValue.begin(), encodedValue.end());
+            block.push_back(0U);
             block.push_back(0U);
         }
         if (updated.empty()) {
             block.push_back(0U);
             block.push_back(0U);
         } else {
+            block.push_back(0U);
             block.push_back(0U);
         }
     } catch (...) {
