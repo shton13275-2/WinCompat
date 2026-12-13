@@ -16,6 +16,7 @@ namespace {
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
 constexpr std::uint32_t kErrorNoAccess = 998U;
+constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 constexpr std::uint32_t kNoExceptionList = 0xFFFFFFFFU;
 constexpr std::uint32_t kProcessParametersStringOffset = 0x100U;
 constexpr std::size_t kMaximumLoaderModules = 129U;
@@ -489,6 +490,9 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
         }
     }
     processHeapAddress_ = 0U;
+    currentDirectoryBufferAddress_ = 0U;
+    currentDirectoryBufferCapacity_ = 0U;
+    processParametersUsedBytes_ = 0U;
     initialized_ = false;
 }
 
@@ -1067,6 +1071,112 @@ bool GuestProcessEnvironment32::initialized() const noexcept {
 
 const std::string& GuestProcessEnvironment32::currentDirectory() const noexcept {
     return currentDirectory_;
+}
+
+bool GuestProcessEnvironment32::setCurrentDirectory(
+    std::string_view path,
+    std::uint32_t& error) {
+    error = 0U;
+    if (memory_ == nullptr || !initialized_ || path.empty() ||
+        path.size() > kMaximumInputUtf8Bytes) {
+        error = kErrorInvalidParameter;
+        error_ = "The current-directory path is invalid";
+        return false;
+    }
+
+    std::vector<std::uint8_t> utf16;
+    std::string updatedPath;
+    try {
+        updatedPath.assign(path.begin(), path.end());
+        if (!encodeUtf8ToUtf16(path, utf16) || utf16.empty()) {
+            error = kErrorInvalidParameter;
+            error_ = "The current-directory path is not valid UTF-8";
+            return false;
+        }
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not encode the current-directory path";
+        return false;
+    }
+
+    const auto requiredLength = utf16.size();
+    const auto requiredCapacity = requiredLength + 2U;
+    if (requiredCapacity > std::numeric_limits<std::uint16_t>::max()) {
+        error = kErrorFilenameExcedRange;
+        error_ = "The current-directory path exceeds the UNICODE_STRING limit";
+        return false;
+    }
+
+    auto bufferAddress = currentDirectoryBufferAddress_;
+    auto bufferCapacity = currentDirectoryBufferCapacity_;
+    auto nextUsedBytes = processParametersUsedBytes_;
+    if (bufferAddress == 0U || requiredCapacity > bufferCapacity) {
+        const auto cursor =
+            (processParametersUsedBytes_ + 1U) & ~1U;
+        const auto end = static_cast<std::uint64_t>(cursor) +
+            requiredCapacity;
+        if (end > kGuestEnvironmentPageSize32) {
+            error = kErrorFilenameExcedRange;
+            error_ = "The process-parameters page has no room for the new current directory";
+            return false;
+        }
+        const auto address = static_cast<std::uint64_t>(
+            options_.processParametersAddress) + cursor;
+        if (address + requiredCapacity >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::uint32_t>::max()) + 1ULL) {
+            error = kErrorNoAccess;
+            error_ = "The current-directory buffer address overflows guest memory";
+            return false;
+        }
+        bufferAddress = static_cast<std::uint32_t>(address);
+        bufferCapacity = static_cast<std::uint16_t>(requiredCapacity);
+        nextUsedBytes = static_cast<std::uint32_t>(end);
+    }
+
+    const auto descriptor = options_.processParametersAddress +
+        kGuestProcessParameters32CurrentDirectoryOffset;
+    if (bufferAddress == 0U ||
+        !memory_->canWrite(bufferAddress, bufferCapacity) ||
+        !memory_->canWrite(descriptor, kGuestUnicodeString32Size) ||
+        !memory_->canWrite(
+            options_.processParametersAddress +
+                kGuestProcessParameters32LengthOffset,
+            4U)) {
+        error = kErrorNoAccess;
+        error_ = "The current-directory process-parameters fields are not writable";
+        return false;
+    }
+
+    if (!memory_->writeBytes(bufferAddress, utf16) ||
+        !writeMemory16(
+            *memory_,
+            bufferAddress + static_cast<std::uint32_t>(requiredLength),
+            0U) ||
+        !writeMemory16(
+            *memory_, descriptor,
+            static_cast<std::uint16_t>(requiredLength)) ||
+        !writeMemory16(
+            *memory_, descriptor + 2U, bufferCapacity) ||
+        !memory_->write32(
+            descriptor + kGuestUnicodeString32BufferOffset,
+            bufferAddress) ||
+        (nextUsedBytes != processParametersUsedBytes_ &&
+         !memory_->write32(
+             options_.processParametersAddress +
+                 kGuestProcessParameters32LengthOffset,
+             nextUsedBytes))) {
+        error = kErrorNoAccess;
+        error_ = "Could not update the current-directory process parameters";
+        return false;
+    }
+
+    currentDirectory_ = std::move(updatedPath);
+    currentDirectoryBufferAddress_ = bufferAddress;
+    currentDirectoryBufferCapacity_ = bufferCapacity;
+    processParametersUsedBytes_ = nextUsedBytes;
+    error_.clear();
+    return true;
 }
 
 bool GuestProcessEnvironment32::loaderDataInitialized() const noexcept {
