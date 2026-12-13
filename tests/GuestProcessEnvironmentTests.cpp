@@ -300,10 +300,6 @@ int main() {
                 error == 0U,
             "updates the process environment");
         std::array<std::uint8_t, 28U> expectedEnvironmentBytes{};
-        for (std::size_t index = 0U; index < environmentValue.size(); ++index) {
-            expectedEnvironmentBytes[index * 2U] =
-                static_cast<std::uint8_t>(environmentValue[index]);
-        }
         const std::string environmentEntry = "TEMP=" + environmentValue;
         for (std::size_t index = 0U; index < environmentEntry.size(); ++index) {
             expectedEnvironmentBytes[index * 2U] =
