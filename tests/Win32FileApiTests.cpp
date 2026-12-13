@@ -130,8 +130,8 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 46U,
-                 "installs file, attribute, directory, search, copy/move, time and handle APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 50U,
+                 "installs file, directory, environment, search, copy/move and handle APIs");
 
     const auto getCurrentDirectoryA =
         resolve(registry, "kernel32.dll", "GetCurrentDirectoryA");
@@ -471,6 +471,97 @@ int main() {
                      expandedWide[18U] == 0U &&
                      expandedWide[19U] == 0U,
                  "ExpandEnvironmentStringsW expands Unicode values");
+
+    const auto getEnvironmentStringsA =
+        resolve(registry, "kernel32.dll", "GetEnvironmentStringsA");
+    const auto getEnvironmentStringsW =
+        resolve(registry, "kernel32.dll", "GetEnvironmentStringsW");
+    const auto freeEnvironmentStringsA =
+        resolve(registry, "kernel32.dll", "FreeEnvironmentStringsA");
+    const auto freeEnvironmentStringsW =
+        resolve(registry, "kernel32.dll", "FreeEnvironmentStringsW");
+    const char snapshotName[] = "SNAPSHOT_TEST";
+    const char snapshotBefore[] = "before";
+    ok &= expect(
+        getEnvironmentStringsA != 0U && getEnvironmentStringsW != 0U &&
+            freeEnvironmentStringsA != 0U && freeEnvironmentStringsW != 0U &&
+            memory.writeBytes(
+                kData + 0xC00U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(snapshotName),
+                    sizeof(snapshotName))) &&
+            memory.writeBytes(
+                kData + 0xC40U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(snapshotBefore),
+                    sizeof(snapshotBefore))),
+        "registers environment string APIs and prepares a snapshot variable");
+    auto snapshotResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kData + 0xC00U, kData + 0xC40U});
+    ok &= expect(snapshotResult.completed() &&
+                     reg(snapshotResult.state, cpu::Register32::eax) == 1U,
+                 "sets the environment value before taking snapshots");
+    const auto snapshotAResult = invoke(
+        memory, stack, dispatcher, getEnvironmentStringsA);
+    const auto snapshotWResult = invoke(
+        memory, stack, dispatcher, getEnvironmentStringsW);
+    const auto snapshotA = reg(snapshotAResult.state, cpu::Register32::eax);
+    const auto snapshotW = reg(snapshotWResult.state, cpu::Register32::eax);
+    std::array<std::uint8_t, 20U> snapshotABytes{};
+    std::array<std::uint8_t, 40U> snapshotWBytes{};
+    ok &= expect(
+        snapshotAResult.completed() && snapshotWResult.completed() &&
+            snapshotA != 0U && snapshotW != 0U &&
+            memory.readBytes(snapshotA, snapshotABytes) &&
+            memory.readBytes(snapshotW, snapshotWBytes) &&
+            std::string(snapshotABytes.begin(), snapshotABytes.begin() + 19U)
+                .find("SNAPSHOT_TEST=before") != std::string::npos &&
+            snapshotWBytes[0U] == 'T' && snapshotWBytes[1U] == 0U &&
+            snapshotWBytes[2U] == 'E' && snapshotWBytes[3U] == 0U,
+        "returns separately allocated ANSI and UTF-16 environment snapshots");
+    const char snapshotAfter[] = "after";
+    ok &= expect(
+        memory.writeBytes(
+            kData + 0xC40U,
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(snapshotAfter),
+                sizeof(snapshotAfter))),
+        "prepares a changed environment value");
+    snapshotResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kData + 0xC00U, kData + 0xC40U});
+    std::array<std::uint8_t, 20U> unchangedSnapshot{};
+    ok &= expect(
+        snapshotResult.completed() &&
+            memory.readBytes(snapshotA, unchangedSnapshot) &&
+            std::string(unchangedSnapshot.begin(), unchangedSnapshot.begin() + 19U)
+                .find("SNAPSHOT_TEST=before") != std::string::npos,
+        "keeps an acquired environment snapshot immutable");
+    auto freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsA, {snapshotW});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 0U,
+        "rejects freeing a UTF-16 snapshot through the ANSI API");
+    freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsW, {snapshotW});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 1U,
+        "frees a UTF-16 environment snapshot");
+    freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsW, {snapshotW});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 0U,
+        "rejects a second free of the same environment snapshot");
+    freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsA, {snapshotA});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 1U,
+        "frees an ANSI environment snapshot");
 
     environmentResult = invoke(
         memory, stack, dispatcher, expandEnvironmentStringsA,
