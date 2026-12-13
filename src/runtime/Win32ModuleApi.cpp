@@ -1427,7 +1427,8 @@ Win32ApiInstallResult registerModuleWin32Apis(
 
     constexpr std::array<const char*, kModuleWin32ApiCount> names{
         "LoadLibraryA", "GetModuleHandleA", "LoadLibraryW", "GetModuleHandleW",
-        "GetProcAddress", "GetModuleFileNameA", "GetModuleFileNameW", "FreeLibrary"
+        "GetProcAddress", "GetModuleFileNameA", "GetModuleFileNameW", "FreeLibrary",
+        "GetModuleHandleExA", "GetModuleHandleExW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
