@@ -760,6 +760,10 @@ int main(){
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
             memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
             "GetModuleHandleExA resolves FROM_ADDRESS inside the mapped image");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{4U,handleExBase-1U,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorModuleNotFound,
+            "GetModuleHandleEx rejects an address before the image base");
  result=invoke(memory,stack,dispatcher,getModuleExA,{4U,handleExBase+0x3000U,kOutput});
  ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
             environment.lastError()==runtime::kErrorModuleNotFound,
