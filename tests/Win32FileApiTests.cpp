@@ -508,17 +508,17 @@ int main() {
         memory, stack, dispatcher, getEnvironmentStringsW);
     const auto snapshotA = reg(snapshotAResult.state, cpu::Register32::eax);
     const auto snapshotW = reg(snapshotWResult.state, cpu::Register32::eax);
-    std::array<std::uint8_t, 20U> snapshotABytes{};
+    std::array<std::uint8_t, 21U> snapshotABytes{};
     std::array<std::uint8_t, 40U> snapshotWBytes{};
     ok &= expect(
         snapshotAResult.completed() && snapshotWResult.completed() &&
             snapshotA != 0U && snapshotW != 0U &&
             memory.readBytes(snapshotA, snapshotABytes) &&
             memory.readBytes(snapshotW, snapshotWBytes) &&
-            std::string(snapshotABytes.begin(), snapshotABytes.begin() + 19U)
+            std::string(snapshotABytes.begin(), snapshotABytes.begin() + 20U)
                 .find("SNAPSHOT_TEST=before") != std::string::npos &&
-            snapshotWBytes[0U] == 'T' && snapshotWBytes[1U] == 0U &&
-            snapshotWBytes[2U] == 'E' && snapshotWBytes[3U] == 0U,
+            snapshotWBytes[0U] == 'S' && snapshotWBytes[1U] == 0U &&
+            snapshotWBytes[2U] == 'N' && snapshotWBytes[3U] == 0U,
         "returns separately allocated ANSI and UTF-16 environment snapshots");
     const char snapshotAfter[] = "after";
     ok &= expect(
@@ -531,11 +531,11 @@ int main() {
     snapshotResult = invoke(
         memory, stack, dispatcher, setEnvironmentVariableA,
         {kData + 0xC00U, kData + 0xC40U});
-    std::array<std::uint8_t, 20U> unchangedSnapshot{};
+    std::array<std::uint8_t, 21U> unchangedSnapshot{};
     ok &= expect(
         snapshotResult.completed() &&
             memory.readBytes(snapshotA, unchangedSnapshot) &&
-            std::string(unchangedSnapshot.begin(), unchangedSnapshot.begin() + 19U)
+            std::string(unchangedSnapshot.begin(), unchangedSnapshot.begin() + 20U)
                 .find("SNAPSHOT_TEST=before") != std::string::npos,
         "keeps an acquired environment snapshot immutable");
     auto freeResult = invoke(
