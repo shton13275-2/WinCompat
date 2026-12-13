@@ -29,6 +29,7 @@ constexpr std::uint32_t kThunkBytes =
     static_cast<std::uint32_t>(kFileWin32ApiCount) * kThunkStride;
 constexpr std::uint32_t kAllowedAccess = kGenericRead | kGenericWrite;
 constexpr std::uint32_t kMaximumPathLength = 260U;
+constexpr std::uint32_t kErrorDirectory = 267U;
 constexpr std::size_t kMaximumUtf8PathBytes =
     static_cast<std::size_t>(kMaximumPathLength) * 4U;
 
@@ -1697,8 +1698,9 @@ Win32ApiInstallResult registerFileWin32Apis(
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
         "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
-        "GetCurrentDirectoryA", "GetCurrentDirectoryW", "GetCommandLineA",
-        "GetCommandLineW"
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW",
+        "SetCurrentDirectoryA", "SetCurrentDirectoryW",
+        "GetCommandLineA", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -2658,6 +2660,87 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
+    const auto makeSetCurrentDirectory =
+        [&fileSystem, processEnvironment, &environment](bool wide) {
+            return [&fileSystem, processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t pathAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, pathAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                std::string path;
+                const bool pathRead = wide
+                    ? readGuestWideString(guestMemory, pathAddress, path)
+                    : readGuestAnsiString(guestMemory, pathAddress, path);
+                if (!pathRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                const auto& currentDirectory =
+                    processEnvironment->currentDirectory();
+                const bool hasDrive = path.size() >= 2U && path[1U] == ':';
+                const bool rooted = !path.empty() &&
+                    (path.front() == '\\' || path.front() == '/');
+                if (hasDrive && path.size() > 2U &&
+                    path[2U] != '\\' && path[2U] != '/') {
+                    if (currentDirectory.size() >= 2U &&
+                        currentDirectory[1U] == ':' &&
+                        std::tolower(static_cast<unsigned char>(
+                            currentDirectory[0U])) ==
+                        std::tolower(static_cast<unsigned char>(path[0U]))) {
+                        path = currentDirectory + "\\" + path.substr(2U);
+                    } else {
+                        path = path.substr(0U, 2U) + "\\" + path.substr(2U);
+                    }
+                } else if (!hasDrive && rooted) {
+                    if (currentDirectory.size() >= 2U &&
+                        currentDirectory[1U] == ':') {
+                        path = currentDirectory.substr(0U, 2U) + path;
+                    }
+                } else if (!hasDrive) {
+                    if (currentDirectory.empty()) {
+                        environment.setLastError(kErrorPathNotFound);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                    path = currentDirectory + "\\" + path;
+                }
+
+                std::uint32_t attributes = kInvalidFileAttributes;
+                std::uint32_t error = 0U;
+                if (!fileSystem.getFileAttributes(path, attributes, error)) {
+                    environment.setLastError(
+                        error == kErrorFileNotFound ? kErrorPathNotFound : error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if ((attributes & kFileAttributeDirectory) == 0U) {
+                    environment.setLastError(kErrorDirectory);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (!processEnvironment->setCurrentDirectory(path, error)) {
+                    environment.setLastError(error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto setCurrentDirectoryA = makeSetCurrentDirectory(false);
+    const auto setCurrentDirectoryW = makeSetCurrentDirectory(true);
+
     const std::array<Definition, kFileWin32ApiCount> definitions{{
         {"CreateFileA", 28U, createFileA},
         {"CreateFileW", 28U, createFileW},
@@ -2693,6 +2776,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"MoveFileW", 8U, moveFileW},
         {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA},
         {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW},
+        {"SetCurrentDirectoryA", 4U, setCurrentDirectoryA},
+        {"SetCurrentDirectoryW", 4U, setCurrentDirectoryW},
         {"GetCommandLineA", 0U, getCommandLineA},
         {"GetCommandLineW", 0U, getCommandLineW}
     }};
