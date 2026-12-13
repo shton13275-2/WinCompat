@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 34U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 35U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -173,6 +173,19 @@ int main() {
     ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
                      reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
                  "reports required UTF-16 buffer size including terminator");
+
+    const auto getCommandLineW =
+        resolve(registry, "kernel32.dll", "GetCommandLineW");
+    const auto commandLineResult = invoke(
+        memory, stack, dispatcher, getCommandLineW);
+    std::uint32_t commandLineBuffer = 0U;
+    ok &= expect(getCommandLineW != 0U &&
+                     commandLineResult.reason == cpu::StopReason::halted &&
+                     reg(commandLineResult.state, cpu::Register32::eax) != 0U &&
+                     memory.read32(reg(commandLineResult.state, cpu::Register32::eax) + 4U,
+                                   commandLineBuffer) &&
+                     commandLineBuffer != 0U,
+                 "returns the process command line buffer as UTF-16");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
