@@ -32,7 +32,9 @@ std::vector<std::uint8_t> makeDll() {
     u64(b, kOptional + 24U, kBase);
     u32(b, kOptional + 32U, 0x1000U); u32(b, kOptional + 36U, 0x200U);
     u32(b, kOptional + 56U, 0x3000U); u32(b, kOptional + 60U, 0x200U);
-    u32(b, kOptional + 108U, 16U);\n    u32(b, kOptional + 112U, 0x2000U);\n    u32(b, kOptional + 116U, 0x100U);
+    u32(b, kOptional + 108U, 16U);
+    u32(b, kOptional + 112U, 0x2000U);
+    u32(b, kOptional + 116U, 0x100U);
     const std::string name = ".text";
     for (std::size_t i = 0; i < name.size(); ++i) b[kSection + i] = static_cast<std::uint8_t>(name[i]);
     u32(b, kSection + 8U, 0x200U); u32(b, kSection + 12U, 0x1000U);
