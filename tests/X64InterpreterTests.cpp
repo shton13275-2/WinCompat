@@ -985,5 +985,113 @@ int main() {
                      (decResult.state.rflags & flags64::sign) != 0U,
                  "FF /1 DEC updates result and arithmetic flags");
 
+    {
+        constexpr std::uint64_t codeBase = 0x0000000140001000ULL;
+        constexpr std::uint64_t dataAddress = codeBase + 0x1000U;
+        Memory64 guestMemory(0x4000U);
+        ok &= expect(guestMemory.map(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "maps executable guest code for absolute-RIP execution");
+        ok &= expect(guestMemory.map(
+                         dataAddress, 0x100U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps data for RIP-relative x64 loads");
+        constexpr std::array<std::uint8_t, 7U> ripRelativeLoad{
+            0x48U, 0x8BU, 0x05U, 0xF9U, 0x0FU, 0x00U, 0x00U
+        };
+        constexpr std::uint64_t dataValue = 0x1122334455667788ULL;
+        ok &= expect(guestMemory.writeBytes(codeBase, ripRelativeLoad) &&
+                         guestMemory.write64(dataAddress, dataValue),
+                     "initializes a memory-backed RIP-relative load");
+        const auto memoryResult = run64FromMemory(
+            guestMemory, codeBase, ripRelativeLoad.size());
+        ok &= expect(memoryResult.completed() &&
+                         memoryResult.state.rip == codeBase + ripRelativeLoad.size() &&
+                         memoryResult.state.registers[registerIndex(Register64::rax)] ==
+                             dataValue,
+                     "fetches x64 instructions from guest memory with absolute RIP-relative addressing");
+    }
+
+    {
+        constexpr std::uint64_t codeBase = 0x0000000141001000ULL;
+        constexpr std::uint64_t stackBase = 0x0000000070000000ULL;
+        constexpr std::uint64_t externalTarget = codeBase + 0x80U;
+        Memory64 guestMemory(0x4000U);
+        ok &= expect(guestMemory.map(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "maps code for an external-call handoff");
+        ok &= expect(guestMemory.map(
+                         stackBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps a writable x64 guest stack");
+        constexpr std::array<std::uint8_t, 5U> callExternal{
+            0xE8U, 0x7BU, 0x00U, 0x00U, 0x00U
+        };
+        ok &= expect(guestMemory.writeBytes(codeBase, callExternal),
+                     "writes a relative CALL to an external target");
+        CpuState64 callState{};
+        callState.registers[registerIndex(Register64::rsp)] = stackBase + 0x800U;
+        const auto callResult = run64FromMemory(
+            guestMemory, codeBase, callExternal.size(), callState);
+        std::uint64_t returnAddress = 0U;
+        ok &= expect(callResult.reason == StopReason64::externalCall &&
+                         callResult.state.rip == externalTarget &&
+                         callResult.state.registers[registerIndex(Register64::rsp)] ==
+                             stackBase + 0x7F8U,
+                     "stops at an external CALL with an absolute guest target");
+        ok &= expect(guestMemory.read64(stackBase + 0x7F8U, returnAddress) &&
+                         returnAddress == codeBase + callExternal.size(),
+                     "pushes the absolute return address for an external CALL");
+    }
+
+    {
+        constexpr std::uint64_t codeBase = 0x0000000142001000ULL;
+        constexpr std::uint64_t stackBase = 0x0000000071000000ULL;
+        constexpr std::uint64_t hostReturn = 0x0000000180001000ULL;
+        Memory64 guestMemory(0x4000U);
+        ok &= expect(guestMemory.map(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "maps code for an external-return handoff");
+        ok &= expect(guestMemory.map(
+                         stackBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps the stack for an external-return handoff");
+        constexpr std::array<std::uint8_t, 6U> returnValue{
+            0xB8U, 0x2AU, 0x00U, 0x00U, 0x00U, 0xC3U
+        };
+        ok &= expect(guestMemory.writeBytes(codeBase, returnValue) &&
+                         guestMemory.write64(stackBase + 0x800U, hostReturn),
+                     "initializes a guest function and host return address");
+        CpuState64 returnState{};
+        returnState.registers[registerIndex(Register64::rsp)] = stackBase + 0x800U;
+        const auto returnResult = run64FromMemory(
+            guestMemory, codeBase, returnValue.size(), returnState);
+        ok &= expect(returnResult.reason == StopReason64::externalReturn &&
+                         returnResult.state.rip == hostReturn &&
+                         returnResult.state.registers[registerIndex(Register64::rax)] ==
+                             42U &&
+                         returnResult.state.registers[registerIndex(Register64::rsp)] ==
+                             stackBase + 0x808U,
+                     "returns control to the host with absolute RIP and restored RSP");
+    }
+
+    {
+        constexpr std::uint64_t codeBase = 0x0000000143001000ULL;
+        Memory64 guestMemory(0x1000U);
+        ok &= expect(guestMemory.map(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps non-executable memory for fetch-permission validation");
+        constexpr std::array<std::uint8_t, 1U> nop{0x90U};
+        ok &= expect(guestMemory.writeBytes(codeBase, nop),
+                     "writes an instruction into non-executable guest memory");
+        const auto result = run64FromMemory(guestMemory, codeBase, nop.size());
+        ok &= expect(result.reason == StopReason64::memoryFault,
+                     "rejects instruction fetch from non-executable guest memory");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
