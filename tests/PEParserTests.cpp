@@ -105,6 +105,18 @@ std::vector<std::uint8_t> makePEWithTlsDirectory() {
     return bytes;
 }
 
+
+std::vector<std::uint8_t> makePE64WithTlsDirectory() {
+    auto b=makePE(0x8664U,0x020BU);constexpr std::size_t dir=0x98U+112U;
+    constexpr std::uint64_t base=0x0000000140000000ULL;
+    writeU32(b,dir+9U*8U,0x1100U);writeU32(b,dir+9U*8U+4U,40U);
+    writeU64(b,0x300U,base+0x1140U);writeU64(b,0x308U,base+0x1148U);
+    writeU64(b,0x310U,base+0x1150U);writeU64(b,0x318U,base+0x1160U);
+    writeU32(b,0x320U,12U);writeU32(b,0x324U,0U);
+    writeU64(b,0x340U,0x0807060504030201ULL);writeU32(b,0x350U,0U);
+    writeU64(b,0x360U,base+0x1020U);writeU64(b,0x368U,0U);return b;
+}
+
 bool expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "FAILED: " << message << '\n';
@@ -263,6 +275,23 @@ int main() {
                          tls.tls.callbackRvas[0] == 0x1020U,
                      "parses the null-terminated executable TLS callback list");
     }
+
+
+    const auto tls64Bytes=makePE64WithTlsDirectory();
+    const auto tls64Meta=wincompat::pe::loadMetadata(tls64Bytes);
+    const auto tls64=tls64Meta.valid?wincompat::pe::loadTlsDirectory64(tls64Bytes,tls64Meta.image):wincompat::pe::TlsDirectory64Result{};
+    ok &= expect(tls64Meta.valid&&tls64.valid&&tls64.present,"parses a valid PE32+ TLS directory");
+    if(tls64.valid&&tls64.present){
+        ok &= expect(tls64.tls.rawDataRva==0x1140U&&tls64.tls.rawDataSize==8U&&
+            tls64.tls.addressOfIndexRva==0x1148U&&tls64.tls.addressOfCallbacksRva==0x1160U&&
+            tls64.tls.zeroFillSize==12U,"converts PE32+ TLS VAs and reads zero-fill metadata");
+        ok &= expect(tls64.tls.callbackRvas.size()==1U&&tls64.tls.callbackRvas[0U]==0x1020U,
+            "parses the PE32+ null-terminated TLS callback list");
+    }
+    auto badTls64=tls64Bytes;writeU64(badTls64,0x360U,0x0000000180001020ULL);
+    const auto badTls64Meta=wincompat::pe::loadMetadata(badTls64);
+    const auto badTls64Result=wincompat::pe::loadTlsDirectory64(badTls64,badTls64Meta.image);
+    ok &= expect(badTls64Meta.valid&&!badTls64Result.valid,"rejects a PE32+ TLS callback outside the image");
 
     auto mismatchedTlsPair = tlsBytes;
     writeU32(mismatchedTlsPair, kX86DirectoryOffset + 9U * 8U, 0U);
