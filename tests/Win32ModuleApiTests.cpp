@@ -179,7 +179,7 @@ int main(){
 
  const auto apis=runtime::registerModuleWin32Apis(
   registry,dispatcher,memory,environment,modules,kModuleThunk);
- ok&=expect(apis.success&&apis.apiCount==8U,"installs eight module APIs");
+ ok&=expect(apis.success&&apis.apiCount==10U,"installs ten module APIs");
  const auto load=resolve(registry,"LoadLibraryA");
  const auto getModule=resolve(registry,"GetModuleHandleA");
  const auto loadW=resolve(registry,"LoadLibraryW");
@@ -188,8 +188,10 @@ int main(){
  const auto getFileName=resolve(registry,"GetModuleFileNameA");
  const auto getFileNameW=resolve(registry,"GetModuleFileNameW");
  const auto freeLibrary=resolve(registry,"FreeLibrary");
- ok&=expect(load&&getModule&&loadW&&getModuleW&&getProc&&getFileName&&getFileNameW&&freeLibrary,
-  "registers module APIs in kernel32");
+ const auto getModuleExA=resolve(registry,"GetModuleHandleExA");
+ const auto getModuleExW=resolve(registry,"GetModuleHandleExW");
+ ok&=expect(load&&getModule&&loadW&&getModuleW&&getProc&&getFileName&&getFileNameW&&freeLibrary&&getModuleExA&&getModuleExW,
+  "registers all module APIs in kernel32");
 
 
  cpu::ExecutionResult result{};
@@ -698,7 +700,68 @@ int main(){
              "detaches and unmaps both cross-DLL modules");
  }
 
- ok&=expect(vfs.fileCount()==19U&&vfs.openHandleCount()==0U,
+ // Exercise GetModuleHandleEx against a fresh module so reference-count
+ // assertions are isolated from the dependency-graph tests above.
+ const auto handleExImage=makeDll("",0x01900000U);
+ ok&=expect(addVirtualDll("C:\\Apps\\HandleEx.dll",handleExImage),
+            "stores a DLL for GetModuleHandleEx behavior tests");
+ const char handleExPath[]="C:\\Apps\\HandleEx.dll";
+ const auto handleExPathBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(handleExPath),sizeof(handleExPath));
+ ok&=expect(memory.writeBytes(kPath,handleExPathBytes),
+            "writes the GetModuleHandleEx DLL path");
+ result=invoke(memory,stack,dispatcher,load,{kPath});
+ const auto handleExBase=reg(result.state,cpu::Register32::eax);
+ ok&=expect(result.completed()&&handleExBase==0x01900000U,
+            "loads the GetModuleHandleEx test module");
+ const char handleExName[]="HandleEx.dll";
+ const auto handleExNameBytes=std::span<const std::uint8_t>(
+  reinterpret_cast<const std::uint8_t*>(handleExName),sizeof(handleExName));
+ ok&=expect(memory.writeBytes(kPath,handleExNameBytes),
+            "writes the ANSI module name for GetModuleHandleEx");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{0U,kPath,kOutput});
+ std::uint32_t returnedHandle=0U;
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
+            "GetModuleHandleExA resolves by name and returns the module handle");
+ const char16_t handleExWideName[]=u"HandleEx.dll";
+ for(std::size_t i=0U;i<sizeof(handleExWideName)/sizeof(handleExWideName[0]);++i) {
+  ok&=expect(memory.write8(kPath+static_cast<std::uint32_t>(i*2U),
+                           static_cast<std::uint8_t>(handleExWideName[i]&0xFFU))&&
+             memory.write8(kPath+static_cast<std::uint32_t>(i*2U)+1U,
+                           static_cast<std::uint8_t>(handleExWideName[i]>>8U)),
+             "writes the UTF-16 module name for GetModuleHandleExW");
+ }
+ result=invoke(memory,stack,dispatcher,getModuleExW,{2U,kPath,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
+            "GetModuleHandleExW resolves UNCHANGED_REFCOUNT without adding a reference");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{4U,handleExBase+0x1000U,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
+            "GetModuleHandleExA resolves FROM_ADDRESS inside the mapped image");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{4U,handleExBase+0x3000U,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kErrorModuleNotFound,
+            "GetModuleHandleEx rejects an address at the image end boundary");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{8U,kPath,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kWin32ErrorInvalidParameter,
+            "GetModuleHandleEx rejects unsupported flag bits");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{3U,kPath,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==0U&&
+            environment.lastError()==runtime::kWin32ErrorInvalidParameter,
+            "GetModuleHandleEx rejects PIN combined with UNCHANGED_REFCOUNT");
+ result=invoke(memory,stack,dispatcher,getModuleExA,{1U,kPath,kOutput});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            memory.read32(kOutput,returnedHandle)&&returnedHandle==handleExBase,
+            "GetModuleHandleEx PIN resolves the module and pins its lifetime");
+ result=invoke(memory,stack,dispatcher,freeLibrary,{handleExBase});
+ ok&=expect(result.completed()&&reg(result.state,cpu::Register32::eax)==1U&&
+            modules.loadedModuleCount()==1U&&memory.canExecute(handleExBase+0x1000U,1U),
+            "FreeLibrary cannot unload a module pinned by GetModuleHandleEx");
+
+ ok&=expect(vfs.fileCount()==20U&&vfs.openHandleCount()==0U,
   "keeps all virtual DLL files with no open setup handles");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }
