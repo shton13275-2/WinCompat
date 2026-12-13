@@ -234,6 +234,18 @@ int main() {
                          cpu::Register32::eax) == 1U &&
                      processEnvironment.currentDirectory() == "C:\\app\\subdir",
                  "SetCurrentDirectoryA updates the process current directory");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryA, {32U, kData});
+    std::array<std::uint8_t, 14U> updatedCurrentDirectoryA{};
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 13U &&
+                     memory.readBytes(kData, updatedCurrentDirectoryA) &&
+                     std::string(
+                         updatedCurrentDirectoryA.begin(),
+                         updatedCurrentDirectoryA.end() - 1) ==
+                         "C:\\app\\subdir" &&
+                     updatedCurrentDirectoryA.back() == 0U,
+                 "GetCurrentDirectoryA observes the updated process directory");
 
     const char relativeChildA[] = "child";
     const auto relativeChildBytes = std::span<const std::uint8_t>(
@@ -271,6 +283,18 @@ int main() {
                          cpu::Register32::eax) == 1U &&
                      processEnvironment.currentDirectory() == "C:\\app",
                  "SetCurrentDirectoryW updates the process current directory");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {32U, kData + 0x100U});
+    std::array<std::uint8_t, 14U> updatedCurrentDirectoryW{};
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData + 0x100U, updatedCurrentDirectoryW) &&
+                     updatedCurrentDirectoryW[0] == 'C' &&
+                     updatedCurrentDirectoryW[2] == ':' &&
+                     updatedCurrentDirectoryW[4] == 0x5CU &&
+                     updatedCurrentDirectoryW[12] == 0U &&
+                     updatedCurrentDirectoryW[13] == 0U,
+                 "GetCurrentDirectoryW observes the updated process directory");
 
     std::uint32_t currentDirectoryDescriptorBuffer = 0U;
     std::uint8_t processParametersDirectoryFirstByte = 0U;
