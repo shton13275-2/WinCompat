@@ -33,9 +33,9 @@ struct GuestProcessBootstrapResult64 {
 };
 
 // Maps a PE32+ EXE, builds its executable-region list, and prepares an
-// aligned Windows x64 entry stack. This first bootstrap stage deliberately
-// rejects DLLs and images with imports; dependency/API binding is a later
-// process-composition step.
+// aligned Windows x64 entry stack. The basic overload rejects images with
+// imports; the module-manager overload resolves DLL dependencies and binds
+// the EXE's IAT before returning.
 [[nodiscard]] GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
     std::span<const std::uint8_t> file,
     cpu::Memory64& memory,
