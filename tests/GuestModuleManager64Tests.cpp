@@ -350,5 +350,58 @@ int main() {
                      "rolls back both parent and child after nested dependency failure");
     }
 
+
+    {
+        cpu::Memory64 chainMemory(0x30000U);
+        runtime::VirtualFileSystem chainFs(1024U * 1024U);
+        runtime::ApiRegistry chainRegistry;
+        runtime::GuestModuleManager64 chainManager(
+            chainMemory, chainFs, chainRegistry);
+        ok &= expect(
+            putFile(chainFs, "C:/chain/root.dll",
+                    makeForwarderDll("middle.SampleData")) &&
+                putFile(chainFs, "C:/chain/middle.dll",
+                        makeForwarderDll("final.SampleData")) &&
+                putFile(chainFs, "C:/chain/final.dll", makeDll()),
+            "stores a two-hop forwarded-export chain");
+        std::uint64_t chainHandle = 0U;
+        std::string chainError;
+        const bool chainLoaded = chainManager.loadLibrary(
+            "C:/chain/root.dll", chainHandle, chainError);
+        if (!chainLoaded) {
+            std::cerr << "Forwarder chain load error: " << chainError << '\\n';
+        }
+        pe::ImportedSymbol chainSymbol{};
+        chainSymbol.name = "SampleData";
+        const auto chainResolution = chainRegistry.resolve(
+            "root.dll", chainSymbol);
+        const auto chainModules = chainManager.snapshotLoadedModules();
+        ok &= expect(chainLoaded && chainModules.size() == 3U &&
+                         chainResolution.status == runtime::ApiLookupStatus::found &&
+                         chainResolution.guestAddress ==
+                             chainModules[2U].imageBase + 0x2100U,
+                     "resolves a forwarded export through multiple DLLs");
+    }
+
+    {
+        cpu::Memory64 missingTargetMemory(0x20000U);
+        runtime::VirtualFileSystem missingTargetFs(1024U * 1024U);
+        runtime::ApiRegistry missingTargetRegistry;
+        runtime::GuestModuleManager64 missingTargetManager(
+            missingTargetMemory, missingTargetFs, missingTargetRegistry);
+        ok &= expect(putFile(missingTargetFs, "C:/bad-forward/root.dll",
+                             makeForwarderDll("not-present.SampleData")),
+                     "stores a forwarder whose target DLL is absent");
+        std::uint64_t missingTargetHandle = 0U;
+        std::string missingTargetError;
+        ok &= expect(!missingTargetManager.loadLibrary(
+                         "C:/bad-forward/root.dll", missingTargetHandle,
+                         missingTargetError) &&
+                         missingTargetManager.loadedModuleCount() == 0U &&
+                         missingTargetRegistry.moduleCount() == 0U &&
+                         !missingTargetMemory.canRead(kBase + 0x1000U, 1U),
+                     "rolls back the source DLL when a forwarded target is missing");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
