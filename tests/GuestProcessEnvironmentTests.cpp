@@ -52,8 +52,20 @@ int main() {
                          "C:\\Apps", error) &&
                          error == 0U && environment.initialized(),
                      "maps and initializes the x86 PEB, primary TEB and process parameters");
-        ok &= expect(memory.regionCount() == initialRegionCount + 3U,
-                     "maps PEB, TEB and process parameters as separate guest pages");
+        ok &= expect(memory.regionCount() == initialRegionCount + 4U,
+                     "maps PEB, TEB, process parameters and ANSI command line as separate guest pages");
+        const auto commandLineAnsiAddress =
+            environment.commandLineAnsiAddress();
+        std::array<std::uint8_t, 36U> commandLineAnsiBytes{};
+        ok &= expect(commandLineAnsiAddress != 0U &&
+                         memory.readBytes(commandLineAnsiAddress,
+                                          commandLineAnsiBytes) &&
+                         std::string(
+                             commandLineAnsiBytes.begin(),
+                             commandLineAnsiBytes.begin() + 35) ==
+                             "\"C:\\Apps\\Demo.exe\" --self-test" &&
+                         commandLineAnsiBytes[35] == 0U,
+                     "stores a persistent NUL-terminated ANSI command line");
 
         std::uint32_t imageBase = 0U;
         std::uint32_t self = 0U;
