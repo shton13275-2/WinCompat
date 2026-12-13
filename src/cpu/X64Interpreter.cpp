@@ -491,30 +491,55 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const auto operation = decoded.reg & 7U;
-            if (operation != 2U && operation != 4U)
+            if (operation == 0U || operation == 1U) {
+                const std::size_t width = hasRex && (rex & 0x08U) != 0U
+                    ? 8U : (operandSize16 ? 2U : 4U);
+                std::uint64_t value = 0U;
+                if (!readOperandWidth(decoded.rm, state, memory, width,
+                                      hasRex, value))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "INC/DEC operand is unmapped or unreadable");
+                const auto mask = widthMask(width);
+                const auto left = value & mask;
+                const auto oldCarry = state.rflags & flags64::carry;
+                const auto result = operation == 0U
+                    ? (left + 1U) & mask : (left - 1U) & mask;
+                if (operation == 0U)
+                    updateWidthAddFlags(state, left, 1U, left + 1U, width);
+                else
+                    updateWidthSubFlags(state, left, 1U, result, width);
+                state.rflags = (state.rflags & ~flags64::carry) | oldCarry;
+                if (!writeOperandWidth(decoded.rm, state, memory, width,
+                                       hasRex, result))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "INC/DEC destination is not writable");
+                state.rip = static_cast<std::uint64_t>(decoded.next);
+            } else if (operation == 2U || operation == 4U) {
+                std::uint64_t target = 0U;
+                if (!readOperand(decoded.rm, state, memory, target))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "Indirect branch target is unmapped or unreadable");
+                if (target > static_cast<std::uint64_t>(code.size()))
+                    return failure(state, StopReason64::invalidBranchTarget, executed,
+                                   "Indirect branch target is outside the code buffer");
+                if (operation == 2U) {
+                    const auto stackPointer = registerIndex(Register64::rsp);
+                    if (state.registers[stackPointer] < 8U)
+                        return failure(state, StopReason64::memoryFault, executed,
+                                       "Indirect CALL would underflow the guest stack pointer");
+                    const auto newStackPointer = state.registers[stackPointer] - 8U;
+                    if (memory == nullptr ||
+                        !memory->write64(newStackPointer,
+                                         static_cast<std::uint64_t>(decoded.next)))
+                        return failure(state, StopReason64::memoryFault, executed,
+                                       "Indirect CALL return address slot is unmapped or not writable");
+                    state.registers[stackPointer] = newStackPointer;
+                }
+                state.rip = target;
+            } else {
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "Unsupported FF-group x64 operation");
-            std::uint64_t target = 0U;
-            if (!readOperand(decoded.rm, state, memory, target))
-                return failure(state, StopReason64::memoryFault, executed,
-                               "Indirect branch target is unmapped or unreadable");
-            if (target > static_cast<std::uint64_t>(code.size()))
-                return failure(state, StopReason64::invalidBranchTarget, executed,
-                               "Indirect branch target is outside the code buffer");
-            if (operation == 2U) {
-                const auto stackPointer = registerIndex(Register64::rsp);
-                if (state.registers[stackPointer] < 8U)
-                    return failure(state, StopReason64::memoryFault, executed,
-                                   "Indirect CALL would underflow the guest stack pointer");
-                const auto newStackPointer = state.registers[stackPointer] - 8U;
-                if (memory == nullptr ||
-                    !memory->write64(newStackPointer,
-                                     static_cast<std::uint64_t>(decoded.next)))
-                    return failure(state, StopReason64::memoryFault, executed,
-                                   "Indirect CALL return address slot is unmapped or not writable");
-                state.registers[stackPointer] = newStackPointer;
             }
-            state.rip = target;
         } else if (!hasRex && opcode == 0xE8U) {
             if (!hasRange(code, cursor, 4U))
                 return failure(state, StopReason64::truncatedInstruction,
