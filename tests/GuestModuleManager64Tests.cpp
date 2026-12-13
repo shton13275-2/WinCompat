@@ -72,8 +72,10 @@ std::vector<std::uint8_t> makeDll() {
     return b;
 }
 
-std::vector<std::uint8_t> makeDllWithImport(const std::string& dependency) {
+std::vector<std::uint8_t> makeDllWithImport(
+    const std::string& dependency, std::uint64_t imageBase = kBase) {
     auto bytes = makeDll();
+    u64(bytes, kOptional + 24U, imageBase);
     bytes.resize(0x800U, 0U);
     const auto dataSection = kSection + 40U;
     u32(bytes, dataSection + 8U, 0x400U);
@@ -171,7 +173,7 @@ int main() {
         runtime::GuestModuleManager64 cycleManager(
             cycleMemory, cycleFs, cycleRegistry);
         const auto dllA = makeDllWithImport("B.dll");
-        const auto dllB = makeDllWithImport("A.dll");
+        const auto dllB = makeDllWithImport("A.dll", kBase + 0x10000U);
         ok &= expect(putFile(cycleFs, "C:/cycle/A.dll", dllA) &&
                          putFile(cycleFs, "C:/cycle/B.dll", dllB),
                      "stores both DLLs in a circular dependency fixture");
