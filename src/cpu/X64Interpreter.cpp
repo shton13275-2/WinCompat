@@ -194,15 +194,23 @@ void updateWidthSbbFlags(CpuState64& state, std::uint64_t left,
                                   std::int64_t displacement,
                                   std::uint64_t codeBase,
                                   std::uint64_t& target) noexcept {
-    const auto candidate = static_cast<std::int64_t>(next) + displacement;
-    if (candidate < 0) {
+    const auto nextAddress =
+        codeBase + static_cast<std::uint64_t>(next);
+    if (displacement >= 0) {
+        const auto positive = static_cast<std::uint64_t>(displacement);
+        if (positive >
+            std::numeric_limits<std::uint64_t>::max() - nextAddress) {
+            return false;
+        }
+        target = nextAddress + positive;
+        return true;
+    }
+    const auto magnitude =
+        static_cast<std::uint64_t>(-(displacement + 1)) + 1U;
+    if (magnitude > nextAddress) {
         return false;
     }
-    const auto offset = static_cast<std::uint64_t>(candidate);
-    if (offset > std::numeric_limits<std::uint64_t>::max() - codeBase) {
-        return false;
-    }
-    target = codeBase + offset;
+    target = nextAddress - magnitude;
     return true;
 }
 
