@@ -1,0 +1,236 @@
+#include "wincompat/runtime/Win32Api64.hpp"
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <limits>
+#include <ratio>
+#include <vector>
+
+namespace wincompat::runtime {
+namespace {
+
+constexpr std::uint64_t kThunkStride = 16U;
+constexpr std::uint64_t kThunkBytes =
+    static_cast<std::uint64_t>(kCoreWin32Api64Count) * kThunkStride;
+constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
+constexpr std::uint64_t kFileTimeUnixEpochOffset = 116444736000000000ULL;
+constexpr std::uint64_t kPerformanceFrequency = 1000000000ULL;
+
+using cpu::CpuState64;
+using cpu::Memory64;
+using cpu::Register64;
+
+std::uint64_t argument(const CpuState64& state, std::size_t index) noexcept {
+    constexpr std::array<Register64, 4U> kArgumentRegisters{
+        Register64::rcx, Register64::rdx, Register64::r8, Register64::r9
+    };
+    if (index >= kArgumentRegisters.size()) {
+        return 0U;
+    }
+    return state.registers[cpu::registerIndex(kArgumentRegisters[index])];
+}
+
+void setReturnValue(CpuState64& state, std::uint64_t value) noexcept {
+    state.registers[cpu::registerIndex(Register64::rax)] = value;
+}
+
+struct ApiDefinition64 {
+    const char* name;
+    GuestApiHandler64 handler;
+};
+
+} // namespace
+
+Win32ApiEnvironment64::Win32ApiEnvironment64(
+    std::uint32_t processId, std::uint32_t threadId) noexcept
+    : processId_(processId == 0U ? 1U : processId),
+      threadId_(threadId == 0U ? 1U : threadId),
+      startTime_(std::chrono::steady_clock::now()) {}
+
+std::uint32_t Win32ApiEnvironment64::lastError() const noexcept {
+    return lastError_;
+}
+
+void Win32ApiEnvironment64::setLastError(std::uint32_t value) noexcept {
+    lastError_ = value;
+}
+
+std::uint32_t Win32ApiEnvironment64::processId() const noexcept {
+    return processId_;
+}
+
+std::uint32_t Win32ApiEnvironment64::threadId() const noexcept {
+    return threadId_;
+}
+
+void Win32ApiEnvironment64::setThreadId(std::uint32_t value) noexcept {
+    threadId_ = value == 0U ? 1U : value;
+}
+
+std::uint64_t Win32ApiEnvironment64::elapsedMilliseconds() const noexcept {
+    const auto elapsed = std::chrono::steady_clock::now() - startTime_;
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    return milliseconds < 0 ? 0ULL : static_cast<std::uint64_t>(milliseconds);
+}
+
+std::uint64_t Win32ApiEnvironment64::queryPerformanceTicks() const noexcept {
+    const auto elapsed = std::chrono::steady_clock::now() - startTime_;
+    const auto nanoseconds =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+    return nanoseconds < 0 ? 0ULL : static_cast<std::uint64_t>(nanoseconds);
+}
+
+std::uint64_t Win32ApiEnvironment64::systemTimeAsFileTime() noexcept {
+    using FileTimeDuration =
+        std::chrono::duration<std::int64_t, std::ratio<1, 10000000>>;
+    const auto unixTicks = std::chrono::duration_cast<FileTimeDuration>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if (unixTicks < 0) {
+        const auto magnitude =
+            static_cast<std::uint64_t>(-(unixTicks + 1)) + 1ULL;
+        return magnitude > kFileTimeUnixEpochOffset
+            ? 0ULL
+            : kFileTimeUnixEpochOffset - magnitude;
+    }
+    return kFileTimeUnixEpochOffset + static_cast<std::uint64_t>(unixTicks);
+}
+
+Win32ApiInstallResult64 registerCoreWin32Apis64(
+    ApiRegistry& registry,
+    GuestApiDispatcher64& dispatcher,
+    Memory64& memory,
+    Win32ApiEnvironment64& environment,
+    std::uint64_t thunkBase) {
+    Win32ApiInstallResult64 result{};
+    result.thunkBase = thunkBase;
+
+    if ((thunkBase % kThunkStride) != 0U ||
+        thunkBase == 0U || thunkBase > kMaximumUserAddress ||
+        kThunkBytes > (kMaximumUserAddress + 1U) - thunkBase) {
+        result.error = "x64 Win32 API thunk range is invalid or unaligned";
+        return result;
+    }
+
+    constexpr std::array<const char*, kCoreWin32Api64Count> kNames{
+        "GetLastError",
+        "SetLastError",
+        "GetTickCount",
+        "GetTickCount64",
+        "GetCurrentProcessId",
+        "GetCurrentThreadId",
+        "IsDebuggerPresent",
+        "QueryPerformanceCounter",
+        "QueryPerformanceFrequency"
+    };
+    for (std::size_t index = 0U; index < kNames.size(); ++index) {
+        const auto address = thunkBase +
+            static_cast<std::uint64_t>(index) * kThunkStride;
+        pe::ImportedSymbol symbol{};
+        symbol.name = kNames[index];
+        if (dispatcher.hasHandler(address) ||
+            registry.resolve("kernel32.dll", symbol).status ==
+                ApiLookupStatus::found ||
+            registry.resolve("kernelbase.dll", symbol).status ==
+                ApiLookupStatus::found) {
+            result.error = "An x64 core Win32 API name or thunk is already registered";
+            return result;
+        }
+    }
+
+    const cpu::MemoryPermissions64 writable{true, true, false};
+    const cpu::MemoryPermissions64 executable{true, false, true};
+    if (!memory.map(thunkBase, static_cast<std::size_t>(kThunkBytes),
+                    writable)) {
+        result.error = "Could not map the x64 Win32 API thunk range";
+        return result;
+    }
+
+    std::vector<std::uint8_t> bytes(
+        static_cast<std::size_t>(kThunkBytes), 0x90U);
+    for (std::size_t index = 0U; index < kNames.size(); ++index) {
+        const auto offset = index * static_cast<std::size_t>(kThunkStride);
+        bytes[offset] = 0x0FU;
+        bytes[offset + 1U] = 0x0BU;
+    }
+    if (!memory.writeBytes(thunkBase, bytes) ||
+        !memory.protect(thunkBase, static_cast<std::size_t>(kThunkBytes),
+                        executable)) {
+        static_cast<void>(memory.unmap(
+            thunkBase, static_cast<std::size_t>(kThunkBytes)));
+        result.error = "Could not initialize executable x64 API thunk slots";
+        return result;
+    }
+
+    const std::array<ApiDefinition64, kCoreWin32Api64Count> definitions{{
+        {"GetLastError", [&environment](CpuState64& state, Memory64&) {
+            setReturnValue(state, environment.lastError());
+            return true;
+        }},
+        {"SetLastError", [&environment](CpuState64& state, Memory64&) {
+            environment.setLastError(static_cast<std::uint32_t>(argument(state, 0U)));
+            return true;
+        }},
+        {"GetTickCount", [&environment](CpuState64& state, Memory64&) {
+            setReturnValue(state, environment.elapsedMilliseconds() & 0xFFFFFFFFULL);
+            return true;
+        }},
+        {"GetTickCount64", [&environment](CpuState64& state, Memory64&) {
+            setReturnValue(state, environment.elapsedMilliseconds());
+            return true;
+        }},
+        {"GetCurrentProcessId", [&environment](CpuState64& state, Memory64&) {
+            setReturnValue(state, environment.processId());
+            return true;
+        }},
+        {"GetCurrentThreadId", [&environment](CpuState64& state, Memory64&) {
+            setReturnValue(state, environment.threadId());
+            return true;
+        }},
+        {"IsDebuggerPresent", [](CpuState64& state, Memory64&) {
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"QueryPerformanceCounter", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto output = argument(state, 0U);
+            if (output == 0U ||
+                !guestMemory.write64(output, environment.queryPerformanceTicks())) {
+                environment.setLastError(kWin32ErrorInvalidParameter64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, 1U);
+            return true;
+        }},
+        {"QueryPerformanceFrequency", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto output = argument(state, 0U);
+            if (output == 0U ||
+                !guestMemory.write64(output, kPerformanceFrequency)) {
+                environment.setLastError(kWin32ErrorInvalidParameter64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, 1U);
+            return true;
+        }}
+    }};
+
+    for (std::size_t index = 0U; index < definitions.size(); ++index) {
+        const auto address = thunkBase +
+            static_cast<std::uint64_t>(index) * kThunkStride;
+        const auto& definition = definitions[index];
+        if (!dispatcher.registerHandler(address, definition.handler) ||
+            !registry.registerFunction("kernel32.dll", definition.name, address) ||
+            !registry.registerFunction("kernelbase.dll", definition.name, address)) {
+            result.error = "Could not register an x64 core Win32 API handler";
+            return result;
+        }
+    }
+
+    result.success = true;
+    result.apiCount = definitions.size();
+    return result;
+}
+
+} // namespace wincompat::runtime
