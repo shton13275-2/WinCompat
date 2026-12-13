@@ -133,16 +133,15 @@ bool GuestModuleManager64::loadLibraryInternal(
             return false;
         }
         const auto address = module.image.imageBase + symbol.functionRva;
-        const auto executable = std::any_of(
+        const auto mapped = std::any_of(
             module.image.sections.begin(), module.image.sections.end(),
             [address](const pe::LoadedSection64& section) {
                 const auto end = section.base +
                     static_cast<std::uint64_t>(section.mappedSize);
-                return address >= section.base && address < end &&
-                    (section.characteristics & 0x20000000U) != 0U;
+                return address >= section.base && address < end;
             });
-        if (!executable) {
-            error = "PE32+ export does not point into an executable section";
+        if (!mapped) {
+            error = "PE32+ export does not point into a mapped image section";
             registry_->unregisterModule(baseName);
             unmapModule(module);
             return false;
