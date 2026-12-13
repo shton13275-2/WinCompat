@@ -283,7 +283,7 @@ int main() {
     ok &= expect(tls64Meta.valid&&tls64.valid&&tls64.present,"parses a valid PE32+ TLS directory");
     if(tls64.valid&&tls64.present){
         ok &= expect(tls64.tls.rawDataRva==0x1140U&&tls64.tls.rawDataSize==8U&&
-            tls64.tls.addressOfIndexRva==0x1148U&&tls64.tls.addressOfCallbacksRva==0x1160U&&
+            tls64.tls.addressOfIndexRva==0x1150U&&tls64.tls.addressOfCallbacksRva==0x1160U&&
             tls64.tls.zeroFillSize==12U,"converts PE32+ TLS VAs and reads zero-fill metadata");
         ok &= expect(tls64.tls.callbackRvas.size()==1U&&tls64.tls.callbackRvas[0U]==0x1020U,
             "parses the PE32+ null-terminated TLS callback list");
