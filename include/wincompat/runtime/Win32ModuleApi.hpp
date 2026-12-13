@@ -17,7 +17,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kModuleWin32ApiCount = 8U;
+inline constexpr std::size_t kModuleWin32ApiCount = 10U;
 inline constexpr std::uint32_t kErrorModuleNotFound = 126U;
 inline constexpr std::uint32_t kErrorProcedureNotFound = 127U;
 inline constexpr std::uint32_t kErrorBadExeFormat = 193U;
@@ -49,6 +49,11 @@ public:
     [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
                                        std::uint32_t& moduleHandle,
                                        std::uint32_t& error) const;
+    [[nodiscard]] bool getModuleHandleEx(std::uint32_t flags,
+                                         std::string_view moduleName,
+                                         std::uint32_t address,
+                                         std::uint32_t& moduleHandle,
+                                         std::uint32_t& error);
     [[nodiscard]] bool getProcAddress(
         std::uint32_t moduleHandle,
         const pe::ImportedSymbol& symbol,
@@ -87,6 +92,7 @@ private:
         std::vector<pe::ExportedSymbol> exports;
         std::vector<std::string> dependencies;
         std::uint32_t referenceCount{0U};
+        bool pinned{false};
     };
 
     [[nodiscard]] static std::string moduleNameFromPath(
