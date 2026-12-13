@@ -430,14 +430,14 @@ int main() {
         expandEnvironmentStringsA != 0U &&
             expandEnvironmentStringsW != 0U &&
             memory.writeBytes(
-                kPath,
+                kData + 0x500U,
                 std::span<const std::uint8_t>(
                     reinterpret_cast<const std::uint8_t*>(expansionSourceA),
                     sizeof(expansionSourceA))),
         "registers environment expansion APIs and writes an ANSI template");
     environmentResult = invoke(
         memory, stack, dispatcher, expandEnvironmentStringsA,
-        {kPath, kData + 0xA00U, 64U});
+        {kData + 0x500U, kData + 0xA00U, 64U});
     std::array<std::uint8_t, 17U> expandedAnsi{};
     ok &= expect(environmentResult.completed() &&
                      reg(environmentResult.state, cpu::Register32::eax) == 17U &&
