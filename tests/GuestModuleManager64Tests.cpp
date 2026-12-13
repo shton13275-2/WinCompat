@@ -119,12 +119,12 @@ std::vector<std::uint8_t> makeDllWithImport(
     return bytes;
 }
 
-std::vector<std::uint8_t> makeForwarderDll() {
+std::vector<std::uint8_t> makeForwarderDll(
+    const std::string& forwarder = "target.SampleData") {
     auto bytes = makeDll();
     // The export address points back into the export directory, making it
     // a forwarder string rather than an address inside a mapped section.
     u32(bytes, 0x440U, 0x20A0U);
-    const std::string forwarder = "target.SampleData";
     for (std::size_t i = 0U; i < forwarder.size(); ++i) {
         bytes[0x4A0U + i] = static_cast<std::uint8_t>(forwarder[i]);
     }
@@ -218,6 +218,30 @@ int main() {
                          forwarded.guestAddress ==
                              loaded[1U].imageBase + 0x2100U,
                      "registers the forwarded name at the target export address");
+    }
+
+    {
+        cpu::Memory64 ordinalMemory(0x20000U);
+        runtime::VirtualFileSystem ordinalFs(1024U * 1024U);
+        runtime::ApiRegistry ordinalRegistry;
+        runtime::GuestModuleManager64 ordinalManager(
+            ordinalMemory, ordinalFs, ordinalRegistry);
+        ok &= expect(putFile(ordinalFs, "C:/forward/ordinal.dll",
+                             makeForwarderDll("target.#1")) &&
+                         putFile(ordinalFs, "C:/forward/target.dll", makeDll()),
+                     "stores an ordinal-forwarding DLL and target");
+        std::uint64_t ordinalHandle = 0U;
+        std::string ordinalError;
+        ok &= expect(ordinalManager.loadLibrary(
+                         "C:/forward/ordinal.dll", ordinalHandle, ordinalError),
+                     "loads a DLL with an ordinal forwarded export");
+        pe::ImportedSymbol ordinalSymbol{};
+        ordinalSymbol.byOrdinal = true;
+        ordinalSymbol.ordinal = 1U;
+        const auto ordinalForwarded = ordinalRegistry.resolve(
+            "ordinal.dll", ordinalSymbol);
+        ok &= expect(ordinalForwarded.status == runtime::ApiLookupStatus::found,
+                     "resolves a forwarded export by ordinal");
     }
 
     ok &= expect(registry.hasModule("sample.dll"),
