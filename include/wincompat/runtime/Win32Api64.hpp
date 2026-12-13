@@ -21,6 +21,8 @@ public:
 
     [[nodiscard]] std::uint32_t lastError() const noexcept;
     void setLastError(std::uint32_t value) noexcept;
+    [[nodiscard]] bool bindThreadLastErrorSlot(
+        cpu::Memory64& memory, std::uint64_t guestAddress) noexcept;
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
     void setThreadId(std::uint32_t value) noexcept;
@@ -32,6 +34,8 @@ private:
     std::uint32_t lastError_{0U};
     std::uint32_t processId_{1U};
     std::uint32_t threadId_{1U};
+    cpu::Memory64* threadMemory_{nullptr};
+    std::uint64_t lastErrorAddress_{0U};
     std::chrono::steady_clock::time_point startTime_;
 };
 
