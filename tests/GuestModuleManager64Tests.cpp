@@ -177,8 +177,13 @@ int main() {
                      "stores both DLLs in a circular dependency fixture");
         std::uint64_t cycleHandle = 0U;
         std::string cycleError;
-        ok &= expect(cycleManager.loadLibrary(
-                         "C:/cycle/A.dll", cycleHandle, cycleError),
+        const bool cycleLoaded = cycleManager.loadLibrary(
+            "C:/cycle/A.dll", cycleHandle, cycleError);
+        if (!cycleLoaded) {
+            std::cerr << "Circular dependency load error: "
+                      << cycleError << '\\n';
+        }
+        ok &= expect(cycleLoaded,
                      "loads a two-module circular dependency graph");
         ok &= expect(cycleManager.loadedModuleCount() == 2U &&
                          cycleRegistry.hasModule("a.dll") &&
