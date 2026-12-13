@@ -32,6 +32,8 @@ constexpr std::uint32_t kAllowedAccess = kGenericRead | kGenericWrite;
 constexpr std::uint32_t kMaximumPathLength = 260U;
 constexpr std::uint32_t kErrorDirectory = 267U;
 constexpr std::uint32_t kErrorEnvironmentVariableNotFound = 203U;
+constexpr std::uint32_t kMaximumEnvironmentStringLength = 2048U;
+constexpr std::uint32_t kMaximumExpandedEnvironmentStringLength = 32767U;
 constexpr std::size_t kMaximumUtf8PathBytes =
     static_cast<std::size_t>(kMaximumPathLength) * 4U;
 
@@ -3218,13 +3220,18 @@ Win32ApiInstallResult registerFileWin32Apis(
                 std::uint32_t required = 0U;
                 try {
                     if (wide) {
-                        if (!encodeUtf8ToUtf16(expanded, outputBytes)) {
+                        std::vector<std::uint16_t> utf16;
+                        if (!encodeUtf8ToUtf16(expanded, utf16)) {
                             environment.setLastError(kErrorNoUnicodeTranslation);
                             setEax(state, 0U);
                             return true;
                         }
-                        required = static_cast<std::uint32_t>(
-                            outputBytes.size() / 2U + 1U);
+                        required = static_cast<std::uint32_t>(utf16.size() + 1U);
+                        outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
+                        for (const auto unit : utf16) {
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit >> 8U));
+                        }
                         outputBytes.push_back(0U);
                         outputBytes.push_back(0U);
                     } else {
