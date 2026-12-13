@@ -106,7 +106,7 @@ int main() {
     }
 
     ok &= expect(firstRuntime.initialize() &&
-                     firstRuntime.registeredApiCount() == 99U,
+                     firstRuntime.registeredApiCount() == 100U,
                  "makes successful initialization idempotent");
     firstRuntime.environment().setLastError(1234U);
     ok &= expect(firstRuntime.environment().lastError() == 1234U,
