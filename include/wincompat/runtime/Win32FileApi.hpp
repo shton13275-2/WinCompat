@@ -271,6 +271,7 @@ private:
     std::uint32_t thunkBase,
     GuestThreadScheduler32* threadScheduler = nullptr,
     GuestSyncObjectManager* syncObjects = nullptr,
-    GuestProcessManager32* processManager = nullptr);
+    GuestProcessManager32* processManager = nullptr,
+    GuestProcessEnvironment32* processEnvironment = nullptr);
 
 } // namespace wincompat::runtime
