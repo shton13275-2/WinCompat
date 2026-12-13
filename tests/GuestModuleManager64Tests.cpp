@@ -183,7 +183,7 @@ int main() {
             "C:/cycle/A.dll", cycleHandle, cycleError);
         if (!cycleLoaded) {
             std::cerr << "Circular dependency load error: "
-                      << cycleError << '\\n';
+                      << cycleError << '\n';
         }
         ok &= expect(cycleLoaded,
                      "loads a two-module circular dependency graph");
