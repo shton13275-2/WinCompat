@@ -992,6 +992,10 @@ bool GuestProcessEnvironment32::initialized() const noexcept {
     return initialized_;
 }
 
+const std::string& GuestProcessEnvironment32::currentDirectory() const noexcept {
+    return currentDirectory_;
+}
+
 bool GuestProcessEnvironment32::loaderDataInitialized() const noexcept {
     return loaderDataInitialized_;
 }
