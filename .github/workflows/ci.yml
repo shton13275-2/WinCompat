@@ -6,7 +6,7 @@ on:
   pull_request:
     # WC-054 is intentionally stacked on WC-053; validate that PR against
     # its actual base branch instead of silently skipping CI.
-    branches: [main, wc-053-get-module-file-name-w]
+    branches: [main, wc-053-get-module-file-name-w, wc-054-integrated]
   workflow_dispatch:
 
 permissions:
