@@ -991,7 +991,7 @@ int main() {
         Memory64 guestMemory(0x4000U);
         ok &= expect(guestMemory.map(
                          codeBase, 0x100U,
-                         MemoryPermissions64{true, false, true}),
+                         MemoryPermissions64{true, true, false}),
                      "maps executable guest code for absolute-RIP execution");
         ok &= expect(guestMemory.map(
                          dataAddress, 0x100U,
@@ -1004,6 +1004,10 @@ int main() {
         ok &= expect(guestMemory.writeBytes(codeBase, ripRelativeLoad) &&
                          guestMemory.write64(dataAddress, dataValue),
                      "initializes a memory-backed RIP-relative load");
+        ok &= expect(guestMemory.protect(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "marks initialized RIP-relative code executable");
         const auto memoryResult = run64FromMemory(
             guestMemory, codeBase, ripRelativeLoad.size());
         ok &= expect(memoryResult.completed() &&
@@ -1020,7 +1024,7 @@ int main() {
         Memory64 guestMemory(0x4000U);
         ok &= expect(guestMemory.map(
                          codeBase, 0x100U,
-                         MemoryPermissions64{true, false, true}),
+                         MemoryPermissions64{true, true, false}),
                      "maps code for an external-call handoff");
         ok &= expect(guestMemory.map(
                          stackBase, 0x1000U,
@@ -1031,6 +1035,10 @@ int main() {
         };
         ok &= expect(guestMemory.writeBytes(codeBase, callExternal),
                      "writes a relative CALL to an external target");
+        ok &= expect(guestMemory.protect(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "marks initialized CALL code executable");
         CpuState64 callState{};
         callState.registers[registerIndex(Register64::rsp)] = stackBase + 0x800U;
         const auto callResult = run64FromMemory(
@@ -1053,7 +1061,7 @@ int main() {
         Memory64 guestMemory(0x4000U);
         ok &= expect(guestMemory.map(
                          codeBase, 0x100U,
-                         MemoryPermissions64{true, false, true}),
+                         MemoryPermissions64{true, true, false}),
                      "maps code for an external-return handoff");
         ok &= expect(guestMemory.map(
                          stackBase, 0x1000U,
@@ -1065,6 +1073,10 @@ int main() {
         ok &= expect(guestMemory.writeBytes(codeBase, returnValue) &&
                          guestMemory.write64(stackBase + 0x800U, hostReturn),
                      "initializes a guest function and host return address");
+        ok &= expect(guestMemory.protect(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "marks initialized return code executable");
         CpuState64 returnState{};
         returnState.registers[registerIndex(Register64::rsp)] = stackBase + 0x800U;
         const auto returnResult = run64FromMemory(
@@ -1098,13 +1110,17 @@ int main() {
         Memory64 guestMemory(0x1000U);
         ok &= expect(guestMemory.map(
                          codeBase, 0x100U,
-                         MemoryPermissions64{true, false, true}),
+                         MemoryPermissions64{true, true, false}),
                      "maps code for a backward external branch");
         constexpr std::array<std::uint8_t, 5U> jumpBackward{
             0xE9U, 0xEBU, 0xFFU, 0xFFU, 0xFFU
         };
         ok &= expect(guestMemory.writeBytes(codeBase, jumpBackward),
                      "writes a negative-displacement external JMP");
+        ok &= expect(guestMemory.protect(
+                         codeBase, 0x100U,
+                         MemoryPermissions64{true, false, true}),
+                     "marks initialized backward-branch code executable");
         const auto result =
             run64FromMemory(guestMemory, codeBase, jumpBackward.size());
         ok &= expect(result.reason == StopReason64::externalBranch &&
