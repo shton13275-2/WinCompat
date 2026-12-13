@@ -19,7 +19,7 @@ enum class ApiLookupStatus {
 
 struct ApiResolution {
     ApiLookupStatus status{ApiLookupStatus::moduleNotRegistered};
-    std::uint32_t guestAddress{0};
+    std::uint64_t guestAddress{0U};
 };
 
 class ApiRegistry {
@@ -27,10 +27,10 @@ public:
     [[nodiscard]] bool registerModule(std::string_view moduleName);
     [[nodiscard]] bool registerFunction(std::string_view moduleName,
                                         std::string_view functionName,
-                                        std::uint32_t guestAddress);
+                                        std::uint64_t guestAddress);
     [[nodiscard]] bool registerOrdinal(std::string_view moduleName,
                                        std::uint16_t ordinal,
-                                       std::uint32_t guestAddress);
+                                       std::uint64_t guestAddress);
 
     [[nodiscard]] ApiResolution resolve(
         std::string_view moduleName,
@@ -43,8 +43,8 @@ public:
 private:
     struct ModuleExports {
         std::string normalizedName;
-        std::unordered_map<std::string, std::uint32_t> functions;
-        std::unordered_map<std::uint16_t, std::uint32_t> ordinals;
+        std::unordered_map<std::string, std::uint64_t> functions;
+        std::unordered_map<std::uint16_t, std::uint64_t> ordinals;
     };
 
     [[nodiscard]] static std::string normalizeModuleName(

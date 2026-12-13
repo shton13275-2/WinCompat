@@ -179,11 +179,17 @@ ImportBindResult bindPE32Imports(
                 });
                 continue;
             }
-            if (!memory.canExecute(resolution.guestAddress, 1U)) {
+            if (resolution.guestAddress >
+                std::numeric_limits<std::uint32_t>::max()) {
+                return failure("Registered API address exceeds the PE32 guest address space");
+            }
+            const auto guestAddress =
+                static_cast<std::uint32_t>(resolution.guestAddress);
+            if (!memory.canExecute(guestAddress, 1U)) {
                 return failure("Registered API address is not executable guest memory");
             }
             writes.push_back(PendingWrite{
-                slotAddress, resolution.guestAddress, 0U
+                slotAddress, guestAddress, 0U
             });
         }
     }
