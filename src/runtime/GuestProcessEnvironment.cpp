@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -30,6 +31,38 @@ bool validPageAddress(std::uint32_t address) noexcept {
         end <= static_cast<std::uint64_t>(
             std::numeric_limits<std::uint32_t>::max()) + 1ULL;
 }
+
+bool environmentNameEqual(
+    std::string_view left,
+    std::string_view right) noexcept {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t index = 0U; index < left.size(); ++index) {
+        if (std::tolower(static_cast<unsigned char>(left[index])) !=
+            std::tolower(static_cast<unsigned char>(right[index]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool environmentNameLess(
+    std::string_view left,
+    std::string_view right) noexcept {
+    const auto common = std::min(left.size(), right.size());
+    for (std::size_t index = 0U; index < common; ++index) {
+        const auto leftByte = std::tolower(
+            static_cast<unsigned char>(left[index]));
+        const auto rightByte = std::tolower(
+            static_cast<unsigned char>(right[index]));
+        if (leftByte != rightByte) {
+            return leftByte < rightByte;
+        }
+    }
+    return left.size() < right.size();
+}
+
 
 void store16(std::span<std::uint8_t> bytes,
              std::size_t offset,
