@@ -17,7 +17,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kModuleWin32ApiCount = 5U;
+inline constexpr std::size_t kModuleWin32ApiCount = 7U;
 inline constexpr std::uint32_t kErrorModuleNotFound = 126U;
 inline constexpr std::uint32_t kErrorProcedureNotFound = 127U;
 inline constexpr std::uint32_t kErrorBadExeFormat = 193U;
