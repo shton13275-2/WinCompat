@@ -140,7 +140,7 @@ int main() {
     auto currentDirectoryResult = invoke(
         memory, stack, dispatcher, getCurrentDirectoryA, {32U, kData});
     std::array<std::uint8_t, 8U> currentDirectoryBytes{};
-    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+    ok &= expect(currentDirectoryResult.completed() &&
                      reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
                      memory.readBytes(kData, currentDirectoryBytes) &&
                      std::string(currentDirectoryBytes.begin(),
@@ -148,7 +148,7 @@ int main() {
                  "returns the guest current directory in an ANSI buffer");
     currentDirectoryResult = invoke(
         memory, stack, dispatcher, getCurrentDirectoryA, {3U, kData});
-    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+    ok &= expect(currentDirectoryResult.completed() &&
                      reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
                  "reports required ANSI buffer size including terminator");
 
@@ -159,7 +159,7 @@ int main() {
     currentDirectoryResult = invoke(
         memory, stack, dispatcher, getCurrentDirectoryW, {32U, kData + 0x100U});
     std::array<std::uint8_t, 14U> currentDirectoryWideBytes{};
-    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+    ok &= expect(currentDirectoryResult.completed() &&
                      reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
                      memory.readBytes(kData + 0x100U, currentDirectoryWideBytes) &&
                      currentDirectoryWideBytes[0] == 'C' &&
@@ -170,7 +170,7 @@ int main() {
                  "returns the guest current directory as UTF-16");
     currentDirectoryResult = invoke(
         memory, stack, dispatcher, getCurrentDirectoryW, {6U, kData + 0x100U});
-    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+    ok &= expect(currentDirectoryResult.completed() &&
                      reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
                  "reports required UTF-16 buffer size including terminator");
 
@@ -181,7 +181,7 @@ int main() {
     std::uint8_t commandLineFirstByte = 0U;
     std::uint8_t commandLineSecondByte = 0xFFU;
     ok &= expect(getCommandLineW != 0U &&
-                     commandLineResult.reason == cpu::StopReason::halted &&
+                     commandLineResult.completed() &&
                      reg(commandLineResult.state, cpu::Register32::eax) != 0U &&
                      memory.read8(reg(commandLineResult.state, cpu::Register32::eax),
                                   commandLineFirstByte) &&
