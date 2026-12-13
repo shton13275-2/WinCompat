@@ -911,12 +911,54 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated arithmetic immediate");
 
-    constexpr std::array<std::uint8_t, 3> unsupportedAdcImmediate{
-        0x83U, 0xD0U, 0x01U // adc eax, 1
+    constexpr std::array<std::uint8_t, 4> adcImm8{
+        0x83U, 0xD0U, 0x00U, 0x90U // adc eax, 0
     };
-    ok &= expect(run64(unsupportedAdcImmediate).reason ==
-                     StopReason64::invalidOpcode,
-                 "rejects ADC until carry-in semantics are implemented");
+    immediateState.registers[registerIndex(Register64::rax)] = 0xFFFFFFFFU;
+    immediateState.rflags |= flags64::carry;
+    const auto adcImm8Result = run64(adcImm8, immediateState);
+    ok &= expect(adcImm8Result.completed() &&
+                     adcImm8Result.state.registers[registerIndex(Register64::rax)] == 0U &&
+                     (adcImm8Result.state.rflags & flags64::carry) != 0U &&
+                     (adcImm8Result.state.rflags & flags64::zero) != 0U,
+                 "83 ADC includes carry-in and computes carry-out");
+    constexpr std::array<std::uint8_t, 4> sbbImm8{
+        0x83U, 0xD8U, 0x00U, 0x90U // sbb eax, 0
+    };
+    immediateState.registers[registerIndex(Register64::rax)] = 0U;
+    immediateState.rflags |= flags64::carry;
+    const auto sbbImm8Result = run64(sbbImm8, immediateState);
+    ok &= expect(sbbImm8Result.completed() &&
+                     sbbImm8Result.state.registers[registerIndex(Register64::rax)] ==
+                         0xFFFFFFFFULL &&
+                     (sbbImm8Result.state.rflags & flags64::carry) != 0U &&
+                     (sbbImm8Result.state.rflags & flags64::sign) != 0U,
+                 "83 SBB includes borrow-in and computes borrow-out");
+    immediateState.registers[registerIndex(Register64::rax)] = 5U;
+    immediateState.rflags &= ~flags64::carry;
+    const auto adcNoCarryResult = run64(adcImm8, immediateState);
+    ok &= expect(adcNoCarryResult.completed() &&
+                     adcNoCarryResult.state.registers[registerIndex(Register64::rax)] == 5U,
+                 "ADC with clear carry leaves the addend unchanged");
+    constexpr std::array<std::uint8_t, 4> adcMemory{
+        0x83U, 0x13U, 0x01U, 0x90U // adc dword ptr [rbx], 1
+    };
+    constexpr std::uint64_t adcMemoryAddress = dataBase + 184U;
+    constexpr std::array<std::uint8_t, 4> adcMemoryInitial{
+        0xFFU, 0xFFU, 0xFFU, 0xFFU
+    };
+    ok &= expect(memory.writeBytes(adcMemoryAddress, adcMemoryInitial),
+                 "initializes an ADC memory destination");
+    CpuState64 adcMemoryState{};
+    adcMemoryState.registers[registerIndex(Register64::rbx)] = adcMemoryAddress;
+    adcMemoryState.rflags |= flags64::carry;
+    const auto adcMemoryResult = run64(adcMemory, memory, adcMemoryState);
+    std::array<std::uint8_t, 4> adcMemoryAfter{};
+    ok &= expect(adcMemoryResult.completed() &&
+                     memory.readBytes(adcMemoryAddress, adcMemoryAfter) &&
+                     adcMemoryAfter == std::array<std::uint8_t, 4>{0x01U, 0x00U, 0x00U, 0x00U} &&
+                     (adcMemoryResult.state.rflags & flags64::carry) != 0U,
+                 "ADC immediate updates memory and sets carry-out");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
