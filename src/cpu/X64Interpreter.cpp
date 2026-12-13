@@ -135,7 +135,9 @@ void updateWidthAdcFlags(CpuState64& state, std::uint64_t left,
     const auto r = result & mask;
     updateWidthLogicFlags(state, r, width);
     const auto partial = a + b;
-    const bool carryOut = partial < a || (carryIn != 0U && partial == mask);
+    const bool carryOut = width == 8U
+        ? (partial < a || (carryIn != 0U && partial == mask))
+        : (partial > mask || (carryIn != 0U && partial == mask));
     if (carryOut) state.rflags |= flags64::carry;
     if (((a ^ b ^ r) & 0x10U) != 0U)
         state.rflags |= flags64::auxiliaryCarry;
