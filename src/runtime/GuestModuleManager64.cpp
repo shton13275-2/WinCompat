@@ -104,8 +104,46 @@ bool GuestModuleManager64::loadLibraryInternal(
     module.file = std::move(file);
     module.image = pe::loadPE32Plus(module.file, *memory_);
     if (!module.image.valid) {
-        error = module.image.error;
-        return false;
+        const auto& directories = module.metadata.dataDirectories;
+        constexpr std::size_t kBaseRelocationDirectoryIndex = 5U;
+        constexpr std::uint64_t kAllocationGranularity = 0x10000ULL;
+        constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
+        const bool hasRelocations =
+            directories.size() > kBaseRelocationDirectoryIndex &&
+            directories[kBaseRelocationDirectoryIndex].address != 0U &&
+            directories[kBaseRelocationDirectoryIndex].size >= 8U;
+        const auto imageSize = static_cast<std::uint64_t>(
+            module.metadata.sizeOfImage);
+        const auto step = (imageSize + kAllocationGranularity - 1U) &
+            ~(kAllocationGranularity - 1U);
+        if (hasRelocations && step != 0U &&
+            module.metadata.imageBase <=
+                std::numeric_limits<std::uint64_t>::max() - step) {
+            auto candidate = module.metadata.imageBase + step;
+            for (std::size_t attempt = 0U; attempt < 128U; ++attempt) {
+                if (candidate > kMaximumUserAddress ||
+                    imageSize > (kMaximumUserAddress + 1U) - candidate) {
+                    break;
+                }
+                pe::PE32PlusLoadOptions options{};
+                options.requestedImageBase = candidate;
+                auto relocated = pe::loadPE32Plus(
+                    module.file, *memory_, options);
+                if (relocated.valid) {
+                    module.image = std::move(relocated);
+                    break;
+                }
+                if (candidate >
+                    std::numeric_limits<std::uint64_t>::max() - step) {
+                    break;
+                }
+                candidate += step;
+            }
+        }
+        if (!module.image.valid) {
+            error = module.image.error;
+            return false;
+        }
     }
     module.info.imageBase = module.image.imageBase;
     module.info.entryPoint = module.image.entryPoint;
