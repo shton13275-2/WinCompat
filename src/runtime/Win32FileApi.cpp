@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/Win32ProcessApi.hpp"
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
 #include "wincompat/runtime/Win32SyncObjects.hpp"
@@ -1608,7 +1609,8 @@ Win32ApiInstallResult registerFileWin32Apis(
     std::uint32_t thunkBase,
     GuestThreadScheduler32* threadScheduler,
     GuestSyncObjectManager* syncObjects,
-    GuestProcessManager32* processManager) {
+    GuestProcessManager32* processManager,
+    GuestProcessEnvironment32* processEnvironment) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
     if ((thunkBase % kThunkStride) != 0U ||
@@ -1631,7 +1633,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         "FindNextFileA", "FindNextFileW", "FindClose",
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
         "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
-        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW"
+        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
+        "GetCurrentDirectoryA"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -2439,6 +2442,49 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
+    const auto getCurrentDirectoryA = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t capacity = 0U;
+        std::uint32_t output = 0U;
+        if (!readArgument(guestMemory, stack, 0U, capacity) ||
+            !readArgument(guestMemory, stack, 1U, output)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto& path = processEnvironment->currentDirectory();
+        if (path.empty() || path.size() >= kMaximumPathLength) {
+            environment.setLastError(kErrorFilenameExcedRange);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto required = static_cast<std::uint32_t>(path.size());
+        if (capacity == 0U || capacity <= required) {
+            setEax(state, required + 1U);
+            return true;
+        }
+        if (output == 0U || !guestMemory.canWrite(output, capacity)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        std::vector<std::uint8_t> bytes(path.begin(), path.end());
+        bytes.push_back(0U);
+        if (!guestMemory.writeBytes(output, bytes)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, required);
+        return true;
+    };
+
     const std::array<Definition, kFileWin32ApiCount> definitions{{
         {"CreateFileA", 28U, createFileA},
         {"CreateFileW", 28U, createFileW},
@@ -2471,7 +2517,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"CopyFileA", 12U, copyFileA},
         {"CopyFileW", 12U, copyFileW},
         {"MoveFileA", 8U, moveFileA},
-        {"MoveFileW", 8U, moveFileW}
+        {"MoveFileW", 8U, moveFileW},
+        {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
