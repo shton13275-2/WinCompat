@@ -1886,6 +1886,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         "GetFullPathNameA", "GetFullPathNameW",
         "GetEnvironmentVariableA", "GetEnvironmentVariableW",
         "SetEnvironmentVariableA", "SetEnvironmentVariableW",
+        "ExpandEnvironmentStringsA", "ExpandEnvironmentStringsW",
         "GetCommandLineA", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
@@ -3370,6 +3371,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"GetEnvironmentVariableW", 12U, getEnvironmentVariableW},
         {"SetEnvironmentVariableA", 8U, setEnvironmentVariableA},
         {"SetEnvironmentVariableW", 8U, setEnvironmentVariableW},
+        {"ExpandEnvironmentStringsA", 12U, expandEnvironmentStringsA},
+        {"ExpandEnvironmentStringsW", 12U, expandEnvironmentStringsW},
         {"GetCommandLineA", 0U, getCommandLineA},
         {"GetCommandLineW", 0U, getCommandLineW}
     }};
