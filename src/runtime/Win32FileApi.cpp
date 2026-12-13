@@ -181,14 +181,14 @@ bool buildFullPath(
     std::string combined;
     try {
         combined.assign(input.begin(), input.end());
-        std::replace(combined.begin(), combined.end(), '/', '\\\\');
+        std::replace(combined.begin(), combined.end(), '/', '\\');
 
         const bool driveAbsolute = combined.size() >= 3U &&
             std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
-            combined[1U] == ':' && combined[2U] == '\\\\';
+            combined[1U] == ':' && combined[2U] == '\\';
         const bool uncAbsolute = combined.size() >= 2U &&
-            combined[0U] == '\\\\' && combined[1U] == '\\\\';
-        const bool rooted = !combined.empty() && combined[0U] == '\\\\';
+            combined[0U] == '\\' && combined[1U] == '\\';
+        const bool rooted = !combined.empty() && combined[0U] == '\\';
         const bool driveRelative = combined.size() >= 2U &&
             std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
             combined[1U] == ':' && !driveAbsolute;
@@ -221,22 +221,22 @@ bool buildFullPath(
         std::vector<std::string> components;
         if (combined.size() >= 3U &&
             std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
-            combined[1U] == ':' && combined[2U] == '\\\\') {
+            combined[1U] == ':' && combined[2U] == '\\') {
             root.assign(combined.data(), 3U);
             cursor = 3U;
         } else if (combined.size() >= 2U &&
-                   combined[0U] == '\\\\' &&
-                   combined[1U] == '\\\\') {
+                   combined[0U] == '\\' &&
+                   combined[1U] == '\\') {
             cursor = 2U;
             std::vector<std::string> uncRoot;
             while (cursor < combined.size() && uncRoot.size() < 2U) {
                 while (cursor < combined.size() &&
-                       combined[cursor] == '\\\\') {
+                       combined[cursor] == '\\') {
                     ++cursor;
                 }
                 const auto start = cursor;
                 while (cursor < combined.size() &&
-                       combined[cursor] != '\\\\') {
+                       combined[cursor] != '\\') {
                     ++cursor;
                 }
                 if (start == cursor) {
@@ -254,12 +254,12 @@ bool buildFullPath(
 
         while (cursor < combined.size()) {
             while (cursor < combined.size() &&
-                   combined[cursor] == '\\\\') {
+                   combined[cursor] == '\\') {
                 ++cursor;
             }
             const auto start = cursor;
             while (cursor < combined.size() &&
-                   combined[cursor] != '\\\\') {
+                   combined[cursor] != '\\') {
                 ++cursor;
             }
             if (start == cursor) {
@@ -280,8 +280,8 @@ bool buildFullPath(
 
         output = std::move(root);
         for (const auto& component : components) {
-            if (!output.empty() && output.back() != '\\\\') {
-                output.push_back('\\\\');
+            if (!output.empty() && output.back() != '\\') {
+                output.push_back('\\');
             }
             output += component;
         }
@@ -289,7 +289,7 @@ bool buildFullPath(
             output.clear();
             return false;
         }
-        const auto separator = output.find_last_of('\\\\');
+        const auto separator = output.find_last_of('\\');
         filePartOffset = separator == std::string::npos
             ? 0U : separator + 1U;
         return true;
