@@ -362,6 +362,152 @@ bool encodeUtf8ToUtf16(std::string_view input,
     return true;
 }
 
+bool resolveFullPathName(
+    std::string_view input,
+    std::string_view currentDirectory,
+    std::string& resolved,
+    std::size_t& filePartOffset) {
+    resolved.clear();
+    filePartOffset = 0U;
+    if (input.empty() || input.size() > kMaximumUtf8PathBytes) {
+        return false;
+    }
+
+    const auto isSeparator = [](char value) noexcept {
+        return value == '\\' || value == '/';
+    };
+    const bool inputUnc = input.size() >= 2U &&
+        isSeparator(input[0U]) && isSeparator(input[1U]);
+    const bool inputHasDrive = input.size() >= 2U &&
+        std::isalpha(static_cast<unsigned char>(input[0U])) != 0 &&
+        input[1U] == ':';
+    const bool inputRooted = !input.empty() && isSeparator(input[0U]);
+
+    std::string candidate;
+    try {
+        if (inputUnc || (inputHasDrive && input.size() > 2U &&
+                         isSeparator(input[2U]))) {
+            candidate.assign(input);
+        } else if (inputHasDrive) {
+            const bool sameDrive = currentDirectory.size() >= 2U &&
+                currentDirectory[1U] == ':' &&
+                std::tolower(static_cast<unsigned char>(currentDirectory[0U])) ==
+                    std::tolower(static_cast<unsigned char>(input[0U]));
+            if (sameDrive) {
+                candidate.assign(currentDirectory);
+                if (!candidate.empty() && !isSeparator(candidate.back())) {
+                    candidate.push_back('\\');
+                }
+                candidate.append(input.substr(2U));
+            } else {
+                candidate.assign(input.substr(0U, 2U));
+                candidate.push_back('\\');
+                candidate.append(input.substr(2U));
+            }
+        } else if (inputRooted) {
+            if (currentDirectory.size() >= 2U &&
+                currentDirectory[1U] == ':') {
+                candidate.assign(currentDirectory.substr(0U, 2U));
+                candidate.append(input);
+            } else {
+                candidate.assign(input);
+            }
+        } else {
+            if (currentDirectory.empty()) {
+                return false;
+            }
+            candidate.assign(currentDirectory);
+            if (!isSeparator(candidate.back())) {
+                candidate.push_back('\\');
+            }
+            candidate.append(input);
+        }
+
+        for (auto& character : candidate) {
+            if (character == '/') {
+                character = '\\';
+            }
+            const auto byte = static_cast<unsigned char>(character);
+            if (byte < 0x20U || byte == 0x7FU) {
+                return false;
+            }
+        }
+
+        const bool unc = candidate.size() >= 2U &&
+            candidate[0U] == '\\' && candidate[1U] == '\\';
+        const bool hasDrive = candidate.size() >= 2U &&
+            std::isalpha(static_cast<unsigned char>(candidate[0U])) != 0 &&
+            candidate[1U] == ':';
+        if (!unc && !hasDrive && (candidate.empty() || candidate[0U] != '\\')) {
+            return false;
+        }
+
+        std::vector<std::string_view> segments;
+        std::size_t cursor = unc ? 2U : (hasDrive ? 2U : 1U);
+        while (cursor < candidate.size()) {
+            while (cursor < candidate.size() &&
+                   candidate[cursor] == '\\') {
+                ++cursor;
+            }
+            if (cursor >= candidate.size()) {
+                break;
+            }
+            const auto start = cursor;
+            while (cursor < candidate.size() &&
+                   candidate[cursor] != '\\') {
+                ++cursor;
+            }
+            const auto segment = std::string_view(candidate).substr(
+                start, cursor - start);
+            if (segment == "." || segment.empty()) {
+                continue;
+            }
+            if (segment == "..") {
+                const auto minimumSegments = unc ? 2U : 0U;
+                if (segments.size() > minimumSegments) {
+                    segments.pop_back();
+                }
+                continue;
+            }
+            if (segment.find(':') != std::string_view::npos) {
+                return false;
+            }
+            segments.push_back(segment);
+        }
+        if (unc && segments.size() < 2U) {
+            return false;
+        }
+
+        if (unc) {
+            resolved = "\\\\";
+        } else if (hasDrive) {
+            resolved.assign(candidate.substr(0U, 2U));
+            resolved.push_back('\\');
+        } else {
+            resolved = "\\";
+        }
+        for (const auto segment : segments) {
+            if (!resolved.empty() && resolved.back() != '\\') {
+                resolved.push_back('\\');
+            }
+            resolved.append(segment);
+        }
+        if (resolved.size() >= kMaximumUtf8PathBytes) {
+            resolved.clear();
+            return false;
+        }
+        const auto lastSeparator = resolved.find_last_of('\\');
+        filePartOffset = lastSeparator == std::string::npos
+            ? 0U
+            : lastSeparator + 1U;
+        return true;
+    } catch (...) {
+        resolved.clear();
+        filePartOffset = 0U;
+        return false;
+    }
+}
+
 bool isChildPath(std::string_view candidate,
                  std::string_view parent) noexcept {
     if (parent.empty() || candidate.size() <= parent.size() ||
