@@ -143,6 +143,8 @@ public:
 
     [[nodiscard]] bool initialized() const noexcept;
     [[nodiscard]] const std::string& currentDirectory() const noexcept;
+    [[nodiscard]] bool setCurrentDirectory(
+        std::string_view path, std::uint32_t& error);
     [[nodiscard]] bool loaderDataInitialized() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataSize() const noexcept;
@@ -167,6 +169,9 @@ private:
     std::string imagePath_;
     std::string commandLine_;
     std::string currentDirectory_;
+    std::uint32_t currentDirectoryBufferAddress_{0U};
+    std::uint16_t currentDirectoryBufferCapacity_{0U};
+    std::uint32_t processParametersUsedBytes_{0U};
     bool pebMapped_{false};
     bool tebMapped_{false};
     bool processParametersMapped_{false};
