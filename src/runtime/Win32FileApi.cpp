@@ -1697,7 +1697,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
         "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
-        "GetCurrentDirectoryA", "GetCurrentDirectoryW"
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -2555,6 +2555,32 @@ Win32ApiInstallResult registerFileWin32Apis(
     };
 
 
+    const auto getCommandLineW = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32&) {
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto parameters = processEnvironment->processParametersAddress();
+        const auto descriptor = static_cast<std::uint64_t>(parameters) +
+            kGuestProcessParameters32CommandLineOffset;
+        std::uint32_t buffer = 0U;
+        if (parameters == 0U ||
+            descriptor + kGuestUnicodeString32BufferOffset + 3ULL >
+                std::numeric_limits<std::uint32_t>::max() ||
+            !guestMemory.read32(static_cast<std::uint32_t>(
+                descriptor + kGuestUnicodeString32BufferOffset), buffer) ||
+            buffer == 0U) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, buffer);
+        return true;
+    };
+
     const auto getCurrentDirectoryW = [processEnvironment, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t capacity = 0U;
@@ -2647,7 +2673,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"MoveFileA", 8U, moveFileA},
         {"MoveFileW", 8U, moveFileW},
         {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA},
-        {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW}
+        {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW},
+        {"GetCommandLineW", 0U, getCommandLineW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
