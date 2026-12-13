@@ -140,7 +140,7 @@ if(BUILD_TESTING)
             target_compile_options(${target} PRIVATE /W4 /WX)
         endforeach()
     else()
-        foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests
+        foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests wincompat_pe64_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests
                        wincompat_api_dispatch_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
