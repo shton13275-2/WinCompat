@@ -495,7 +495,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0x63U) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             std::uint64_t source = 0U;
@@ -515,7 +515,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0xFFU) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const auto operation = decoded.reg & 7U;
@@ -844,7 +844,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0xC6U || opcode == 0xC7U) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             if ((decoded.reg & 7U) != 0U)
@@ -876,7 +876,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0x88U || opcode == 0x8AU) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const Operand regOperand{true, decoded.reg, 0U};
@@ -895,7 +895,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0x89U || opcode == 0x8BU) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const std::size_t width =
@@ -940,7 +940,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0x8DU && hasRex && (rex & 0x08U) != 0U) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             if (decoded.rm.isRegister)
@@ -951,7 +951,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (opcode == 0x80U || opcode == 0x81U || opcode == 0x83U) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
 
@@ -1050,7 +1050,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
              opcode == 0x84U || opcode == 0x85U)) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const bool byteWidth = (opcode & 1U) == 0U;
