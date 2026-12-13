@@ -86,9 +86,17 @@ bool buildAnsiEnvironmentBlock(
                 source[offset] | (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
             offset += 2U;
             if (unit == 0U) {
+                if (offset + 1U >= source.size()) return false;
+                const auto nextUnit = static_cast<std::uint16_t>(
+                    source[offset] |
+                    (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
                 output.push_back(0U);
-                ended = true;
-                break;
+                if (nextUnit == 0U) {
+                    output.push_back(0U);
+                    ended = true;
+                    break;
+                }
+                continue;
             }
             std::uint32_t codePoint = unit;
             if (unit >= 0xD800U && unit <= 0xDBFFU) {
@@ -107,10 +115,7 @@ bool buildAnsiEnvironmentBlock(
             if (!appendUtf8CodePoint(codePoint, encoded)) return false;
             output.insert(output.end(), encoded.begin(), encoded.end());
         }
-        if (!ended) return false;
-        // Preserve the second NUL that terminates the complete block.
-        output.push_back(0U);
-        if (output.size() > kEnvironmentSnapshotPageSize) return false;
+        if (!ended || output.size() > kEnvironmentSnapshotPageSize) return false;
         output.resize(kEnvironmentSnapshotPageSize, 0U);
         return true;
     } catch (...) {
