@@ -214,7 +214,7 @@ int main() {
         resolve(registry, "kernel32.dll", "GetFullPathNameA");
     const auto getFullPathNameW =
         resolve(registry, "kernel32.dll", "GetFullPathNameW");
-    const char relativeFullPath[] = "..\\\\subdir\\\\.\\\\file.txt";
+    const char relativeFullPath[] = "..\\subdir\\.\\file.txt";
     const auto relativeFullPathBytes = std::span<const std::uint8_t>(
         reinterpret_cast<const std::uint8_t*>(relativeFullPath),
         sizeof(relativeFullPath));
@@ -231,7 +231,7 @@ int main() {
                      memory.readBytes(kData + 0x300U, fullPathBytes) &&
                      std::string(fullPathBytes.begin(),
                                  fullPathBytes.begin() + 18) ==
-                         "C:\\\\subdir\\\\file.txt" &&
+                         "C:\\subdir\\file.txt" &&
                      memory.read32(kData + 0x200U, filePartAddress) &&
                      filePartAddress == kData + 0x300U + 10U,
                  "resolves dot segments and returns the ANSI file-part pointer");
@@ -242,7 +242,7 @@ int main() {
                      reg(fullPathResult.state, cpu::Register32::eax) == 19U,
                  "reports required ANSI buffer size when output is too small");
 
-    const char16_t unicodeFullPath[] = u"child\\\\item.txt";
+    const char16_t unicodeFullPath[] = u"child\\item.txt";
     for (std::size_t index = 0U;
          index < sizeof(unicodeFullPath) / sizeof(unicodeFullPath[0]);
          ++index) {
@@ -265,7 +265,7 @@ int main() {
                      memory.readBytes(kData + 0x400U, fullPathWideBytes) &&
                      fullPathWideBytes[0U] == 'C' &&
                      fullPathWideBytes[2U] == ':' &&
-                     fullPathWideBytes[4U] == '\\\\' &&
+                     fullPathWideBytes[4U] == '\\' &&
                      memory.read32(kData + 0x204U, filePartAddress) &&
                      filePartAddress == kData + 0x400U + 26U,
                  "resolves a UTF-16 relative path and returns its file-part pointer");
