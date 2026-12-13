@@ -210,6 +210,7 @@ int main() {
     {
         auto file = makePE32Plus();
         writeU64(file, kOptionalOffset + 24U, 0x00007FFFFFFF0000ULL);
+        writeU32(file, kOptionalOffset + 56U, 0x00020000U);
         Memory64 memory(0x4000U);
         const auto loaded = loadPE32Plus(file, memory);
         ok &= expect(!loaded.valid && memory.mappedBytes() == 0U,
