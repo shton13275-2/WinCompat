@@ -3120,6 +3120,129 @@ Win32ApiInstallResult registerFileWin32Apis(
     const auto setEnvironmentVariableW =
         makeSetEnvironmentVariable(true);
 
+    const auto makeExpandEnvironmentStrings =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t sourceAddress = 0U;
+                std::uint32_t outputAddress = 0U;
+                std::uint32_t capacity = 0U;
+                if (!readArgument(guestMemory, stack, 0U, sourceAddress) ||
+                    !readArgument(guestMemory, stack, 1U, outputAddress) ||
+                    !readArgument(guestMemory, stack, 2U, capacity)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string source;
+                const bool sourceRead = wide
+                    ? readGuestWideString(
+                        guestMemory, sourceAddress, source,
+                        kMaximumEnvironmentStringLength, true)
+                    : readGuestAnsiString(
+                        guestMemory, sourceAddress, source,
+                        kMaximumEnvironmentStringLength, true);
+                if (!sourceRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string expanded;
+                try {
+                    expanded.reserve(source.size());
+                    std::size_t cursor = 0U;
+                    while (cursor < source.size()) {
+                        if (source[cursor] != '%') {
+                            expanded.push_back(source[cursor]);
+                            ++cursor;
+                        } else {
+                            const auto closing = source.find('%', cursor + 1U);
+                            if (closing == std::string::npos ||
+                                closing == cursor + 1U) {
+                                expanded.push_back(source[cursor]);
+                                ++cursor;
+                            } else {
+                                const auto name = std::string_view(source).substr(
+                                    cursor + 1U, closing - cursor - 1U);
+                                std::string value;
+                                if (processEnvironment->getEnvironmentVariable(
+                                        name, value)) {
+                                    expanded.append(value);
+                                } else {
+                                    expanded.append(
+                                        source, cursor, closing - cursor + 1U);
+                                }
+                                cursor = closing + 1U;
+                            }
+                        }
+                        if (expanded.size() >
+                            kMaximumExpandedEnvironmentStringLength) {
+                            environment.setLastError(kErrorFilenameExcedRange);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint8_t> outputBytes;
+                std::uint32_t required = 0U;
+                try {
+                    if (wide) {
+                        if (!encodeUtf8ToUtf16(expanded, outputBytes)) {
+                            environment.setLastError(kErrorNoUnicodeTranslation);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(
+                            outputBytes.size() / 2U + 1U);
+                        outputBytes.push_back(0U);
+                        outputBytes.push_back(0U);
+                    } else {
+                        required = static_cast<std::uint32_t>(
+                            expanded.size() + 1U);
+                        outputBytes.assign(expanded.begin(), expanded.end());
+                        outputBytes.push_back(0U);
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                if (capacity < required) {
+                    setEax(state, required);
+                    return true;
+                }
+                if (outputAddress == 0U ||
+                    !guestMemory.canWrite(
+                        outputAddress,
+                        static_cast<std::uint32_t>(outputBytes.size())) ||
+                    !guestMemory.writeBytes(outputAddress, outputBytes)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required);
+                return true;
+            };
+        };
+    const auto expandEnvironmentStringsA =
+        makeExpandEnvironmentStrings(false);
+    const auto expandEnvironmentStringsW =
+        makeExpandEnvironmentStrings(true);
+
     const auto makeSetCurrentDirectory =
         [&fileSystem, processEnvironment, &environment](bool wide) {
             return [&fileSystem, processEnvironment, &environment, wide](
