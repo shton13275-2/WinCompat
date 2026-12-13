@@ -34,6 +34,7 @@ add_library(wincompat_core
     src/runtime/ApiRegistry.cpp
     src/runtime/ImportBinder.cpp
     src/runtime/ImportBinder64.cpp
+    src/runtime/GuestModuleManager64.cpp
     src/runtime/GuestApiDispatcher.cpp
     src/runtime/GuestThreadScheduler.cpp
     src/runtime/Win32ThreadApi.cpp
