@@ -36,7 +36,8 @@ bool GuestApiDispatcher64::hasHandler(
 ApiDispatchResult64 GuestApiDispatcher64::dispatch(
     std::uint64_t guestAddress,
     cpu::CpuState64& state,
-    cpu::Memory64& memory) const {
+    cpu::Memory64& memory,
+    std::uint64_t exitAddress) const {
     const auto found = handlers_.find(guestAddress);
     if (found == handlers_.end()) {
         return {false, "No x64 guest API handler is registered"};
@@ -49,7 +50,8 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
         cpu::registerIndex(cpu::Register64::rsp)];
     std::uint64_t returnAddress = 0U;
     if (!memory.read64(stackPointer, returnAddress) ||
-        !memory.canExecute(returnAddress, 1U)) {
+        (returnAddress != exitAddress &&
+         !memory.canExecute(returnAddress, 1U))) {
         return {false, "x64 API call has no valid executable return address"};
     }
 
