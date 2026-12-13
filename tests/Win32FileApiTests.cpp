@@ -333,6 +333,9 @@ int main() {
                      environment.lastError() == 267U &&
                      processEnvironment.currentDirectory() == "C:\\app",
                  "rejects a file path without changing the current directory");
+    ok &= expect(
+        fileSystem.deleteFile(fileInsteadOfDirectory, directorySetupError),
+        "removes the temporary not-a-directory test file");
 
     const char missingDirectory[] = "C:\\app\\missing";
     const auto missingDirectoryBytes = std::span<const std::uint8_t>(
