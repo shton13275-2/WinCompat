@@ -1697,7 +1697,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
         "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
-        "GetCurrentDirectoryA"
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -2589,10 +2589,11 @@ Win32ApiInstallResult registerFileWin32Apis(
             setEax(state, required + 1U);
             return true;
         }
+        const auto outputBytes = (required + 1U) * 2U;
         if (output == 0U ||
-            static_cast<std::uint64_t>(output) +
-                (static_cast<std::uint64_t>(required) + 1ULL) * 2ULL - 1ULL >
-                    std::numeric_limits<std::uint32_t>::max()) {
+            static_cast<std::uint64_t>(output) + outputBytes - 1ULL >
+                std::numeric_limits<std::uint32_t>::max() ||
+            !guestMemory.canWrite(output, outputBytes)) {
             environment.setLastError(kErrorNoAccess);
             setEax(state, 0U);
             return true;
@@ -2645,7 +2646,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"CopyFileW", 12U, copyFileW},
         {"MoveFileA", 8U, moveFileA},
         {"MoveFileW", 8U, moveFileW},
-        {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA}
+        {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA},
+        {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
