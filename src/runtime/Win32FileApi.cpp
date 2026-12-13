@@ -165,6 +165,140 @@ bool readGuestWideString(const Memory32& memory,
     value.clear();
     return false;
 }
+bool buildFullPath(
+    std::string_view input,
+    std::string_view currentDirectory,
+    std::string& output,
+    std::size_t& filePartOffset) {
+    output.clear();
+    filePartOffset = 0U;
+    if (input.empty() || currentDirectory.empty() ||
+        input.size() > kMaximumUtf8PathBytes ||
+        currentDirectory.size() > kMaximumUtf8PathBytes) {
+        return false;
+    }
+
+    std::string combined;
+    try {
+        combined.assign(input.begin(), input.end());
+        std::replace(combined.begin(), combined.end(), '/', '\\');
+
+        const bool driveAbsolute = combined.size() >= 3U &&
+            std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
+            combined[1U] == ':' && combined[2U] == '\\';
+        const bool uncAbsolute = combined.size() >= 2U &&
+            combined[0U] == '\\' && combined[1U] == '\\';
+        const bool rooted = !combined.empty() && combined[0U] == '\\';
+        const bool driveRelative = combined.size() >= 2U &&
+            std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
+            combined[1U] == ':' && !driveAbsolute;
+
+        if (!driveAbsolute && !uncAbsolute && driveRelative) {
+            if (currentDirectory.size() >= 2U &&
+                currentDirectory[1U] == ':' &&
+                std::tolower(static_cast<unsigned char>(currentDirectory[0U])) ==
+                    std::tolower(static_cast<unsigned char>(combined[0U]))) {
+                combined = std::string(currentDirectory) + "\\" +
+                    combined.substr(2U);
+            } else {
+                combined = combined.substr(0U, 2U) + "\\" +
+                    combined.substr(2U);
+            }
+        } else if (!driveAbsolute && !uncAbsolute && rooted) {
+            if (currentDirectory.size() >= 2U &&
+                currentDirectory[1U] == ':') {
+                combined = std::string(currentDirectory.substr(0U, 2U)) +
+                    combined;
+            } else {
+                return false;
+            }
+        } else if (!driveAbsolute && !uncAbsolute) {
+            combined = std::string(currentDirectory) + "\\" + combined;
+        }
+
+        std::string root;
+        std::size_t cursor = 0U;
+        std::vector<std::string> components;
+        if (combined.size() >= 3U &&
+            std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
+            combined[1U] == ':' && combined[2U] == '\\') {
+            root.assign(combined.data(), 3U);
+            cursor = 3U;
+        } else if (combined.size() >= 2U &&
+                   combined[0U] == '\\' &&
+                   combined[1U] == '\\') {
+            cursor = 2U;
+            std::vector<std::string> uncRoot;
+            while (cursor < combined.size() && uncRoot.size() < 2U) {
+                while (cursor < combined.size() &&
+                       combined[cursor] == '\\') {
+                    ++cursor;
+                }
+                const auto start = cursor;
+                while (cursor < combined.size() &&
+                       combined[cursor] != '\\') {
+                    ++cursor;
+                }
+                if (start == cursor) {
+                    return false;
+                }
+                uncRoot.emplace_back(combined.substr(start, cursor - start));
+            }
+            if (uncRoot.size() != 2U) {
+                return false;
+            }
+            root = "\\\\" + uncRoot[0U] + "\\" + uncRoot[1U] + "\\";
+        } else {
+            return false;
+        }
+
+        while (cursor < combined.size()) {
+            while (cursor < combined.size() &&
+                   combined[cursor] == '\\') {
+                ++cursor;
+            }
+            const auto start = cursor;
+            while (cursor < combined.size() &&
+                   combined[cursor] != '\\') {
+                ++cursor;
+            }
+            if (start == cursor) {
+                continue;
+            }
+            const auto component = combined.substr(start, cursor - start);
+            if (component == ".") {
+                continue;
+            }
+            if (component == "..") {
+                if (!components.empty()) {
+                    components.pop_back();
+                }
+                continue;
+            }
+            components.push_back(component);
+        }
+
+        output = std::move(root);
+        for (const auto& component : components) {
+            if (!output.empty() && output.back() != '\\') {
+                output.push_back('\\');
+            }
+            output += component;
+        }
+        if (output.empty() || output.size() > kMaximumPathLength) {
+            output.clear();
+            return false;
+        }
+        const auto separator = output.find_last_of('\\');
+        filePartOffset = separator == std::string::npos
+            ? 0U : separator + 1U;
+        return true;
+    } catch (...) {
+        output.clear();
+        return false;
+    }
+}
+
 bool encodeUtf8ToUtf16(std::string_view input,
                          std::vector<std::uint16_t>& output) {
     output.clear();
@@ -1700,6 +1834,7 @@ Win32ApiInstallResult registerFileWin32Apis(
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
         "GetCurrentDirectoryA", "GetCurrentDirectoryW",
         "SetCurrentDirectoryA", "SetCurrentDirectoryW",
+        "GetFullPathNameA", "GetFullPathNameW",
         "GetCommandLineA", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
@@ -2660,6 +2795,118 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
+    const auto makeGetFullPathName =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t inputAddress = 0U;
+                std::uint32_t bufferLength = 0U;
+                std::uint32_t outputAddress = 0U;
+                std::uint32_t filePartPointerAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, inputAddress) ||
+                    !readArgument(guestMemory, stack, 1U, bufferLength) ||
+                    !readArgument(guestMemory, stack, 2U, outputAddress) ||
+                    !readArgument(guestMemory, stack, 3U, filePartPointerAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                std::string input;
+                const bool inputRead = wide
+                    ? readGuestWideString(guestMemory, inputAddress, input)
+                    : readGuestAnsiString(guestMemory, inputAddress, input);
+                if (!inputRead || processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string fullPath;
+                std::size_t filePartOffset = 0U;
+                if (!buildFullPath(
+                        input, processEnvironment->currentDirectory(),
+                        fullPath, filePartOffset)) {
+                    environment.setLastError(kErrorFilenameExcedRange);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint8_t> outputBytes;
+                std::uint32_t required = 0U;
+                std::size_t wideFilePartOffset = filePartOffset;
+                try {
+                    if (wide) {
+                        std::vector<std::uint16_t> utf16;
+                        std::vector<std::uint16_t> filePartPrefix;
+                        if (!encodeUtf8ToUtf16(fullPath, utf16) ||
+                            !encodeUtf8ToUtf16(
+                                std::string_view(fullPath).substr(
+                                    0U, filePartOffset),
+                                filePartPrefix) ||
+                            utf16.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorNoUnicodeTranslation);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        wideFilePartOffset = filePartPrefix.size();
+                        required = static_cast<std::uint32_t>(utf16.size() + 1U);
+                        outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
+                        for (const auto unit : utf16) {
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit >> 8U));
+                        }
+                        outputBytes.push_back(0U);
+                        outputBytes.push_back(0U);
+                    } else {
+                        if (fullPath.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorFilenameExcedRange);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(fullPath.size() + 1U);
+                        outputBytes.assign(fullPath.begin(), fullPath.end());
+                        outputBytes.push_back(0U);
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                if (bufferLength < required) {
+                    setEax(state, required);
+                    return true;
+                }
+                const auto outputSize = static_cast<std::uint64_t>(outputBytes.size());
+                const auto filePartAddress =
+                    static_cast<std::uint64_t>(outputAddress) +
+                    (wide ? wideFilePartOffset * 2ULL : filePartOffset);
+                if (outputAddress == 0U ||
+                    !guestMemory.canWrite(outputAddress, outputSize) ||
+                    (filePartPointerAddress != 0U &&
+                     !guestMemory.canWrite(filePartPointerAddress, 4U)) ||
+                    filePartAddress > std::numeric_limits<std::uint32_t>::max()) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (!guestMemory.writeBytes(outputAddress, outputBytes) ||
+                    (filePartPointerAddress != 0U &&
+                     !guestMemory.write32(
+                         filePartPointerAddress,
+                         static_cast<std::uint32_t>(filePartAddress)))) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required - 1U);
+                return true;
+            };
+        };
+    const auto getFullPathNameA = makeGetFullPathName(false);
+    const auto getFullPathNameW = makeGetFullPathName(true);
+
     const auto makeSetCurrentDirectory =
         [&fileSystem, processEnvironment, &environment](bool wide) {
             return [&fileSystem, processEnvironment, &environment, wide](
@@ -2781,6 +3028,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW},
         {"SetCurrentDirectoryA", 4U, setCurrentDirectoryA},
         {"SetCurrentDirectoryW", 4U, setCurrentDirectoryW},
+        {"GetFullPathNameA", 16U, getFullPathNameA},
+        {"GetFullPathNameW", 16U, getFullPathNameW},
         {"GetCommandLineA", 0U, getCommandLineA},
         {"GetCommandLineW", 0U, getCommandLineW}
     }};
