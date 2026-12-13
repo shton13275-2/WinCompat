@@ -53,7 +53,7 @@ int main() {
                          error == 0U && environment.initialized(),
                      "maps and initializes the x86 PEB, primary TEB and process parameters");
         ok &= expect(memory.regionCount() == initialRegionCount + 5U,
-                     "maps PEB, TEB, process parameters and ANSI command line as separate guest pages");
+                     "maps PEB, TEB, process parameters, environment and ANSI command line as separate guest pages");
         const auto commandLineAnsiAddress =
             environment.commandLineAnsiAddress();
         const std::string expectedCommandLine =
@@ -70,6 +70,21 @@ int main() {
                              expectedCommandLine &&
                          commandLineAnsiBytes[expectedCommandLine.size()] == 0U,
                      "stores a persistent NUL-terminated ANSI command line");
+
+        std::uint32_t environmentPointer = 0U;
+        std::uint8_t emptyEnvironmentFirst = 0xFFU;
+        std::uint8_t emptyEnvironmentSecond = 0xFFU;
+        ok &= expect(
+            environment.environmentAddress() != 0U &&
+                memory.read32(
+                    environment.processParametersAddress() +
+                        wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
+                    environmentPointer) &&
+                environmentPointer == environment.environmentAddress() &&
+                memory.read8(environmentPointer, emptyEnvironmentFirst) &&
+                memory.read8(environmentPointer + 1U, emptyEnvironmentSecond) &&
+                emptyEnvironmentFirst == 0U && emptyEnvironmentSecond == 0U,
+            "points process parameters at a dedicated double-NUL environment block");
 
         std::uint32_t imageBase = 0U;
         std::uint32_t self = 0U;
