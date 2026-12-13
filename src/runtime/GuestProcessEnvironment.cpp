@@ -192,6 +192,7 @@ std::string deriveCurrentDirectory(std::string_view imagePath) {
 
 bool buildProcessParametersPage(
     std::uint32_t guestPageBase,
+    std::uint32_t environmentAddress,
     std::string_view imagePath,
     std::string_view commandLine,
     std::string_view currentDirectory,
@@ -225,18 +226,12 @@ bool buildProcessParametersPage(
     const auto processParametersLength = cursor;
 
     // An empty Windows environment block consists of two UTF-16 NULs.
-    cursor = (cursor + 1U) & ~1U;
-    if (static_cast<std::uint64_t>(cursor) + 4U > page.size()) {
-        return false;
-    }
-    const auto environmentAddress =
-        static_cast<std::uint64_t>(guestPageBase) + cursor;
-    if (environmentAddress > std::numeric_limits<std::uint32_t>::max()) {
+    if (!validPageAddress(environmentAddress)) {
         return false;
     }
     store32(
         page, kGuestProcessParameters32EnvironmentOffset,
-        static_cast<std::uint32_t>(environmentAddress));
+        environmentAddress);
     store32(
         page, kGuestProcessParameters32MaximumLengthOffset,
         kGuestEnvironmentPageSize32);
@@ -466,6 +461,11 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
             loaderDataAddress_ = 0U;
             loaderDataInitialized_ = false;
         }
+        if (environmentMapped_) {
+            static_cast<void>(memory_->unmap(
+                options_.environmentAddress, kGuestEnvironmentPageSize32));
+            environmentMapped_ = false;
+        }
         if (commandLineAnsiMapped_) {
             static_cast<void>(memory_->unmap(
                 options_.commandLineAnsiAddress,
@@ -493,6 +493,7 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
     currentDirectoryBufferAddress_ = 0U;
     currentDirectoryBufferCapacity_ = 0U;
     processParametersUsedBytes_ = 0U;
+    environmentVariables_.clear();
     initialized_ = false;
 }
 
@@ -561,8 +562,11 @@ bool GuestProcessEnvironment32::initialize(
         !validPageAddress(options_.pebAddress) ||
         !validPageAddress(options_.primaryTebAddress) ||
         !validPageAddress(options_.processParametersAddress) ||
+        !validPageAddress(options_.environmentAddress) ||
         !validPageAddress(options_.commandLineAnsiAddress) ||
         !validPageAddress(options_.loaderDataAddress) ||
+        static_cast<std::uint64_t>(options_.environmentAddress) +
+                kGuestEnvironmentPageSize32 > options_.commandLineAnsiAddress ||
         static_cast<std::uint64_t>(options_.commandLineAnsiAddress) +
                 kGuestEnvironmentPageSize32 > options_.loaderDataAddress ||
         options_.pebAddress == options_.primaryTebAddress ||
@@ -571,6 +575,10 @@ bool GuestProcessEnvironment32::initialize(
         options_.primaryTebAddress == options_.processParametersAddress ||
         options_.primaryTebAddress == options_.commandLineAnsiAddress ||
         options_.processParametersAddress == options_.commandLineAnsiAddress ||
+        options_.environmentAddress == options_.pebAddress ||
+        options_.environmentAddress == options_.primaryTebAddress ||
+        options_.environmentAddress == options_.processParametersAddress ||
+        options_.environmentAddress == options_.commandLineAnsiAddress ||
         (processHeapAddress != 0U &&
             options_.commandLineAnsiAddress == processHeapAddress)) {
         error = kErrorInvalidParameter;
@@ -584,8 +592,8 @@ bool GuestProcessEnvironment32::initialize(
     std::uint32_t processParametersUsedBytes = 0U;
     try {
         if (!buildProcessParametersPage(
-                options_.processParametersAddress, imagePath,
-                effectiveCommandLine, effectiveCurrentDirectory,
+                options_.processParametersAddress, options_.environmentAddress,
+                imagePath, effectiveCommandLine, effectiveCurrentDirectory,
                 parameterPage, currentDirectoryBufferAddress,
                 currentDirectoryBufferCapacity, processParametersUsedBytes)) {
             error = kErrorInvalidParameter;
@@ -632,6 +640,23 @@ bool GuestProcessEnvironment32::initialize(
         return false;
     }
     processParametersMapped_ = true;
+
+    if (!memory_->map(
+            options_.environmentAddress, kGuestEnvironmentPageSize32,
+            cpu::MemoryPermissions{true, true, false})) {
+        releaseMappings();
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not map the process environment block";
+        return false;
+    }
+    environmentMapped_ = true;
+    if (!memory_->write8(options_.environmentAddress, 0U) ||
+        !memory_->write8(options_.environmentAddress + 1U, 0U)) {
+        releaseMappings();
+        error = kErrorNoAccess;
+        error_ = "Could not initialize the process environment block";
+        return false;
+    }
 
     if (commandLine_.size() >= kGuestEnvironmentPageSize32 ||
         !memory_->map(
