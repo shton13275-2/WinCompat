@@ -425,7 +425,7 @@ int main() {
         resolve(registry, "kernel32.dll", "ExpandEnvironmentStringsA");
     const auto expandEnvironmentStringsW =
         resolve(registry, "kernel32.dll", "ExpandEnvironmentStringsW");
-    const char expansionSourceA[] = "Path=%TEMP%\\\\bin";
+    const char expansionSourceA[] = "Path=%TEMP%\\bin";
     ok &= expect(
         expandEnvironmentStringsA != 0U &&
             expandEnvironmentStringsW != 0U &&
