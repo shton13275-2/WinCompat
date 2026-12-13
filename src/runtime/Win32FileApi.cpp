@@ -49,15 +49,18 @@ bool readArgument(const Memory32& memory,
         memory.read32(static_cast<std::uint32_t>(address), value);
 }
 
-bool readGuestAnsiString(const Memory32& memory,
-                         std::uint32_t address,
-                         std::string& value) {
-    if (address == 0U) {
+bool readGuestAnsiString(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value,
+    std::uint32_t maximumLength = kMaximumPathLength,
+    bool allowEmpty = false) {
+    if (address == 0U || maximumLength == 0U) {
         return false;
     }
     value.clear();
-    value.reserve(kMaximumPathLength);
-    for (std::uint32_t index = 0U; index < kMaximumPathLength; ++index) {
+    value.reserve(maximumLength);
+    for (std::uint32_t index = 0U; index < maximumLength; ++index) {
         const auto current = static_cast<std::uint64_t>(address) + index;
         if (current > std::numeric_limits<std::uint32_t>::max()) {
             return false;
@@ -67,7 +70,7 @@ bool readGuestAnsiString(const Memory32& memory,
             return false;
         }
         if (character == 0U) {
-            return !value.empty();
+            return allowEmpty || !value.empty();
         }
         if (character < 0x20U || character > 0x7EU) {
             return false;
@@ -78,11 +81,14 @@ bool readGuestAnsiString(const Memory32& memory,
 }
 
 
-bool readGuestWideString(const Memory32& memory,
-                         std::uint32_t address,
-                         std::string& value) {
+bool readGuestWideString(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value,
+    std::uint32_t maximumLength = kMaximumPathLength,
+    bool allowEmpty = false) {
     value.clear();
-    if (address == 0U) {
+    if (address == 0U || maximumLength == 0U) {
         return false;
     }
     const auto appendUtf8 = [&value](std::uint32_t codePoint) {
@@ -104,7 +110,7 @@ bool readGuestWideString(const Memory32& memory,
     };
     try {
         value.reserve(kMaximumUtf8PathBytes);
-        for (std::uint32_t index = 0U; index < kMaximumPathLength; ++index) {
+        for (std::uint32_t index = 0U; index < maximumLength; ++index) {
             const auto current = static_cast<std::uint64_t>(address) +
                 static_cast<std::uint64_t>(index) * 2ULL;
             if (current + 1ULL > std::numeric_limits<std::uint32_t>::max()) {
@@ -122,7 +128,7 @@ bool readGuestWideString(const Memory32& memory,
                 static_cast<std::uint16_t>(low) |
                 (static_cast<std::uint16_t>(high) << 8U));
             if (unit == 0U) {
-                return !value.empty();
+                return allowEmpty || !value.empty();
             }
 
             std::uint32_t codePoint = unit;
