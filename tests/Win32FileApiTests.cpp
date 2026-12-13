@@ -270,6 +270,31 @@ int main() {
                      filePartAddress == kData + 0x400U + 26U,
                  "resolves a UTF-16 relative path and returns its file-part pointer");
 
+    const char16_t unicodeAbsolutePath[] = u"C:\\資料\\テスト.txt";
+    for (std::size_t index = 0U;
+         index < sizeof(unicodeAbsolutePath) / sizeof(unicodeAbsolutePath[0]);
+         ++index) {
+        const auto unit = static_cast<std::uint16_t>(unicodeAbsolutePath[index]);
+        ok &= expect(
+            memory.write8(
+                kUnicodePath + static_cast<std::uint32_t>(index * 2U),
+                static_cast<std::uint8_t>(unit & 0xFFU)) &&
+                memory.write8(
+                    kUnicodePath + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U)),
+            "writes a non-ASCII UTF-16 full path");
+    }
+    fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameW,
+        {kUnicodePath, 64U, kData + 0x500U, kData + 0x208U});
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 13U &&
+                     memory.read32(kData + 0x208U, filePartAddress) &&
+                     filePartAddress == kData + 0x500U + 12U &&
+                     memory.read8(filePartAddress, processParametersDirectoryFirstByte) &&
+                     processParametersDirectoryFirstByte == 0xC6U,
+                 "computes the UTF-16 file-part pointer in code units");
+
     const auto setCurrentDirectoryW =
         resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");
     std::uint32_t directorySetupError = 0U;
