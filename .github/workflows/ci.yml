@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, wc-053-get-module-file-name-w, wc-054-get-module-handle-ex]
   workflow_dispatch:
 
 permissions:
