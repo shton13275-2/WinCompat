@@ -56,15 +56,19 @@ int main() {
                      "maps PEB, TEB, process parameters and ANSI command line as separate guest pages");
         const auto commandLineAnsiAddress =
             environment.commandLineAnsiAddress();
+        const std::string expectedCommandLine =
+            "\"C:\\Apps\\Demo.exe\" --self-test";
         std::array<std::uint8_t, 36U> commandLineAnsiBytes{};
         ok &= expect(commandLineAnsiAddress != 0U &&
                          memory.readBytes(commandLineAnsiAddress,
                                           commandLineAnsiBytes) &&
                          std::string(
                              commandLineAnsiBytes.begin(),
-                             commandLineAnsiBytes.begin() + 35) ==
-                             "\"C:\\Apps\\Demo.exe\" --self-test" &&
-                         commandLineAnsiBytes[35] == 0U,
+                             commandLineAnsiBytes.begin() +
+                                 static_cast<std::ptrdiff_t>(
+                                     expectedCommandLine.size())) ==
+                             expectedCommandLine &&
+                         commandLineAnsiBytes[expectedCommandLine.size()] == 0U,
                      "stores a persistent NUL-terminated ANSI command line");
 
         std::uint32_t imageBase = 0U;
