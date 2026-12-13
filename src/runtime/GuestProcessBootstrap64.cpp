@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestProcessBootstrap64.hpp"
 
 #include "wincompat/pe/PEImage.hpp"
+#include "wincompat/runtime/GuestModuleManager64.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -34,10 +35,12 @@ GuestProcessBootstrapResult64 failure(std::string message) {
 
 } // namespace
 
-GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
+static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     std::span<const std::uint8_t> file,
     cpu::Memory64& memory,
-    const GuestProcessBootstrapOptions64& options) {
+    const GuestProcessBootstrapOptions64& options,
+    GuestModuleManager64* moduleManager,
+    std::string_view imagePath) {
     const auto metadata = pe::loadMetadata(file);
     if (!metadata.valid) {
         return failure(metadata.error);
@@ -56,9 +59,9 @@ GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
     if (!imports.valid) {
         return failure(imports.error);
     }
-    if (!imports.modules.empty()) {
+    if (!imports.modules.empty() && moduleManager == nullptr) {
         return failure(
-            "PE32+ EXE imports are not yet composed; load dependencies and bind APIs first");
+            "PE32+ EXE imports require the DLL-aware process bootstrap overload");
     }
 
     if (options.stackBase == 0U || options.stackSize < 0x1000U ||
@@ -137,6 +140,20 @@ GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
         return failure("Could not initialize the x64 process entry stack");
     }
 
+    if (moduleManager != nullptr) {
+        std::string dependencyError;
+        if (!moduleManager->loadDependenciesForImage(
+                imagePath, file, loaded, dependencyError)) {
+            static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+            rollback();
+            return failure(dependencyError);
+        }
+        auto dependencyRegions = moduleManager->snapshotExecutableRegions();
+        codeRegions.insert(codeRegions.end(),
+                           dependencyRegions.begin(),
+                           dependencyRegions.end());
+    }
+
     GuestProcessBootstrapResult64 result{};
     result.valid = true;
     result.image = std::move(loaded);
@@ -149,6 +166,24 @@ GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
         cpu::registerIndex(cpu::Register64::rsp)] = initialRsp;
     result.initialState.rflags = cpu::flags64::reserved;
     return result;
+}
+
+GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
+    std::span<const std::uint8_t> file,
+    cpu::Memory64& memory,
+    const GuestProcessBootstrapOptions64& options) {
+    return bootstrapPE32PlusProcessImpl(
+        file, memory, options, nullptr, {});
+}
+
+GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
+    std::span<const std::uint8_t> file,
+    std::string_view imagePath,
+    cpu::Memory64& memory,
+    GuestModuleManager64& moduleManager,
+    const GuestProcessBootstrapOptions64& options) {
+    return bootstrapPE32PlusProcessImpl(
+        file, memory, options, &moduleManager, imagePath);
 }
 
 } // namespace wincompat::runtime
