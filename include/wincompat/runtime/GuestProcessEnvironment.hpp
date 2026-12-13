@@ -4,6 +4,7 @@
 #include "wincompat/cpu/X86Interpreter.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -74,6 +75,7 @@ struct GuestProcessEnvironmentOptions32 {
     std::uint32_t primaryTebAddress{0x7FFDD000U};
     std::uint32_t processParametersAddress{0x7FFDC000U};
     std::uint32_t processHeapAddress{0x7FFDB000U};
+    std::uint32_t environmentAddress{0x7FFD8000U};
     std::uint32_t commandLineAnsiAddress{0x7FFD9000U};
 };
 
@@ -152,6 +154,12 @@ public:
     [[nodiscard]] std::uint32_t primaryTebAddress() const noexcept;
     [[nodiscard]] std::uint32_t processParametersAddress() const noexcept;
     [[nodiscard]] std::uint32_t commandLineAnsiAddress() const noexcept;
+    [[nodiscard]] std::uint32_t environmentAddress() const noexcept;
+    [[nodiscard]] bool getEnvironmentVariable(
+        std::string_view name, std::string& value) const;
+    [[nodiscard]] bool setEnvironmentVariable(
+        std::string_view name, std::optional<std::string_view> value,
+        std::uint32_t& error);
     [[nodiscard]] const std::string& error() const noexcept;
 
 private:
@@ -172,6 +180,8 @@ private:
     std::uint32_t currentDirectoryBufferAddress_{0U};
     std::uint16_t currentDirectoryBufferCapacity_{0U};
     std::uint32_t processParametersUsedBytes_{0U};
+    std::vector<std::pair<std::string, std::string>> environmentVariables_;
+    bool environmentMapped_{false};
     bool pebMapped_{false};
     bool tebMapped_{false};
     bool processParametersMapped_{false};
