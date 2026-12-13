@@ -17,6 +17,7 @@ namespace wincompat::runtime {
 class GuestThreadScheduler32;
 class GuestSyncObjectManager;
 class GuestProcessManager32;
+class GuestProcessEnvironment32;
 
 inline constexpr std::uint32_t kGenericRead = 0x80000000U;
 inline constexpr std::uint32_t kGenericWrite = 0x40000000U;
