@@ -32,7 +32,6 @@ constexpr std::uint32_t kAllowedAccess = kGenericRead | kGenericWrite;
 constexpr std::uint32_t kMaximumPathLength = 260U;
 constexpr std::uint32_t kErrorDirectory = 267U;
 constexpr std::uint32_t kErrorEnvironmentVariableNotFound = 203U;
-constexpr std::uint32_t kErrorEnvVarNotFound = 203U;
 constexpr std::size_t kMaximumUtf8PathBytes =
     static_cast<std::size_t>(kMaximumPathLength) * 4U;
 
