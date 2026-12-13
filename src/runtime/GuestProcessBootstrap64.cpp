@@ -228,6 +228,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         std::string dependencyError;
         if (!moduleManager->loadDependenciesForImage(
                 imagePath, file, loaded, dependencyError)) {
+            static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+            static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
             static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
             rollback();
             return failure(dependencyError);
