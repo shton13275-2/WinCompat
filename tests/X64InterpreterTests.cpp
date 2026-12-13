@@ -963,8 +963,9 @@ int main() {
     std::array<std::uint8_t, 4> adcMemoryAfter{};
     ok &= expect(adcMemoryResult.completed() &&
                      memory.readBytes(adcMemoryAddress, adcMemoryAfter) &&
-                     adcMemoryAfter == std::array<std::uint8_t, 4>{0x01U, 0x00U, 0x00U, 0x00U},
-                 "ADC immediate updates a memory destination with carry-in");
+                     adcMemoryAfter == std::array<std::uint8_t, 4>{0x01U, 0x00U, 0x00U, 0x00U} &&
+                     (adcMemoryResult.state.rflags & flags64::carry) != 0U,
+                 "ADC immediate updates memory and sets carry-out");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
