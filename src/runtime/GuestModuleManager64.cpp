@@ -1,0 +1,251 @@
+#include "wincompat/runtime/GuestModuleManager64.hpp"
+
+#include "wincompat/runtime/ImportBinder64.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <limits>
+#include <utility>
+
+namespace wincompat::runtime {
+namespace {
+
+std::string lowerAscii(std::string_view value) {
+    std::string result(value);
+    std::transform(result.begin(), result.end(), result.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return result;
+}
+
+std::string parentDirectory(std::string_view path) {
+    const auto slash = path.find_last_of("/\\");
+    return slash == std::string_view::npos ? std::string{} :
+        std::string(path.substr(0U, slash + 1U));
+}
+
+} // namespace
+
+GuestModuleManager64::GuestModuleManager64(
+    cpu::Memory64& memory,
+    VirtualFileSystem& fileSystem,
+    ApiRegistry& registry) noexcept
+    : memory_(&memory), fileSystem_(&fileSystem), registry_(&registry) {}
+
+std::string GuestModuleManager64::moduleNameFromPath(std::string_view path) {
+    const auto slash = path.find_last_of("/\\");
+    const auto name = slash == std::string_view::npos ?
+        path : path.substr(slash + 1U);
+    return lowerAscii(name);
+}
+
+GuestModuleManager64::LoadedModule* GuestModuleManager64::findByName(
+    std::string_view name) noexcept {
+    const auto normalized = lowerAscii(name);
+    const auto found = std::find_if(modules_.begin(), modules_.end(),
+        [&normalized](const LoadedModule& module) {
+            return module.info.baseName == normalized;
+        });
+    return found == modules_.end() ? nullptr : &*found;
+}
+
+bool GuestModuleManager64::resolveDependencyPath(
+    std::string_view importerPath, std::string_view dependency,
+    std::string& resolvedPath, std::vector<std::uint8_t>& bytes) const {
+    const auto localPath = parentDirectory(importerPath) +
+        std::string(dependency);
+    if (fileSystem_->readWholeFile(localPath, bytes, resolvedPath)) {
+        return true;
+    }
+    return fileSystem_->readWholeFile(dependency, bytes, resolvedPath);
+}
+
+bool GuestModuleManager64::loadLibrary(
+    std::string_view path, std::uint64_t& moduleHandle, std::string& error) {
+    std::vector<std::string> transaction;
+    if (!loadLibraryInternal(path, moduleHandle, error, transaction)) {
+        rollbackTransaction(transaction);
+        return false;
+    }
+    return true;
+}
+
+bool GuestModuleManager64::loadLibraryInternal(
+    std::string_view path, std::uint64_t& moduleHandle, std::string& error,
+    std::vector<std::string>& transaction) {
+    std::vector<std::uint8_t> file;
+    std::string normalizedPath;
+    if (!fileSystem_->readWholeFile(path, file, normalizedPath)) {
+        error = "PE32+ DLL was not found in the virtual filesystem";
+        return false;
+    }
+
+    const auto baseName = moduleNameFromPath(normalizedPath);
+    if (auto* existing = findByName(baseName); existing != nullptr) {
+        moduleHandle = existing->image.imageBase;
+        return true;
+    }
+    if (modules_.size() >= 128U) {
+        error = "PE32+ module limit exceeded";
+        return false;
+    }
+
+    const auto metadata = pe::loadMetadata(file);
+    if (!metadata.valid || metadata.image.architecture != pe::Architecture::x64 ||
+        (metadata.image.fileCharacteristics & 0x2000U) == 0U) {
+        error = metadata.valid ?
+            "Dependency is not a PE32+ x64 DLL" : metadata.error;
+        return false;
+    }
+
+    LoadedModule module{};
+    module.info.baseName = baseName;
+    module.info.fullName = normalizedPath;
+    module.metadata = metadata.image;
+    module.file = std::move(file);
+    module.image = pe::loadPE32Plus(module.file, *memory_);
+    if (!module.image.valid) {
+        error = module.image.error;
+        return false;
+    }
+    module.info.imageBase = module.image.imageBase;
+    module.info.entryPoint = module.image.entryPoint;
+    module.info.imageSize = module.metadata.sizeOfImage;
+
+    const auto exports = pe::loadExports(module.file, module.metadata);
+    if (!exports.valid) {
+        error = exports.error;
+        unmapModule(module);
+        return false;
+    }
+    if (!registry_->registerModule(baseName)) {
+        error = "Could not register PE32+ module exports";
+        unmapModule(module);
+        return false;
+    }
+
+    // Publish exports before recursing so circular dependency graphs can
+    // resolve references to a module that is already being loaded.
+    for (const auto& symbol : exports.symbols) {
+        if (symbol.forwarded) {
+            error = "Forwarded PE32+ exports are not supported in WC-065";
+            registry_->unregisterModule(baseName);
+            unmapModule(module);
+            return false;
+        }
+        const auto address = module.image.imageBase + symbol.functionRva;
+        const auto executable = std::any_of(
+            module.image.sections.begin(), module.image.sections.end(),
+            [address](const pe::LoadedSection64& section) {
+                const auto end = section.base +
+                    static_cast<std::uint64_t>(section.mappedSize);
+                return address >= section.base && address < end &&
+                    (section.characteristics & 0x20000000U) != 0U;
+            });
+        if (!executable) {
+            error = "PE32+ export does not point into an executable section";
+            registry_->unregisterModule(baseName);
+            unmapModule(module);
+            return false;
+        }
+        if (symbol.ordinal > std::numeric_limits<std::uint16_t>::max() ||
+            !registry_->registerOrdinal(baseName,
+                static_cast<std::uint16_t>(symbol.ordinal), address)) {
+            error = "Could not register PE32+ ordinal export";
+            registry_->unregisterModule(baseName);
+            unmapModule(module);
+            return false;
+        }
+        for (const auto& name : symbol.names) {
+            if (!registry_->registerFunction(baseName, name, address)) {
+                error = "Could not register PE32+ named export";
+                registry_->unregisterModule(baseName);
+                unmapModule(module);
+                return false;
+            }
+        }
+    }
+
+    transaction.push_back(baseName);
+    modules_.push_back(std::move(module));
+    auto* stored = findByName(baseName);
+    if (stored == nullptr) {
+        error = "Internal PE32+ module registration failure";
+        return false;
+    }
+
+    const auto imports = pe::loadImports(stored->file, stored->metadata);
+    if (!imports.valid) {
+        error = imports.error;
+        return false;
+    }
+    for (const auto& dependency : imports.modules) {
+        std::string dependencyPath;
+        std::vector<std::uint8_t> dependencyBytes;
+        if (!resolveDependencyPath(stored->info.fullName, dependency.name,
+                                   dependencyPath, dependencyBytes)) {
+            error = "Could not locate PE32+ dependency: " + dependency.name;
+            return false;
+        }
+        std::uint64_t dependencyHandle = 0U;
+        if (!loadLibraryInternal(dependencyPath, dependencyHandle, error,
+                                 transaction)) {
+            return false;
+        }
+    }
+
+    const auto bind = bindPE32PlusImports(
+        stored->file, stored->image, *registry_, *memory_);
+    if (!bind.valid) {
+        error = bind.error;
+        if (!bind.unresolved.empty()) {
+            error += ": unresolved imports remain";
+        }
+        return false;
+    }
+
+    stored->loading = false;
+    moduleHandle = stored->image.imageBase;
+    return true;
+}
+
+void GuestModuleManager64::unmapModule(const LoadedModule& module) noexcept {
+    for (const auto& section : module.image.sections) {
+        (void)memory_->unmap(section.base, section.mappedSize);
+    }
+    if (module.metadata.sizeOfHeaders != 0U) {
+        (void)memory_->unmap(module.image.imageBase,
+                             module.metadata.sizeOfHeaders);
+    }
+}
+
+void GuestModuleManager64::rollbackTransaction(
+    const std::vector<std::string>& transaction) noexcept {
+    for (auto it = transaction.rbegin(); it != transaction.rend(); ++it) {
+        auto found = std::find_if(modules_.begin(), modules_.end(),
+            [&it](const LoadedModule& module) {
+                return module.info.baseName == *it;
+            });
+        if (found == modules_.end()) {
+            continue;
+        }
+        registry_->unregisterModule(found->info.baseName);
+        unmapModule(*found);
+        modules_.erase(found);
+    }
+}
+
+std::size_t GuestModuleManager64::loadedModuleCount() const noexcept {
+    return modules_.size();
+}
+
+std::vector<GuestLoadedModuleInfo64>
+GuestModuleManager64::snapshotLoadedModules() const {
+    std::vector<GuestLoadedModuleInfo64> result;
+    result.reserve(modules_.size());
+    for (const auto& module : modules_) {
+        result.push_back(module.info);
+    }
+    return result;
+}
+
+} // namespace wincompat::runtime
