@@ -1,0 +1,108 @@
+#include "wincompat/runtime/Win32Api64.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+
+bool expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+    }
+    return condition;
+}
+
+std::uint64_t reg(const wincompat::cpu::CpuState64& state,
+                  wincompat::cpu::Register64 index) {
+    return state.registers[wincompat::cpu::registerIndex(index)];
+}
+
+void setReg(wincompat::cpu::CpuState64& state,
+            wincompat::cpu::Register64 index, std::uint64_t value) {
+    state.registers[wincompat::cpu::registerIndex(index)] = value;
+}
+
+} // namespace
+
+int main() {
+    using namespace wincompat;
+    bool ok = true;
+
+    cpu::Memory64 memory(0x10000U);
+    runtime::ApiRegistry registry;
+    runtime::GuestApiDispatcher64 dispatcher;
+    runtime::Win32ApiEnvironment64 environment(42U, 7U);
+    constexpr std::uint64_t kThunkBase = 0x0000000050000000ULL;
+    constexpr std::uint64_t kStackBase = 0x0000000060000000ULL;
+    constexpr std::uint64_t kExitAddress = 0x0000000070000000ULL;
+
+    ok &= expect(memory.map(kStackBase, 0x1000U,
+                            cpu::MemoryPermissions64{true, true, false}),
+                 "maps a guest stack for API dispatch");
+    const auto installed = runtime::registerCoreWin32Apis64(
+        registry, dispatcher, memory, environment, kThunkBase);
+    ok &= expect(installed.success &&
+                     installed.apiCount == runtime::kCoreWin32Api64Count &&
+                     dispatcher.hasHandler(kThunkBase),
+                 "installs the initial x64 kernel32 API thunk set");
+
+    pe::ImportedSymbol tickSymbol{};
+    tickSymbol.name = "GetTickCount64";
+    const auto tick = registry.resolve("kernel32.dll", tickSymbol);
+    const auto tickBase = registry.resolve("kernelbase.dll", tickSymbol);
+    ok &= expect(tick.status == runtime::ApiLookupStatus::found &&
+                     tick.guestAddress == kThunkBase + 3U * 16U &&
+                     tickBase.guestAddress == tick.guestAddress,
+                 "publishes the same API address through kernel32 and kernelbase");
+
+    runtime::Win32ApiInstallResult64 duplicate{};
+    duplicate = runtime::registerCoreWin32Apis64(
+        registry, dispatcher, memory, environment, kThunkBase);
+    ok &= expect(!duplicate.success,
+                 "rejects duplicate x64 API thunk registration");
+
+    cpu::CpuState64 state{};
+    constexpr std::uint64_t kRsp = kStackBase + 0x100U;
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes an API return sentinel");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    const auto setLastError = registry.resolve(
+        "kernel32.dll", pe::ImportedSymbol{.name = "SetLastError"});
+    setReg(state, cpu::Register64::rcx, 123U);
+    const auto setResult = dispatcher.dispatch(
+        setLastError.guestAddress, state, memory, kExitAddress);
+    ok &= expect(setResult.success && environment.lastError() == 123U &&
+                     state.rip == kExitAddress &&
+                     reg(state, cpu::Register64::rsp) == kRsp + 8U,
+                 "dispatches SetLastError with the Windows x64 RCX argument");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "restores the API return sentinel");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    const auto getLastError = registry.resolve(
+        "kernel32.dll", pe::ImportedSymbol{.name = "GetLastError"});
+    const auto getResult = dispatcher.dispatch(
+        getLastError.guestAddress, state, memory, kExitAddress);
+    ok &= expect(getResult.success && reg(state, cpu::Register64::rax) == 123U,
+                 "returns the thread error value in RAX");
+
+    constexpr std::uint64_t kOutput = kStackBase + 0x300U;
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "restores the API return sentinel for counter query");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, kOutput);
+    const auto queryCounter = registry.resolve(
+        "kernel32.dll", pe::ImportedSymbol{.name = "QueryPerformanceCounter"});
+    const auto counterResult = dispatcher.dispatch(
+        queryCounter.guestAddress, state, memory, kExitAddress);
+    std::uint64_t counter = 0U;
+    ok &= expect(counterResult.success &&
+                     reg(state, cpu::Register64::rax) == 1U &&
+                     memory.read64(kOutput, counter) && counter > 0U,
+                 "writes QueryPerformanceCounter output through the guest pointer");
+
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
