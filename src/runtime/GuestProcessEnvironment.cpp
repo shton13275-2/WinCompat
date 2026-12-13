@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestProcessEnvironment.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -30,6 +31,38 @@ bool validPageAddress(std::uint32_t address) noexcept {
         end <= static_cast<std::uint64_t>(
             std::numeric_limits<std::uint32_t>::max()) + 1ULL;
 }
+
+bool environmentNameEqual(
+    std::string_view left,
+    std::string_view right) noexcept {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t index = 0U; index < left.size(); ++index) {
+        if (std::tolower(static_cast<unsigned char>(left[index])) !=
+            std::tolower(static_cast<unsigned char>(right[index]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool environmentNameLess(
+    std::string_view left,
+    std::string_view right) noexcept {
+    const auto common = std::min(left.size(), right.size());
+    for (std::size_t index = 0U; index < common; ++index) {
+        const auto leftByte = std::tolower(
+            static_cast<unsigned char>(left[index]));
+        const auto rightByte = std::tolower(
+            static_cast<unsigned char>(right[index]));
+        if (leftByte != rightByte) {
+            return leftByte < rightByte;
+        }
+    }
+    return left.size() < right.size();
+}
+
 
 void store16(std::span<std::uint8_t> bytes,
              std::size_t offset,
@@ -192,6 +225,7 @@ std::string deriveCurrentDirectory(std::string_view imagePath) {
 
 bool buildProcessParametersPage(
     std::uint32_t guestPageBase,
+    std::uint32_t environmentAddress,
     std::string_view imagePath,
     std::string_view commandLine,
     std::string_view currentDirectory,
@@ -225,18 +259,12 @@ bool buildProcessParametersPage(
     const auto processParametersLength = cursor;
 
     // An empty Windows environment block consists of two UTF-16 NULs.
-    cursor = (cursor + 1U) & ~1U;
-    if (static_cast<std::uint64_t>(cursor) + 4U > page.size()) {
-        return false;
-    }
-    const auto environmentAddress =
-        static_cast<std::uint64_t>(guestPageBase) + cursor;
-    if (environmentAddress > std::numeric_limits<std::uint32_t>::max()) {
+    if (!validPageAddress(environmentAddress)) {
         return false;
     }
     store32(
         page, kGuestProcessParameters32EnvironmentOffset,
-        static_cast<std::uint32_t>(environmentAddress));
+        environmentAddress);
     store32(
         page, kGuestProcessParameters32MaximumLengthOffset,
         kGuestEnvironmentPageSize32);
@@ -466,6 +494,11 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
             loaderDataAddress_ = 0U;
             loaderDataInitialized_ = false;
         }
+        if (environmentMapped_) {
+            static_cast<void>(memory_->unmap(
+                options_.environmentAddress, kGuestEnvironmentPageSize32));
+            environmentMapped_ = false;
+        }
         if (commandLineAnsiMapped_) {
             static_cast<void>(memory_->unmap(
                 options_.commandLineAnsiAddress,
@@ -493,6 +526,7 @@ void GuestProcessEnvironment32::releaseMappings() noexcept {
     currentDirectoryBufferAddress_ = 0U;
     currentDirectoryBufferCapacity_ = 0U;
     processParametersUsedBytes_ = 0U;
+    environmentVariables_.clear();
     initialized_ = false;
 }
 
@@ -561,8 +595,11 @@ bool GuestProcessEnvironment32::initialize(
         !validPageAddress(options_.pebAddress) ||
         !validPageAddress(options_.primaryTebAddress) ||
         !validPageAddress(options_.processParametersAddress) ||
+        !validPageAddress(options_.environmentAddress) ||
         !validPageAddress(options_.commandLineAnsiAddress) ||
         !validPageAddress(options_.loaderDataAddress) ||
+        static_cast<std::uint64_t>(options_.environmentAddress) +
+                kGuestEnvironmentPageSize32 > options_.commandLineAnsiAddress ||
         static_cast<std::uint64_t>(options_.commandLineAnsiAddress) +
                 kGuestEnvironmentPageSize32 > options_.loaderDataAddress ||
         options_.pebAddress == options_.primaryTebAddress ||
@@ -571,8 +608,13 @@ bool GuestProcessEnvironment32::initialize(
         options_.primaryTebAddress == options_.processParametersAddress ||
         options_.primaryTebAddress == options_.commandLineAnsiAddress ||
         options_.processParametersAddress == options_.commandLineAnsiAddress ||
+        options_.environmentAddress == options_.pebAddress ||
+        options_.environmentAddress == options_.primaryTebAddress ||
+        options_.environmentAddress == options_.processParametersAddress ||
+        options_.environmentAddress == options_.commandLineAnsiAddress ||
         (processHeapAddress != 0U &&
-            options_.commandLineAnsiAddress == processHeapAddress)) {
+            (options_.environmentAddress == processHeapAddress ||
+             options_.commandLineAnsiAddress == processHeapAddress))) {
         error = kErrorInvalidParameter;
         error_ = "The guest PEB/TEB/process-parameters configuration is invalid";
         return false;
@@ -584,8 +626,8 @@ bool GuestProcessEnvironment32::initialize(
     std::uint32_t processParametersUsedBytes = 0U;
     try {
         if (!buildProcessParametersPage(
-                options_.processParametersAddress, imagePath,
-                effectiveCommandLine, effectiveCurrentDirectory,
+                options_.processParametersAddress, options_.environmentAddress,
+                imagePath, effectiveCommandLine, effectiveCurrentDirectory,
                 parameterPage, currentDirectoryBufferAddress,
                 currentDirectoryBufferCapacity, processParametersUsedBytes)) {
             error = kErrorInvalidParameter;
@@ -632,6 +674,23 @@ bool GuestProcessEnvironment32::initialize(
         return false;
     }
     processParametersMapped_ = true;
+
+    if (!memory_->map(
+            options_.environmentAddress, kGuestEnvironmentPageSize32,
+            cpu::MemoryPermissions{true, true, false})) {
+        releaseMappings();
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not map the process environment block";
+        return false;
+    }
+    environmentMapped_ = true;
+    if (!memory_->write8(options_.environmentAddress, 0U) ||
+        !memory_->write8(options_.environmentAddress + 1U, 0U)) {
+        releaseMappings();
+        error = kErrorNoAccess;
+        error_ = "Could not initialize the process environment block";
+        return false;
+    }
 
     if (commandLine_.size() >= kGuestEnvironmentPageSize32 ||
         !memory_->map(
@@ -1207,6 +1266,125 @@ std::uint32_t GuestProcessEnvironment32::commandLineAnsiAddress() const noexcept
     return initialized_ && commandLineAnsiMapped_
         ? options_.commandLineAnsiAddress
         : 0U;
+}
+
+std::uint32_t GuestProcessEnvironment32::environmentAddress() const noexcept {
+    return initialized_ && environmentMapped_
+        ? options_.environmentAddress
+        : 0U;
+}
+
+bool GuestProcessEnvironment32::getEnvironmentVariable(
+    std::string_view name,
+    std::string& value) const {
+    if (!initialized_ || name.empty()) {
+        return false;
+    }
+    const auto found = std::find_if(
+        environmentVariables_.begin(), environmentVariables_.end(),
+        [name](const auto& entry) {
+            return environmentNameEqual(entry.first, name);
+        });
+    if (found == environmentVariables_.end()) {
+        return false;
+    }
+    try {
+        value = found->second;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool GuestProcessEnvironment32::setEnvironmentVariable(
+    std::string_view name,
+    std::optional<std::string_view> value,
+    std::uint32_t& error) {
+    error = 0U;
+    if (!initialized_ || memory_ == nullptr || !environmentMapped_ ||
+        name.empty() || name.size() > kMaximumInputUtf8Bytes ||
+        name.find('=') != std::string_view::npos ||
+        name.find('\0') != std::string_view::npos ||
+        (value.has_value() &&
+         value->size() > kMaximumInputUtf8Bytes)) {
+        error = kErrorInvalidParameter;
+        error_ = "The environment-variable name or value is invalid";
+        return false;
+    }
+
+    std::vector<std::pair<std::string, std::string>> updated;
+    std::vector<std::uint8_t> block;
+    try {
+        updated = environmentVariables_;
+        const auto found = std::find_if(
+            updated.begin(), updated.end(),
+            [name](const auto& entry) {
+                return environmentNameEqual(entry.first, name);
+            });
+        if (value.has_value()) {
+            if (found == updated.end()) {
+                updated.emplace_back(std::string(name), std::string(*value));
+            } else {
+                found->second.assign(value->begin(), value->end());
+            }
+        } else if (found != updated.end()) {
+            updated.erase(found);
+        }
+
+        std::sort(
+            updated.begin(), updated.end(),
+            [](const auto& left, const auto& right) {
+                return environmentNameLess(left.first, right.first);
+            });
+        block.reserve(kGuestEnvironmentPageSize32);
+        for (const auto& entry : updated) {
+            std::vector<std::uint8_t> encodedName;
+            std::vector<std::uint8_t> encodedValue;
+            if (!encodeUtf8ToUtf16(entry.first, encodedName) ||
+                !encodeUtf8ToUtf16(entry.second, encodedValue)) {
+                error = kErrorInvalidParameter;
+                error_ = "An environment variable is not valid UTF-8";
+                return false;
+            }
+            if (block.size() + encodedName.size() + 2U +
+                    encodedValue.size() + 2U + 2U >
+                kGuestEnvironmentPageSize32) {
+                error = kErrorNotEnoughMemory;
+                error_ = "The guest environment block exceeds its page";
+                return false;
+            }
+            block.insert(block.end(), encodedName.begin(), encodedName.end());
+            block.push_back(static_cast<std::uint8_t>('='));
+            block.push_back(0U);
+            block.insert(block.end(), encodedValue.begin(), encodedValue.end());
+            block.push_back(0U);
+            block.push_back(0U);
+        }
+        if (updated.empty()) {
+            block.push_back(0U);
+            block.push_back(0U);
+        } else {
+            block.push_back(0U);
+            block.push_back(0U);
+        }
+    } catch (...) {
+        error = kErrorNotEnoughMemory;
+        error_ = "Could not build the guest environment block";
+        return false;
+    }
+
+    std::array<std::uint8_t, kGuestEnvironmentPageSize32> page{};
+    std::copy(block.begin(), block.end(), page.begin());
+    if (!memory_->canWrite(
+            options_.environmentAddress, kGuestEnvironmentPageSize32) ||
+        !memory_->writeBytes(options_.environmentAddress, page)) {
+        error = kErrorNoAccess;
+        error_ = "Could not update the guest environment block";
+        return false;
+    }
+    environmentVariables_.swap(updated);
+    error_.clear();
+    return true;
 }
 
 const std::string& GuestProcessEnvironment32::error() const noexcept {

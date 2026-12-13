@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 40U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 44U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -295,6 +295,145 @@ int main() {
                      memory.read8(filePartAddress, unicodeFilePartFirstByte) &&
                      unicodeFilePartFirstByte == 0xC6U,
                  "computes the UTF-16 file-part pointer in code units");
+
+    const auto getEnvironmentVariableA =
+        resolve(registry, "kernel32.dll", "GetEnvironmentVariableA");
+    const auto getEnvironmentVariableW =
+        resolve(registry, "kernel32.dll", "GetEnvironmentVariableW");
+    const auto setEnvironmentVariableA =
+        resolve(registry, "kernel32.dll", "SetEnvironmentVariableA");
+    const auto setEnvironmentVariableW =
+        resolve(registry, "kernel32.dll", "SetEnvironmentVariableW");
+    const char tempNameA[] = "TEMP";
+    const char tempValueA[] = "C:\\Temp";
+    ok &= expect(getEnvironmentVariableA != 0U &&
+                     getEnvironmentVariableW != 0U &&
+                     setEnvironmentVariableA != 0U &&
+                     setEnvironmentVariableW != 0U &&
+                     memory.writeBytes(
+                         kPath,
+                         std::span<const std::uint8_t>(
+                             reinterpret_cast<const std::uint8_t*>(tempNameA),
+                             sizeof(tempNameA))) &&
+                     memory.writeBytes(
+                         kData + 0x600U,
+                         std::span<const std::uint8_t>(
+                             reinterpret_cast<const std::uint8_t*>(tempValueA),
+                             sizeof(tempValueA))),
+                 "registers environment-variable APIs and writes ANSI values");
+    auto environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, kData + 0x600U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA stores a process variable");
+
+    const char tempNameLowerA[] = "temp";
+    ok &= expect(memory.writeBytes(
+                     kPath,
+                     std::span<const std::uint8_t>(
+                         reinterpret_cast<const std::uint8_t*>(tempNameLowerA),
+                         sizeof(tempNameLowerA))),
+                 "writes a case-variant environment variable name");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 32U});
+    std::array<std::uint8_t, 8U> tempValueRead{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 7U &&
+                     memory.readBytes(kData + 0x700U, tempValueRead) &&
+                     std::string(tempValueRead.begin(), tempValueRead.end() - 1) ==
+                         "C:\\Temp" &&
+                     tempValueRead.back() == 0U,
+                 "GetEnvironmentVariableA performs case-insensitive lookup");
+
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 4U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 8U,
+                 "reports required ANSI environment buffer size");
+
+    const char16_t unicodeNameW[] = u"UNICODE_TEST";
+    const char16_t unicodeValueW[] = u"日本語";
+    const char16_t unicodeNameLowerW[] = u"unicode_test";
+    const auto writeWideTestString = [&memory](
+        std::uint32_t address, const char16_t* value, std::size_t count) {
+        for (std::size_t index = 0U; index < count; ++index) {
+            const auto unit = static_cast<std::uint16_t>(value[index]);
+            if (!memory.write8(
+                    address + static_cast<std::uint32_t>(index * 2U),
+                    static_cast<std::uint8_t>(unit & 0xFFU)) ||
+                !memory.write8(
+                    address + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    ok &= expect(
+        writeWideTestString(
+            kUnicodePath, unicodeNameW,
+            sizeof(unicodeNameW) / sizeof(unicodeNameW[0])) &&
+            writeWideTestString(
+                kDirectoryPath, unicodeValueW,
+                sizeof(unicodeValueW) / sizeof(unicodeValueW[0])),
+        "writes UTF-16 environment variable name and value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableW,
+        {kUnicodePath, kDirectoryPath});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableW stores a Unicode value");
+    ok &= expect(
+        writeWideTestString(
+            kUnicodePath, unicodeNameLowerW,
+            sizeof(unicodeNameLowerW) / sizeof(unicodeNameLowerW[0])),
+        "writes a lowercase UTF-16 environment variable name");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableW,
+        {kUnicodePath, kData + 0x800U, 8U});
+    std::array<std::uint8_t, 8U> unicodeValueRead{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 3U &&
+                     memory.readBytes(kData + 0x800U, unicodeValueRead) &&
+                     unicodeValueRead[0U] == 0xE5U &&
+                     unicodeValueRead[1U] == 0x65U &&
+                     unicodeValueRead[2U] == 0x2CU &&
+                     unicodeValueRead[3U] == 0x67U &&
+                     unicodeValueRead[4U] == 0x9EU &&
+                     unicodeValueRead[5U] == 0x8A &&
+                     unicodeValueRead[6U] == 0U &&
+                     unicodeValueRead[7U] == 0U,
+                 "GetEnvironmentVariableW returns UTF-16 values");
+
+    std::uint32_t environmentBlockPointer = 0U;
+    std::uint8_t environmentBlockFirstByte = 0U;
+    ok &= expect(
+        memory.read32(
+            processEnvironment.processParametersAddress() +
+                runtime::kGuestProcessParameters32EnvironmentOffset,
+            environmentBlockPointer) &&
+            environmentBlockPointer == processEnvironment.environmentAddress() &&
+            memory.canRead(environmentBlockPointer, 4U) &&
+            memory.read8(environmentBlockPointer, environmentBlockFirstByte) &&
+            environmentBlockFirstByte == static_cast<std::uint8_t>('T'),
+        "PEB process parameters reference the live sorted environment block");
+
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, 0U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA removes a variable when value is null");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 32U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == 203U,
+                 "reports a missing environment variable");
 
     const auto setCurrentDirectoryW =
         resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");

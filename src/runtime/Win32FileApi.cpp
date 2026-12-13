@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <map>
 #include <string>
 #include <utility>
@@ -30,6 +31,7 @@ constexpr std::uint32_t kThunkBytes =
 constexpr std::uint32_t kAllowedAccess = kGenericRead | kGenericWrite;
 constexpr std::uint32_t kMaximumPathLength = 260U;
 constexpr std::uint32_t kErrorDirectory = 267U;
+constexpr std::uint32_t kErrorEnvironmentVariableNotFound = 203U;
 constexpr std::size_t kMaximumUtf8PathBytes =
     static_cast<std::size_t>(kMaximumPathLength) * 4U;
 
@@ -297,6 +299,47 @@ bool buildFullPath(
         output.clear();
         return false;
     }
+}
+
+bool readGuestAnsiStringAllowEmpty(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value) {
+    if (address == 0U) {
+        return false;
+    }
+    std::uint8_t first = 0U;
+    if (!memory.read8(address, first)) {
+        return false;
+    }
+    if (first == 0U) {
+        value.clear();
+        return true;
+    }
+    return readGuestAnsiString(memory, address, value);
+}
+
+bool readGuestWideStringAllowEmpty(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value) {
+    if (address == 0U) {
+        return false;
+    }
+    if (address == std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    std::uint8_t low = 0U;
+    std::uint8_t high = 0U;
+    if (!memory.read8(address, low) ||
+        !memory.read8(address + 1U, high)) {
+        return false;
+    }
+    if (low == 0U && high == 0U) {
+        value.clear();
+        return true;
+    }
+    return readGuestWideString(memory, address, value);
 }
 
 bool encodeUtf8ToUtf16(std::string_view input,
@@ -1835,6 +1878,8 @@ Win32ApiInstallResult registerFileWin32Apis(
         "GetCurrentDirectoryA", "GetCurrentDirectoryW",
         "SetCurrentDirectoryA", "SetCurrentDirectoryW",
         "GetFullPathNameA", "GetFullPathNameW",
+        "GetEnvironmentVariableA", "GetEnvironmentVariableW",
+        "SetEnvironmentVariableA", "SetEnvironmentVariableW",
         "GetCommandLineA", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
@@ -2907,6 +2952,168 @@ Win32ApiInstallResult registerFileWin32Apis(
     const auto getFullPathNameA = makeGetFullPathName(false);
     const auto getFullPathNameW = makeGetFullPathName(true);
 
+    const auto makeGetEnvironmentVariable =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t nameAddress = 0U;
+                std::uint32_t outputAddress = 0U;
+                std::uint32_t capacity = 0U;
+                if (!readArgument(guestMemory, stack, 0U, nameAddress) ||
+                    !readArgument(guestMemory, stack, 1U, outputAddress) ||
+                    !readArgument(guestMemory, stack, 2U, capacity)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string name;
+                const bool nameRead = wide
+                    ? readGuestWideString(guestMemory, nameAddress, name)
+                    : readGuestAnsiString(guestMemory, nameAddress, name);
+                if (!nameRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string value;
+                if (!processEnvironment->getEnvironmentVariable(name, value)) {
+                    environment.setLastError(kErrorEnvironmentVariableNotFound);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (value.empty()) {
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint8_t> outputBytes;
+                std::uint32_t required = 0U;
+                try {
+                    if (wide) {
+                        std::vector<std::uint16_t> utf16;
+                        if (!encodeUtf8ToUtf16(value, utf16) ||
+                            utf16.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorNoUnicodeTranslation);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(utf16.size() + 1U);
+                        outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
+                        for (const auto unit : utf16) {
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit >> 8U));
+                        }
+                        outputBytes.push_back(0U);
+                        outputBytes.push_back(0U);
+                    } else {
+                        if (value.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorFilenameExcedRange);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(value.size() + 1U);
+                        outputBytes.assign(value.begin(), value.end());
+                        outputBytes.push_back(0U);
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                if (capacity < required) {
+                    setEax(state, required);
+                    return true;
+                }
+                if (outputAddress == 0U ||
+                    !guestMemory.canWrite(outputAddress, outputBytes.size()) ||
+                    !guestMemory.writeBytes(outputAddress, outputBytes)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required - 1U);
+                return true;
+            };
+        };
+    const auto getEnvironmentVariableA =
+        makeGetEnvironmentVariable(false);
+    const auto getEnvironmentVariableW =
+        makeGetEnvironmentVariable(true);
+
+    const auto makeSetEnvironmentVariable =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t nameAddress = 0U;
+                std::uint32_t valueAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, nameAddress) ||
+                    !readArgument(guestMemory, stack, 1U, valueAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string name;
+                const bool nameRead = wide
+                    ? readGuestWideString(guestMemory, nameAddress, name)
+                    : readGuestAnsiString(guestMemory, nameAddress, name);
+                if (!nameRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::optional<std::string> value;
+                if (valueAddress != 0U) {
+                    std::string decodedValue;
+                    const bool valueRead = wide
+                        ? readGuestWideStringAllowEmpty(
+                            guestMemory, valueAddress, decodedValue)
+                        : readGuestAnsiStringAllowEmpty(
+                            guestMemory, valueAddress, decodedValue);
+                    if (!valueRead) {
+                        environment.setLastError(kWin32ErrorInvalidParameter);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                    value = std::move(decodedValue);
+                }
+
+                std::uint32_t error = 0U;
+                if (!processEnvironment->setEnvironmentVariable(
+                        name,
+                        value.has_value()
+                            ? std::optional<std::string_view>(*value)
+                            : std::nullopt,
+                        error)) {
+                    environment.setLastError(error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto setEnvironmentVariableA =
+        makeSetEnvironmentVariable(false);
+    const auto setEnvironmentVariableW =
+        makeSetEnvironmentVariable(true);
+
     const auto makeSetCurrentDirectory =
         [&fileSystem, processEnvironment, &environment](bool wide) {
             return [&fileSystem, processEnvironment, &environment, wide](
@@ -3030,6 +3237,10 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"SetCurrentDirectoryW", 4U, setCurrentDirectoryW},
         {"GetFullPathNameA", 16U, getFullPathNameA},
         {"GetFullPathNameW", 16U, getFullPathNameW},
+        {"GetEnvironmentVariableA", 12U, getEnvironmentVariableA},
+        {"GetEnvironmentVariableW", 12U, getEnvironmentVariableW},
+        {"SetEnvironmentVariableA", 8U, setEnvironmentVariableA},
+        {"SetEnvironmentVariableW", 8U, setEnvironmentVariableW},
         {"GetCommandLineA", 0U, getCommandLineA},
         {"GetCommandLineW", 0U, getCommandLineW}
     }};
