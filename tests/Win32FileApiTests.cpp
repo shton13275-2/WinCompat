@@ -164,7 +164,7 @@ int main() {
                      memory.readBytes(kData + 0x100U, currentDirectoryWideBytes) &&
                      currentDirectoryWideBytes[0] == 'C' &&
                      currentDirectoryWideBytes[2] == ':' &&
-                     currentDirectoryWideBytes[4] == '\\\\' &&
+                     currentDirectoryWideBytes[4] == 0x5CU &&
                      currentDirectoryWideBytes[12] == 0U &&
                      currentDirectoryWideBytes[13] == 0U,
                  "returns the guest current directory as UTF-16");
