@@ -36,7 +36,8 @@ public:
     [[nodiscard]] ApiDispatchResult64 dispatch(
         std::uint64_t guestAddress,
         cpu::CpuState64& state,
-        cpu::Memory64& memory) const;
+        cpu::Memory64& memory,
+        std::uint64_t exitAddress = 0U) const;
 
 private:
     std::unordered_map<std::uint64_t, GuestApiHandler64> handlers_;
