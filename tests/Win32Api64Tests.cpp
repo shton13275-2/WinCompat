@@ -67,8 +67,10 @@ int main() {
     ok &= expect(memory.write64(kRsp, kExitAddress),
                  "writes an API return sentinel");
     setReg(state, cpu::Register64::rsp, kRsp);
+    pe::ImportedSymbol setLastErrorSymbol{};
+    setLastErrorSymbol.name = "SetLastError";
     const auto setLastError = registry.resolve(
-        "kernel32.dll", pe::ImportedSymbol{.name = "SetLastError"});
+        "kernel32.dll", setLastErrorSymbol);
     setReg(state, cpu::Register64::rcx, 123U);
     const auto setResult = dispatcher.dispatch(
         setLastError.guestAddress, state, memory, kExitAddress);
@@ -81,8 +83,10 @@ int main() {
     ok &= expect(memory.write64(kRsp, kExitAddress),
                  "restores the API return sentinel");
     setReg(state, cpu::Register64::rsp, kRsp);
+    pe::ImportedSymbol getLastErrorSymbol{};
+    getLastErrorSymbol.name = "GetLastError";
     const auto getLastError = registry.resolve(
-        "kernel32.dll", pe::ImportedSymbol{.name = "GetLastError"});
+        "kernel32.dll", getLastErrorSymbol);
     const auto getResult = dispatcher.dispatch(
         getLastError.guestAddress, state, memory, kExitAddress);
     ok &= expect(getResult.success && reg(state, cpu::Register64::rax) == 123U,
@@ -94,8 +98,10 @@ int main() {
                  "restores the API return sentinel for counter query");
     setReg(state, cpu::Register64::rsp, kRsp);
     setReg(state, cpu::Register64::rcx, kOutput);
+    pe::ImportedSymbol queryCounterSymbol{};
+    queryCounterSymbol.name = "QueryPerformanceCounter";
     const auto queryCounter = registry.resolve(
-        "kernel32.dll", pe::ImportedSymbol{.name = "QueryPerformanceCounter"});
+        "kernel32.dll", queryCounterSymbol);
     const auto counterResult = dispatcher.dispatch(
         queryCounter.guestAddress, state, memory, kExitAddress);
     std::uint64_t counter = 0U;
