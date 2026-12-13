@@ -198,10 +198,10 @@ bool buildFullPath(
                 currentDirectory[1U] == ':' &&
                 std::tolower(static_cast<unsigned char>(currentDirectory[0U])) ==
                     std::tolower(static_cast<unsigned char>(combined[0U]))) {
-                combined = std::string(currentDirectory) + "\\\\" +
+                combined = std::string(currentDirectory) + "\\" +
                     combined.substr(2U);
             } else {
-                combined = combined.substr(0U, 2U) + "\\\\" +
+                combined = combined.substr(0U, 2U) + "\\" +
                     combined.substr(2U);
             }
         } else if (!driveAbsolute && !uncAbsolute && rooted) {
@@ -213,7 +213,7 @@ bool buildFullPath(
                 return false;
             }
         } else if (!driveAbsolute && !uncAbsolute) {
-            combined = std::string(currentDirectory) + "\\\\" + combined;
+            combined = std::string(currentDirectory) + "\\" + combined;
         }
 
         std::string root;
@@ -247,7 +247,7 @@ bool buildFullPath(
             if (uncRoot.size() != 2U) {
                 return false;
             }
-            root = "\\\\\\\\" + uncRoot[0U] + "\\\\" + uncRoot[1U] + "\\\\";
+            root = "\\" + uncRoot[0U] + "\\" + uncRoot[1U] + "\\";
         } else {
             return false;
         }
