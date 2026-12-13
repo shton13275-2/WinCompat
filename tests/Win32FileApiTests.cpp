@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/Win32MemoryApi.hpp"
 
 #include <array>
@@ -107,6 +108,13 @@ int main() {
     runtime::Win32ApiEnvironment environment(11U, 22U);
     runtime::GuestMemoryManager memoryManager(memory);
     runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+    runtime::GuestProcessEnvironment32 processEnvironment(memory, {});
+    std::uint32_t processEnvironmentError = 0U;
+    ok &= expect(processEnvironment.initialize(
+                     0x4000U, 11U, 22U, stack,
+                     "C:\\app\\demo.exe", "C:\\app\\demo.exe",
+                     "C:\\app", processEnvironmentError),
+                 "initializes guest process paths for directory APIs");
 
     ok &= expect(stack.valid(), "creates the guest stack");
     ok &= expect(prepareGuest(memory), "maps guest code, IAT and file buffers");
@@ -116,13 +124,72 @@ int main() {
     const auto memoryApis = runtime::registerMemoryWin32Apis(
         registry, dispatcher, memory, environment, memoryManager, kMemoryThunk);
     const auto fileApis = runtime::registerFileWin32Apis(
-        registry, dispatcher, memory, environment, fileSystem, kFileThunk);
+        registry, dispatcher, memory, environment, fileSystem, kFileThunk,
+        nullptr, nullptr, nullptr, &processEnvironment);
     ok &= expect(core.success && core.apiCount == 10U,
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 32U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 35U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
+
+    const auto getCurrentDirectoryA =
+        resolve(registry, "kernel32.dll", "GetCurrentDirectoryA");
+    ok &= expect(getCurrentDirectoryA != 0U,
+                 "registers GetCurrentDirectoryA");
+    auto currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryA, {32U, kData});
+    std::array<std::uint8_t, 8U> currentDirectoryBytes{};
+    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData, currentDirectoryBytes) &&
+                     std::string(currentDirectoryBytes.begin(),
+                                 currentDirectoryBytes.begin() + 6) == "C:\\app",
+                 "returns the guest current directory in an ANSI buffer");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryA, {3U, kData});
+    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
+                 "reports required ANSI buffer size including terminator");
+
+    const auto getCurrentDirectoryW =
+        resolve(registry, "kernel32.dll", "GetCurrentDirectoryW");
+    ok &= expect(getCurrentDirectoryW != 0U,
+                 "registers GetCurrentDirectoryW");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {32U, kData + 0x100U});
+    std::array<std::uint8_t, 14U> currentDirectoryWideBytes{};
+    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData + 0x100U, currentDirectoryWideBytes) &&
+                     currentDirectoryWideBytes[0] == 'C' &&
+                     currentDirectoryWideBytes[2] == ':' &&
+                     currentDirectoryWideBytes[4] == 0x5CU &&
+                     currentDirectoryWideBytes[12] == 0U &&
+                     currentDirectoryWideBytes[13] == 0U,
+                 "returns the guest current directory as UTF-16");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {6U, kData + 0x100U});
+    ok &= expect(currentDirectoryResult.reason == cpu::StopReason::halted &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
+                 "reports required UTF-16 buffer size including terminator");
+
+    const auto getCommandLineW =
+        resolve(registry, "kernel32.dll", "GetCommandLineW");
+    const auto commandLineResult = invoke(
+        memory, stack, dispatcher, getCommandLineW);
+    std::uint8_t commandLineFirstByte = 0U;
+    std::uint8_t commandLineSecondByte = 0xFFU;
+    ok &= expect(getCommandLineW != 0U &&
+                     commandLineResult.reason == cpu::StopReason::halted &&
+                     reg(commandLineResult.state, cpu::Register32::eax) != 0U &&
+                     memory.read8(reg(commandLineResult.state, cpu::Register32::eax),
+                                  commandLineFirstByte) &&
+                     memory.read8(reg(commandLineResult.state, cpu::Register32::eax) + 1U,
+                                  commandLineSecondByte) &&
+                     commandLineFirstByte == static_cast<std::uint8_t>('C') &&
+                     commandLineSecondByte == 0U,
+                 "returns the process command line buffer as UTF-16");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");

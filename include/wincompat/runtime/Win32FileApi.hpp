@@ -17,6 +17,7 @@ namespace wincompat::runtime {
 class GuestThreadScheduler32;
 class GuestSyncObjectManager;
 class GuestProcessManager32;
+class GuestProcessEnvironment32;
 
 inline constexpr std::uint32_t kGenericRead = 0x80000000U;
 inline constexpr std::uint32_t kGenericWrite = 0x40000000U;
@@ -59,7 +60,7 @@ inline constexpr std::uint32_t kErrorFilenameExcedRange = 206U;
 inline constexpr std::uint32_t kErrorNoAccess = 998U;
 inline constexpr std::uint32_t kFileTypeUnknown = 0U;
 inline constexpr std::uint32_t kFileTypeDisk = 1U;
-inline constexpr std::size_t kFileWin32ApiCount = 32U;
+inline constexpr std::size_t kFileWin32ApiCount = 35U;
 
 struct VirtualFileEntry {
     std::string name;
@@ -270,6 +271,7 @@ private:
     std::uint32_t thunkBase,
     GuestThreadScheduler32* threadScheduler = nullptr,
     GuestSyncObjectManager* syncObjects = nullptr,
-    GuestProcessManager32* processManager = nullptr);
+    GuestProcessManager32* processManager = nullptr,
+    GuestProcessEnvironment32* processEnvironment = nullptr);
 
 } // namespace wincompat::runtime
