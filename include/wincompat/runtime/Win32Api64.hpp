@@ -1,0 +1,54 @@
+#pragma once
+
+#include "wincompat/cpu/Memory64.hpp"
+#include "wincompat/runtime/ApiRegistry.hpp"
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace wincompat::runtime {
+
+inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
+inline constexpr std::size_t kCoreWin32Api64Count = 9U;
+
+class Win32ApiEnvironment64 {
+public:
+    explicit Win32ApiEnvironment64(std::uint32_t processId = 1U,
+                                   std::uint32_t threadId = 1U) noexcept;
+
+    [[nodiscard]] std::uint32_t lastError() const noexcept;
+    void setLastError(std::uint32_t value) noexcept;
+    [[nodiscard]] std::uint32_t processId() const noexcept;
+    [[nodiscard]] std::uint32_t threadId() const noexcept;
+    void setThreadId(std::uint32_t value) noexcept;
+    [[nodiscard]] std::uint64_t elapsedMilliseconds() const noexcept;
+    [[nodiscard]] std::uint64_t queryPerformanceTicks() const noexcept;
+    [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
+
+private:
+    std::uint32_t lastError_{0U};
+    std::uint32_t processId_{1U};
+    std::uint32_t threadId_{1U};
+    std::chrono::steady_clock::time_point startTime_;
+};
+
+struct Win32ApiInstallResult64 {
+    bool success{false};
+    std::string error;
+    std::size_t apiCount{0U};
+    std::uint64_t thunkBase{0U};
+};
+
+// Installs a bounded initial x64 kernel32/kernelbase API surface.
+// Thunks use UD2 as a fail-closed instruction and are dispatched by address.
+[[nodiscard]] Win32ApiInstallResult64 registerCoreWin32Apis64(
+    ApiRegistry& registry,
+    GuestApiDispatcher64& dispatcher,
+    cpu::Memory64& memory,
+    Win32ApiEnvironment64& environment,
+    std::uint64_t thunkBase);
+
+} // namespace wincompat::runtime
