@@ -2862,7 +2862,7 @@ Win32ApiInstallResult registerFileWin32Apis(
                         outputBytes.push_back(0U);
                     }
                 } catch (...) {
-                    environment.setLastError(kErrorNotEnoughMemory);
+                    environment.setLastError(8U);
                     setEax(state, 0U);
                     return true;
                 }
