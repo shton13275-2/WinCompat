@@ -101,7 +101,7 @@ cpu::ExecutionResult invoke(
 
 int main() {
     bool ok = true;
-    cpu::Memory32 memory(32768U);
+    cpu::Memory32 memory(65536U);
     cpu::Stack32 stack(memory, kStackBase, kStackSize);
     runtime::ApiRegistry registry;
     runtime::GuestApiDispatcher dispatcher;
