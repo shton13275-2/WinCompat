@@ -86,7 +86,7 @@ int main() {
                  "marks the process runtime initialized");
     ok &= expect(firstRuntime.registeredApiCount() ==
                      wincompat::runtime::kProcessRuntimeApiCount32 &&
-                     firstRuntime.registeredApiCount() == 105U,
+                     firstRuntime.registeredApiCount() == 107U,
                  "registers all 105 currently implemented Win32 APIs");
     ok &= expect(firstRuntime.threadScheduler().valid(),
                  "creates a process-local child-thread scheduler");
@@ -106,7 +106,7 @@ int main() {
     }
 
     ok &= expect(firstRuntime.initialize() &&
-                     firstRuntime.registeredApiCount() == 105U,
+                     firstRuntime.registeredApiCount() == 107U,
                  "makes successful initialization idempotent");
     firstRuntime.environment().setLastError(1234U);
     ok &= expect(firstRuntime.environment().lastError() == 1234U,
