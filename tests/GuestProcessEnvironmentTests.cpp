@@ -86,22 +86,6 @@ int main() {
                 emptyEnvironmentFirst == 0U && emptyEnvironmentSecond == 0U,
             "points process parameters at a dedicated double-NUL environment block");
 
-        const std::string environmentValue = "C:\\Temp";
-        ok &= expect(
-            environment.setEnvironmentVariable(
-                "TEMP", std::string_view(environmentValue), error) &&
-                error == 0U,
-            "updates the process environment");
-        const std::array<std::uint8_t, 14U> expectedEnvironmentBytes{
-            'T', 'E', 'M', 'P', '=', 'C', ':', '\\',
-            'T', 'e', 'm', 'p', 0U, 0U};
-        std::array<std::uint8_t, 14U> actualEnvironmentBytes{};
-        ok &= expect(
-            memory.readBytes(
-                environment.environmentAddress(), actualEnvironmentBytes) &&
-                actualEnvironmentBytes == expectedEnvironmentBytes,
-            "serializes NAME=VALUE entries with one terminator and a final block terminator");
-
         std::uint32_t imageBase = 0U;
         std::uint32_t self = 0U;
         std::uint32_t processId = 0U;
@@ -308,6 +292,30 @@ int main() {
                     readU16(memory, processParameters +
                         wincompat::runtime::kGuestProcessParameters32CommandLineOffset)) == 0U,
             "stores normalized process parameters and absolute UTF-16 string pointers");
+
+        const std::string environmentValue = "C:\\Temp";
+        ok &= expect(
+            environment.setEnvironmentVariable(
+                "TEMP", std::string_view(environmentValue), error) &&
+                error == 0U,
+            "updates the process environment");
+        std::array<std::uint8_t, 28U> expectedEnvironmentBytes{};
+        for (std::size_t index = 0U; index < environmentValue.size(); ++index) {
+            expectedEnvironmentBytes[index * 2U] =
+                static_cast<std::uint8_t>(environmentValue[index]);
+        }
+        const std::string environmentEntry = "TEMP=" + environmentValue;
+        for (std::size_t index = 0U; index < environmentEntry.size(); ++index) {
+            expectedEnvironmentBytes[index * 2U] =
+                static_cast<std::uint8_t>(environmentEntry[index]);
+        }
+        std::array<std::uint8_t, 28U> actualEnvironmentBytes{};
+        ok &= expect(
+            memory.readBytes(
+                environment.environmentAddress(), actualEnvironmentBytes) &&
+                actualEnvironmentBytes == expectedEnvironmentBytes,
+            "serializes UTF-16 NAME=VALUE entries with a double-NUL block terminator");
+
         std::uint32_t debugEnvironment = 0U;
         std::uint32_t debugLength = 0U;
         std::uint32_t debugMaximum = 0U;
