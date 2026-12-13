@@ -16,7 +16,10 @@ enum class StopReason64 {
     truncatedInstruction,
     invalidState,
     invalidBranchTarget,
-    memoryFault
+    memoryFault,
+    externalCall,
+    externalBranch,
+    externalReturn
 };
 
 struct ExecutionResult64 {
@@ -30,8 +33,9 @@ struct ExecutionResult64 {
     }
 };
 
-// RIP is an offset into the supplied code buffer. The memory overload uses
-// Memory64 for guest data operands; instruction fetch remains bounded by code.
+// The span overloads use an offset RIP. The Memory64 overload also uses
+// Memory64 for data operands, while instruction fetch remains bounded by code.
+// run64FromMemory uses an absolute guest RIP and requires an executable region.
 [[nodiscard]] ExecutionResult64 run64(
     std::span<const std::uint8_t> code,
     CpuState64 initialState = {},
@@ -40,6 +44,16 @@ struct ExecutionResult64 {
 [[nodiscard]] ExecutionResult64 run64(
     std::span<const std::uint8_t> code,
     Memory64& memory,
+    CpuState64 initialState = {},
+    std::uint64_t instructionLimit = 100000U);
+
+// Executes from one contiguous executable guest-memory region. RIP and all
+// control-flow targets are absolute guest addresses. Calls, branches, and
+// returns leaving this region yield an external handoff stop reason.
+[[nodiscard]] ExecutionResult64 run64FromMemory(
+    Memory64& memory,
+    std::uint64_t codeBase,
+    std::uint64_t codeSize,
     CpuState64 initialState = {},
     std::uint64_t instructionLimit = 100000U);
 
