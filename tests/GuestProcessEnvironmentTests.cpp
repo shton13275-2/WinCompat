@@ -292,6 +292,56 @@ int main() {
                     readU16(memory, processParameters +
                         wincompat::runtime::kGuestProcessParameters32CommandLineOffset)) == 0U,
             "stores normalized process parameters and absolute UTF-16 string pointers");
+        std::uint32_t debugEnvironment = 0U;
+        std::uint32_t debugLength = 0U;
+        std::uint32_t debugMaximum = 0U;
+        std::uint32_t debugFlags = 0U;
+        std::uint32_t debugCurrent = 0U;
+        std::uint32_t debugImage = 0U;
+        std::uint32_t debugCommand = 0U;
+        std::uint32_t debugEmpty = 1U;
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
+            debugEnvironment));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32LengthOffset,
+            debugLength));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32MaximumLengthOffset,
+            debugMaximum));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32FlagsOffset,
+            debugFlags));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32CurrentDirectoryOffset +
+                wincompat::runtime::kGuestUnicodeString32BufferOffset,
+            debugCurrent));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32ImagePathOffset +
+                wincompat::runtime::kGuestUnicodeString32BufferOffset,
+            debugImage));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32CommandLineOffset +
+                wincompat::runtime::kGuestUnicodeString32BufferOffset,
+            debugCommand));
+        static_cast<void>(memory.read32(debugEnvironment, debugEmpty));
+        std::cerr << "DEBUG params=" << std::hex << processParameters
+                  << " env=" << debugEnvironment
+                  << " envGetter=" << environment.environmentAddress()
+                  << " empty=" << debugEmpty
+                  << " len=" << debugLength << " max=" << debugMaximum
+                  << " flags=" << debugFlags
+                  << " cwd=" << debugCurrent << " image=" << debugImage
+                  << " command=" << debugCommand
+                  << " imageLen=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32ImagePathOffset)
+                  << " imageMax=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32ImagePathOffset + 2U)
+                  << " commandLen=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32CommandLineOffset)
+                  << " commandMax=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32CommandLineOffset + 2U)
+                  << std::dec << '\\n';
 
         const std::array<wincompat::runtime::GuestLoaderModule32, 2U>
             loaderModules{{
