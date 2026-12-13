@@ -191,19 +191,30 @@ void updateWidthSbbFlags(CpuState64& state, std::uint64_t left,
 
 [[nodiscard]] bool relativeTarget(std::size_t next,
                                   std::int64_t displacement,
-                                  std::size_t codeSize,
+                                  std::uint64_t codeBase,
                                   std::uint64_t& target) noexcept {
     const auto candidate = static_cast<std::int64_t>(next) + displacement;
-    if (candidate < 0 ||
-        candidate > static_cast<std::int64_t>(codeSize))
+    if (candidate < 0) {
         return false;
-    target = static_cast<std::uint64_t>(candidate);
+    }
+    const auto offset = static_cast<std::uint64_t>(candidate);
+    if (offset > std::numeric_limits<std::uint64_t>::max() - codeBase) {
+        return false;
+    }
+    target = codeBase + offset;
     return true;
+}
+
+[[nodiscard]] bool isInCodeRange(std::uint64_t address,
+                                 std::uint64_t codeBase,
+                                 std::uint64_t codeSize) noexcept {
+    return address >= codeBase && address - codeBase <= codeSize;
 }
 
 [[nodiscard]] bool decodeModRm(std::span<const std::uint8_t> code,
                                std::size_t cursor, std::uint8_t rex,
                                const CpuState64& state,
+                               std::uint64_t codeBase,
                                DecodedModRm& decoded, std::string& error) {
     if (!hasRange(code, cursor, 1U)) {
         error = "Truncated ModRM byte";
@@ -278,7 +289,7 @@ void updateWidthSbbFlags(CpuState64& state, std::uint64_t left,
         displacement += static_cast<std::int32_t>(readU32(code, cursor));
         cursor += 4U;
     }
-    if (ripRelative) address = static_cast<std::uint64_t>(cursor);
+    if (ripRelative) address = codeBase + static_cast<std::uint64_t>(cursor);
     decoded.rm = Operand{false, 0U,
         address + static_cast<std::uint64_t>(displacement)};
     decoded.next = cursor;
@@ -375,18 +386,26 @@ void writeGprWidth(CpuState64& state, std::size_t reg,
 
 ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                           CpuState64 initialState,
-                          std::uint64_t instructionLimit) {
-    if (initialState.rip > static_cast<std::uint64_t>(code.size()))
+                          std::uint64_t instructionLimit,
+                          std::uint64_t codeBase) {
+    const auto codeSize = static_cast<std::uint64_t>(code.size());
+    if (codeSize > std::numeric_limits<std::uint64_t>::max() - codeBase) {
         return failure(initialState, StopReason64::invalidState, 0U,
-                       "Initial RIP is outside the code buffer");
+                       "Code region address range overflows");
+    }
+    const auto codeEnd = codeBase + codeSize;
+    if (initialState.rip < codeBase || initialState.rip > codeEnd) {
+        return failure(initialState, StopReason64::invalidState, 0U,
+                       "Initial RIP is outside the code region");
+    }
     auto state = initialState;
     state.rflags |= flags64::reserved;
     std::uint64_t executed = 0U;
-    while (state.rip < static_cast<std::uint64_t>(code.size())) {
+    while (state.rip < codeEnd) {
         if (executed >= instructionLimit)
             return failure(state, StopReason64::instructionLimit, executed,
                            "Instruction budget exhausted");
-        auto cursor = static_cast<std::size_t>(state.rip);
+        auto cursor = static_cast<std::size_t>(state.rip - codeBase);
         bool hasRex = false;
         std::uint8_t rex = 0U;
         bool operandSize16 = false;
@@ -426,18 +445,18 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 if (conditionMet(static_cast<std::uint8_t>(secondOpcode & 0x0FU),
                                  state.rflags)) {
                     std::uint64_t target = 0U;
-                    if (!relativeTarget(next, displacement, code.size(), target))
+                    if (!relativeTarget(next, displacement, codeBase, target))
                         return failure(state, StopReason64::invalidBranchTarget,
                                        executed, "Near conditional branch target is outside code");
                     state.rip = target;
                 } else {
-                    state.rip = static_cast<std::uint64_t>(next);
+                    state.rip = codeBase + static_cast<std::uint64_t>(next);
                 }
             } else if (secondOpcode == 0xB6U || secondOpcode == 0xB7U ||
                        secondOpcode == 0xBEU || secondOpcode == 0xBFU) {
             DecodedModRm decoded{};
             std::string decodeError;
-            if (!decodeModRm(code, cursor, rex, state, decoded, decodeError))
+            if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const std::size_t sourceWidth =
@@ -459,7 +478,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                         static_cast<std::int64_t>(static_cast<std::int16_t>(source)));
             }
             writeGprWidth(state, decoded.reg, result, destination64);
-            state.rip = static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
             } else {
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "Unsupported two-byte x64 opcode");
@@ -483,7 +502,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             // Without REX.W, the r32 destination receives the low 32 bits;
             // the architectural 32-bit write also clears the upper half.
             writeGprWidth(state, decoded.reg, result, destination64);
-            state.rip = static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0xFFU) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -513,7 +532,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                        hasRex, result))
                     return failure(state, StopReason64::memoryFault, executed,
                                    "INC/DEC destination is not writable");
-                state.rip = static_cast<std::uint64_t>(decoded.next);
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
             } else if (operation == 2U || operation == 4U) {
                 std::uint64_t target = 0U;
                 if (!readOperand(decoded.rm, state, memory, target))
@@ -548,7 +567,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 static_cast<std::int32_t>(readU32(code, cursor));
             const auto returnAddress = cursor + 4U;
             std::uint64_t target = 0U;
-            if (!relativeTarget(returnAddress, displacement, code.size(), target))
+            if (!relativeTarget(returnAddress, displacement, codeBase, target))
                 return failure(state, StopReason64::invalidBranchTarget,
                                executed, "Relative CALL target is outside the code buffer");
             const auto stackPointer = registerIndex(Register64::rsp);
@@ -610,7 +629,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 state.registers[stackPointer] = oldStackPointer + 8U;
                 state.registers[reg] = value;
             }
-            state.rip = static_cast<std::uint64_t>(cursor);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (hasRex && opcode >= 0x50U && opcode <= 0x5FU) {
             const bool isPop = opcode >= 0x58U;
             const auto rawRegister = static_cast<std::size_t>(
@@ -642,7 +661,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 state.registers[stackPointer] = oldStackPointer + 8U;
                 state.registers[reg] = value;
             }
-            state.rip = static_cast<std::uint64_t>(cursor);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (!hasRex && (opcode == 0xEBU || opcode == 0xE9U)) {
             const std::size_t displacementSize = opcode == 0xEBU ? 1U : 4U;
             if (!hasRange(code, cursor, displacementSize))
@@ -653,7 +672,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 : static_cast<std::int32_t>(readU32(code, cursor));
             cursor += displacementSize;
             std::uint64_t target = 0U;
-            if (!relativeTarget(cursor, displacement, code.size(), target))
+            if (!relativeTarget(cursor, displacement, codeBase, target))
                 return failure(state, StopReason64::invalidBranchTarget,
                                executed, "Relative JMP target is outside the code buffer");
             state.rip = target;
@@ -670,7 +689,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    executed, "Short Jcc target is outside the code buffer");
                 state.rip = target;
             } else {
-                state.rip = static_cast<std::uint64_t>(cursor);
+                state.rip = codeBase + static_cast<std::uint64_t>(cursor);
             }
         } else if (!hasRex && opcode == 0x0FU) {
             if (!hasRange(code, cursor, 1U))
@@ -694,10 +713,10 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    executed, "Near Jcc target is outside the code buffer");
                 state.rip = target;
             } else {
-                state.rip = static_cast<std::uint64_t>(cursor);
+                state.rip = codeBase + static_cast<std::uint64_t>(cursor);
             }
         } else if (opcode == 0x90U && !hasRex) {
-            state.rip = static_cast<std::uint64_t>(cursor);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (opcode >= 0xB8U && opcode <= 0xBFU &&
                    hasRex && (rex & 0x08U) != 0U) {
             if (!hasRange(code, cursor, 8U))
@@ -706,7 +725,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             const auto reg = static_cast<std::size_t>(opcode - 0xB8U) +
                 (((rex & 0x01U) != 0U) ? 8U : 0U);
             state.registers[reg] = readU64(code, cursor);
-            state.rip = static_cast<std::uint64_t>(cursor + 8U);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor + 8U);
         } else if ((opcode == 0x05U || opcode == 0x2DU) &&
                    hasRex && (rex & 0x08U) != 0U) {
             if (!hasRange(code, cursor, 4U))
@@ -721,7 +740,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             state.registers[registerIndex(Register64::rax)] = result;
             if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
             else updateSubFlags(state, left, immediate, result);
-            state.rip = static_cast<std::uint64_t>(cursor + 4U);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor + 4U);
         } else if (opcode >= 0xA0U && opcode <= 0xA3U) {
             // MOV accumulator <-> absolute memory offset (moffs).
             // In 64-bit mode the address field is always 64 bits.
@@ -766,7 +785,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                     return failure(state, StopReason64::memoryFault, executed,
                                    "MOV moffs destination is unmapped or not writable");
             }
-            state.rip = static_cast<std::uint64_t>(cursor);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (opcode == 0xC6U || opcode == 0xC7U) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -797,7 +816,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    hasRex, value))
                 return failure(state, StopReason64::memoryFault, executed,
                                "MOV immediate destination is unmapped or not writable");
-            state.rip = static_cast<std::uint64_t>(
+            state.rip = codeBase + static_cast<std::uint64_t>(
                 decoded.next + immediateWidth);
         } else if (opcode == 0x88U || opcode == 0x8AU) {
             DecodedModRm decoded{};
@@ -817,7 +836,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    hasRex, value))
                 return failure(state, StopReason64::memoryFault, executed,
                                "8-bit MOV destination is unmapped or not writable");
-            state.rip = static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0x89U || opcode == 0x8BU) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -842,7 +861,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    hasRex, value))
                 return failure(state, StopReason64::memoryFault, executed,
                                "MOV destination is unmapped or not writable");
-            state.rip = static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode >= 0xB8U && opcode <= 0xBFU) {
             const bool is64Bit = hasRex && (rex & 0x08U) != 0U;
             const std::size_t immediateWidth =
@@ -862,7 +881,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                         nullptr, 2U, hasRex, value);
             else
                 writeGprWidth(state, reg, value, is64Bit);
-            state.rip = static_cast<std::uint64_t>(cursor + immediateWidth);
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor + immediateWidth);
         } else if (opcode == 0x8DU && hasRex && (rex & 0x08U) != 0U) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -873,7 +892,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "LEA requires a memory addressing form");
             state.registers[decoded.reg] = decoded.rm.address;
-            state.rip = static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0x80U || opcode == 0x81U || opcode == 0x83U) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -962,7 +981,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    hasRex, result))
                 return failure(state, StopReason64::memoryFault, executed,
                                "Arithmetic immediate destination is not writable");
-            state.rip = static_cast<std::uint64_t>(
+            state.rip = codeBase + static_cast<std::uint64_t>(
                 decoded.next + immediateWidth);
         } else if (
             (opcode == 0x00U || opcode == 0x01U || opcode == 0x02U ||
@@ -1034,7 +1053,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    hasRex, result))
                 return failure(state, StopReason64::memoryFault, executed,
                                "Guest arithmetic destination is not writable");
-            state.rip = static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else {
             return failure(state, StopReason64::invalidOpcode, executed,
                            "Unsupported x64 opcode or prefix combination");
