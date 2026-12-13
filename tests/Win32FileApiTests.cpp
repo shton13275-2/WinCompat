@@ -130,7 +130,7 @@ int main() {
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 36U,
+    ok &= expect(fileApis.success && fileApis.apiCount == 38U,
                  "installs file, attribute, directory, search, copy/move, time and handle APIs");
 
     const auto getCurrentDirectoryA =
@@ -264,6 +264,8 @@ int main() {
                      closeHandle && getFileSize && setFilePointer &&
                      getFileAttributesA && getFileAttributesW &&
                      setFileAttributesA && setFileAttributesW &&
+                     resolve(registry, "kernel32.dll", "SetCurrentDirectoryA") &&
+                     resolve(registry, "kernel32.dll", "SetCurrentDirectoryW") &&
                      createDirectoryA && createDirectoryW &&
                      removeDirectoryA && removeDirectoryW &&
                      deleteFileA && deleteFileW &&
