@@ -49,11 +49,40 @@ Win32ApiEnvironment64::Win32ApiEnvironment64(
       startTime_(std::chrono::steady_clock::now()) {}
 
 std::uint32_t Win32ApiEnvironment64::lastError() const noexcept {
+    if (threadMemory_ != nullptr && lastErrorAddress_ != 0U) {
+        std::array<std::uint8_t, 4U> bytes{};
+        if (threadMemory_->readBytes(lastErrorAddress_, bytes)) {
+            return static_cast<std::uint32_t>(bytes[0U]) |
+                (static_cast<std::uint32_t>(bytes[1U]) << 8U) |
+                (static_cast<std::uint32_t>(bytes[2U]) << 16U) |
+                (static_cast<std::uint32_t>(bytes[3U]) << 24U);
+        }
+    }
     return lastError_;
 }
 
 void Win32ApiEnvironment64::setLastError(std::uint32_t value) noexcept {
     lastError_ = value;
+    if (threadMemory_ != nullptr && lastErrorAddress_ != 0U) {
+        const std::array<std::uint8_t, 4U> bytes{
+            static_cast<std::uint8_t>(value),
+            static_cast<std::uint8_t>(value >> 8U),
+            static_cast<std::uint8_t>(value >> 16U),
+            static_cast<std::uint8_t>(value >> 24U)
+        };
+        static_cast<void>(threadMemory_->writeBytes(lastErrorAddress_, bytes));
+    }
+}
+
+bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
+    cpu::Memory64& memory, std::uint64_t guestAddress) noexcept {
+    if (guestAddress == 0U || !memory.canWrite(guestAddress, 4U)) {
+        return false;
+    }
+    threadMemory_ = &memory;
+    lastErrorAddress_ = guestAddress;
+    setLastError(lastError_);
+    return true;
 }
 
 std::uint32_t Win32ApiEnvironment64::processId() const noexcept {
