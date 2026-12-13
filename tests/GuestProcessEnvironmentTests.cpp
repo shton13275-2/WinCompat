@@ -351,7 +351,7 @@ int main() {
                 memory.read32(mainEntry + 0x2CU + 4U, fullNameBuffer) &&
                 readU16(memory, fullNameBuffer) == 'D' &&
                 mainLoadCount == 0xFFFFU &&
-                memory.regionCount() == initialRegionCount + 4U &&
+                memory.regionCount() == initialRegionCount + 5U &&
                 !memory.canExecute(
                     ldrAddress, environment.loaderDataSize()),
             "stores module image metadata, UTF-16 names and a pinned EXE load count");
