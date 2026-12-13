@@ -173,6 +173,7 @@ bool GuestModuleManager64::loadLibraryInternal(
         return false;
     }
 
+    const auto importerPath = stored->info.fullName;
     const auto imports = pe::loadImports(stored->file, stored->metadata);
     if (!imports.valid) {
         error = imports.error;
@@ -181,7 +182,7 @@ bool GuestModuleManager64::loadLibraryInternal(
     for (const auto& dependency : imports.modules) {
         std::string dependencyPath;
         std::vector<std::uint8_t> dependencyBytes;
-        if (!resolveDependencyPath(stored->info.fullName, dependency.name,
+        if (!resolveDependencyPath(importerPath, dependency.name,
                                    dependencyPath, dependencyBytes)) {
             error = "Could not locate PE32+ dependency: " + dependency.name;
             return false;
@@ -193,6 +194,12 @@ bool GuestModuleManager64::loadLibraryInternal(
         }
     }
 
+    // Recursive loads may reallocate modules_; reacquire the parent by name.
+    stored = findByName(baseName);
+    if (stored == nullptr) {
+        error = "Parent PE32+ module disappeared during dependency loading";
+        return false;
+    }
     const auto bind = bindPE32PlusImports(
         stored->file, stored->image, *registry_, *memory_);
     if (!bind.valid) {
