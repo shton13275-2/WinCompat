@@ -287,12 +287,13 @@ int main() {
     fullPathResult = invoke(
         memory, stack, dispatcher, getFullPathNameW,
         {kUnicodePath, 64U, kData + 0x500U, kData + 0x208U});
+    std::uint8_t unicodeFilePartFirstByte = 0U;
     ok &= expect(fullPathResult.completed() &&
                      reg(fullPathResult.state, cpu::Register32::eax) == 13U &&
                      memory.read32(kData + 0x208U, filePartAddress) &&
                      filePartAddress == kData + 0x500U + 12U &&
-                     memory.read8(filePartAddress, processParametersDirectoryFirstByte) &&
-                     processParametersDirectoryFirstByte == 0xC6U,
+                     memory.read8(filePartAddress, unicodeFilePartFirstByte) &&
+                     unicodeFilePartFirstByte == 0xC6U,
                  "computes the UTF-16 file-part pointer in code units");
 
     const auto setCurrentDirectoryW =
