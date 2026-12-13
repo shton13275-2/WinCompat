@@ -3,6 +3,7 @@
 #include "wincompat/runtime/ImportBinder64.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <limits>
 #include <utility>
@@ -161,14 +162,12 @@ bool GuestModuleManager64::loadLibraryInternal(
         return false;
     }
 
-    // Publish exports before recursing so circular dependency graphs can
-    // resolve references to a module that is already being loaded.
+    // Publish direct exports before recursing so circular import graphs
+    // can bind against a module that is already being loaded. Forwarders are
+    // resolved after their target modules have been loaded.
     for (const auto& symbol : exports.symbols) {
         if (symbol.forwarded) {
-            error = "Forwarded PE32+ exports are not supported in WC-065";
-            (void)registry_->unregisterModule(baseName);
-            unmapModule(module);
-            return false;
+            continue;
         }
         const auto address = module.image.imageBase + symbol.functionRva;
         const auto mapped = std::any_of(
@@ -228,6 +227,79 @@ bool GuestModuleManager64::loadLibraryInternal(
         if (!loadLibraryInternal(dependencyPath, dependencyHandle, error,
                                  transaction)) {
             return false;
+        }
+    }
+
+    // Resolve forwarded exports after normal dependencies are available.
+    // PE forwarders use "MODULE.Symbol" or "MODULE.#ordinal" strings.
+    for (const auto& symbol : exports.symbols) {
+        if (!symbol.forwarded) {
+            continue;
+        }
+        const auto separator = symbol.forwarder.find('.');
+        if (separator == std::string::npos || separator == 0U ||
+            separator + 1U >= symbol.forwarder.size()) {
+            error = "PE32+ forwarded export has an invalid target string";
+            return false;
+        }
+        auto targetModuleName = symbol.forwarder.substr(0U, separator);
+        if (targetModuleName.find('.') == std::string::npos) {
+            targetModuleName += ".dll";
+        }
+        const auto targetSymbolText =
+            symbol.forwarder.substr(separator + 1U);
+        pe::ImportedSymbol targetSymbol{};
+        if (!targetSymbolText.empty() && targetSymbolText.front() == '#') {
+            std::uint32_t ordinal = 0U;
+            const auto digits = std::string_view(targetSymbolText).substr(1U);
+            const auto parsed = std::from_chars(
+                digits.data(), digits.data() + digits.size(), ordinal);
+            if (digits.empty() || parsed.ec != std::errc{} ||
+                parsed.ptr != digits.data() + digits.size() ||
+                ordinal == 0U ||
+                ordinal > std::numeric_limits<std::uint16_t>::max()) {
+                error = "PE32+ forwarded export has an invalid ordinal";
+                return false;
+            }
+            targetSymbol.byOrdinal = true;
+            targetSymbol.ordinal = static_cast<std::uint16_t>(ordinal);
+        } else {
+            targetSymbol.name = targetSymbolText;
+        }
+
+        std::string targetPath;
+        std::vector<std::uint8_t> targetBytes;
+        if (!resolveDependencyPath(importerPath, targetModuleName,
+                                   targetPath, targetBytes)) {
+            error = "Could not locate forwarded-export target DLL: " +
+                targetModuleName;
+            return false;
+        }
+        std::uint64_t targetHandle = 0U;
+        if (!loadLibraryInternal(targetPath, targetHandle, error, transaction)) {
+            return false;
+        }
+        const auto targetResolution =
+            registry_->resolve(targetModuleName, targetSymbol);
+        if (targetResolution.status != ApiLookupStatus::found ||
+            targetResolution.guestAddress == 0U) {
+            error = "Could not resolve forwarded PE32+ export: " +
+                symbol.forwarder;
+            return false;
+        }
+        if (symbol.ordinal > std::numeric_limits<std::uint16_t>::max() ||
+            !registry_->registerOrdinal(baseName,
+                static_cast<std::uint16_t>(symbol.ordinal),
+                targetResolution.guestAddress)) {
+            error = "Could not register forwarded PE32+ ordinal export";
+            return false;
+        }
+        for (const auto& name : symbol.names) {
+            if (!registry_->registerFunction(
+                    baseName, name, targetResolution.guestAddress)) {
+                error = "Could not register forwarded PE32+ named export";
+                return false;
+            }
         }
     }
 
