@@ -2834,15 +2834,22 @@ Win32ApiInstallResult registerFileWin32Apis(
 
                 std::vector<std::uint8_t> outputBytes;
                 std::uint32_t required = 0U;
+                std::size_t wideFilePartOffset = filePartOffset;
                 try {
                     if (wide) {
                         std::vector<std::uint16_t> utf16;
+                        std::vector<std::uint16_t> filePartPrefix;
                         if (!encodeUtf8ToUtf16(fullPath, utf16) ||
+                            !encodeUtf8ToUtf16(
+                                std::string_view(fullPath).substr(
+                                    0U, filePartOffset),
+                                filePartPrefix) ||
                             utf16.size() >= std::numeric_limits<std::uint32_t>::max()) {
                             environment.setLastError(kErrorNoUnicodeTranslation);
                             setEax(state, 0U);
                             return true;
                         }
+                        wideFilePartOffset = filePartPrefix.size();
                         required = static_cast<std::uint32_t>(utf16.size() + 1U);
                         outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
                         for (const auto unit : utf16) {
@@ -2874,7 +2881,7 @@ Win32ApiInstallResult registerFileWin32Apis(
                 const auto outputSize = static_cast<std::uint64_t>(outputBytes.size());
                 const auto filePartAddress =
                     static_cast<std::uint64_t>(outputAddress) +
-                    (wide ? filePartOffset * 2ULL : filePartOffset);
+                    (wide ? wideFilePartOffset * 2ULL : filePartOffset);
                 if (outputAddress == 0U ||
                     !guestMemory.canWrite(outputAddress, outputSize) ||
                     (filePartPointerAddress != 0U &&
