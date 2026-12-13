@@ -1,0 +1,56 @@
+#include "wincompat/cpu/Memory64.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+bool expect(bool condition, const char* message) {
+    if (!condition) std::cerr << "FAILED: " << message << '\n';
+    return condition;
+}
+}
+
+int main() {
+    using namespace wincompat::cpu;
+    bool ok = true;
+    Memory64 memory(64U);
+
+    constexpr std::uint64_t highBase = 0x0000001200001000ULL;
+    ok &= expect(memory.map(highBase, 16U),
+                 "maps guest memory above the 4-GiB boundary");
+    ok &= expect(memory.mappedBytes() == 16U && memory.regionCount() == 1U,
+                 "tracks mapped bytes and regions");
+    ok &= expect(memory.write64(highBase, 0xFEDCBA9876543210ULL),
+                 "writes a 64-bit little-endian value");
+    std::uint64_t value = 0U;
+    ok &= expect(memory.read64(highBase, value) &&
+                     value == 0xFEDCBA9876543210ULL,
+                 "reads a 64-bit little-endian value");
+    ok &= expect(!memory.map(highBase + 8U, 8U),
+                 "rejects overlapping mappings");
+    ok &= expect(!memory.map(0x0000001300000000ULL, 65U),
+                 "enforces the configured host backing-store budget");
+    ok &= expect(!memory.map(UINT64_MAX - 3U, 8U),
+                 "rejects guest ranges that overflow the 64-bit address space");
+
+    ok &= expect(memory.protect(highBase, 16U,
+                                MemoryPermissions64{true, false, false}),
+                 "can make a whole region read-only");
+    ok &= expect(memory.canRead(highBase, 8U) &&
+                     !memory.canWrite(highBase, 8U) &&
+                     !memory.canExecute(highBase),
+                 "enforces read-only, non-executable permissions");
+    ok &= expect(!memory.write64(highBase, 1U),
+                 "rejects writes to a read-only region");
+    ok &= expect(memory.protect(highBase, 16U,
+                                MemoryPermissions64{true, true, true}) &&
+                     memory.canExecute(highBase, 16U),
+                 "can enable execution permission explicitly");
+    ok &= expect(memory.unmap(highBase, 16U) &&
+                     memory.mappedBytes() == 0U && memory.regionCount() == 0U,
+                 "unmaps the region and releases its accounting");
+    ok &= expect(!memory.canRead(highBase),
+                 "rejects reads after unmapping");
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
