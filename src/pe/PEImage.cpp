@@ -882,4 +882,72 @@ TlsDirectoryResult loadTlsDirectory(
     return result;
 }
 
+
+TlsDirectory64Result loadTlsDirectory64(
+    std::span<const std::uint8_t> bytes, const ImageMetadata& image) {
+    constexpr std::size_t kDirectorySize=40U, kMaxCallbacks=64U;
+    const auto fail=[](const char* m){TlsDirectory64Result r{};r.error=m;return r;};
+    if(image.architecture!=Architecture::x64)return fail("PE32+ TLS parsing requires an x64 image");
+    if(image.dataDirectories.size()<=kTlsDirectoryIndex){TlsDirectory64Result r{};r.valid=true;return r;}
+    const auto d=image.dataDirectories[kTlsDirectoryIndex];
+    if((d.address==0U)!=(d.size==0U))return fail("PE32+ TLS directory has an invalid address/size pair");
+    if(d.address==0U){TlsDirectory64Result r{};r.valid=true;return r;}
+    if(d.size<kDirectorySize||static_cast<std::uint64_t>(d.address)+kDirectorySize>image.sizeOfImage)
+        return fail("PE32+ TLS directory is truncated or outside the image");
+    std::uint64_t start=0,end=0,index=0,callbacks=0;
+    std::uint32_t zero=0,characteristics=0;
+    if(!readRvaU64(bytes,image,d.address,start)||!readRvaU64(bytes,image,d.address+8U,end)||
+       !readRvaU64(bytes,image,d.address+16U,index)||!readRvaU64(bytes,image,d.address+24U,callbacks)||
+       !readRvaU32(bytes,image,d.address+32U,zero)||!readRvaU32(bytes,image,d.address+36U,characteristics))
+        return fail("PE32+ TLS directory is not fully file-backed");
+    const auto imageEnd=image.imageBase+image.sizeOfImage;
+    if(imageEnd<image.imageBase)return fail("PE32+ image address range overflows");
+    const auto toRva=[base=image.imageBase,imageEnd](std::uint64_t va,std::uint64_t len,std::uint32_t& out){
+        if(va==0U||va<base||va>imageEnd||len>imageEnd-va)return false;
+        const auto delta=va-base;if(delta>std::numeric_limits<std::uint32_t>::max())return false;
+        out=static_cast<std::uint32_t>(delta);return true;
+    };
+    TlsDirectory64Result result{};result.present=true;result.tls.zeroFillSize=zero;result.tls.characteristics=characteristics;
+    if((start==0U)!=(end==0U)||(start!=0U&&end<start))return fail("PE32+ TLS raw-data VA range is invalid");
+    if(start!=0U){
+        const auto size=end-start;
+        if(size>std::numeric_limits<std::uint32_t>::max()||!toRva(start,size,result.tls.rawDataRva))
+            return fail("PE32+ TLS raw-data range is outside the image");
+        result.tls.rawDataSize=static_cast<std::uint32_t>(size);
+        if(size!=0U){std::size_t off=0U;if(!rvaToFileOffset(bytes,image,result.tls.rawDataRva,result.tls.rawDataSize,off))
+            return fail("PE32+ TLS raw-data template is not file-backed");}
+    }
+    if(!toRva(index,4U,result.tls.addressOfIndexRva)||(result.tls.addressOfIndexRva&3U)!=0U)
+        return fail("PE32+ TLS AddressOfIndex is invalid or unaligned");
+    std::size_t indexOff=0U;
+    if(!rvaToFileOffset(bytes,image,result.tls.addressOfIndexRva,4U,indexOff))
+        return fail("PE32+ TLS index storage is not file-backed");
+    if(callbacks!=0U){
+        if(!toRva(callbacks,8U,result.tls.addressOfCallbacksRva)||(result.tls.addressOfCallbacksRva&7U)!=0U)
+            return fail("PE32+ TLS callback-array address is invalid");
+        bool terminated=false;
+        try{result.tls.callbackRvas.reserve(4U);}catch(...){return fail("Could not allocate the PE32+ TLS callback list");}
+        for(std::size_t i=0;i<kMaxCallbacks;++i){
+            const auto entry=static_cast<std::uint64_t>(result.tls.addressOfCallbacksRva)+i*8ULL;
+            if(entry>std::numeric_limits<std::uint32_t>::max())return fail("PE32+ TLS callback array exceeds RVA space");
+            std::uint64_t callbackVa=0U;
+            if(!readRvaU64(bytes,image,static_cast<std::uint32_t>(entry),callbackVa))
+                return fail("PE32+ TLS callback array is not file-backed");
+            if(callbackVa==0U){terminated=true;break;}
+            std::uint32_t callbackRva=0U;
+            if(!toRva(callbackVa,1U,callbackRva))return fail("PE32+ TLS callback VA is outside the image");
+            const auto section=std::find_if(image.sections.begin(),image.sections.end(),[callbackRva](const Section& s){
+                const auto span=std::max(s.virtualSize,s.rawDataSize);
+                return (s.characteristics&kSectionMemExecute)!=0U&&callbackRva>=s.virtualAddress&&
+                    static_cast<std::uint64_t>(callbackRva)<static_cast<std::uint64_t>(s.virtualAddress)+span;});
+            std::size_t callbackOff=0U;
+            if(section==image.sections.end()||!rvaToFileOffset(bytes,image,callbackRva,1U,callbackOff))
+                return fail("PE32+ TLS callback is not file-backed executable code");
+            try{result.tls.callbackRvas.push_back(callbackRva);}catch(...){return fail("Could not allocate the PE32+ TLS callback list");}
+        }
+        if(!terminated)return fail("PE32+ TLS callback array has no terminator within the supported limit");
+    }
+    result.valid=true;return result;
+}
+
 } // namespace wincompat::pe
