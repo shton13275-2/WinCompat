@@ -2469,11 +2469,6 @@ Win32ApiInstallResult registerFileWin32Apis(
             setEax(state, required + 1U);
             return true;
         }
-        if (output == 0U || !guestMemory.canWrite(output, capacity)) {
-            environment.setLastError(kErrorNoAccess);
-            setEax(state, 0U);
-            return true;
-        }
         std::vector<std::uint8_t> bytes;
         bytes.reserve(path.size() + 1U);
         for (const char character : path) {
@@ -2481,6 +2476,12 @@ Win32ApiInstallResult registerFileWin32Apis(
                 static_cast<unsigned char>(character)));
         }
         bytes.push_back(0U);
+        if (output == 0U || !guestMemory.canWrite(
+                output, static_cast<std::uint32_t>(bytes.size()))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
         if (!guestMemory.writeBytes(output, bytes)) {
             environment.setLastError(kErrorNoAccess);
             setEax(state, 0U);
