@@ -1,0 +1,41 @@
+#pragma once
+
+#include "wincompat/cpu/X64Interpreter.hpp"
+#include "wincompat/pe/PELoader64.hpp"
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace wincompat::runtime {
+
+struct GuestProcessBootstrapOptions64 {
+    std::uint64_t stackBase{0x0000000070000000ULL};
+    std::uint64_t stackSize{0x00100000ULL};
+    std::uint64_t exitAddress{0x0000000071000000ULL};
+};
+
+struct GuestProcessBootstrapResult64 {
+    bool valid{false};
+    pe::LoadedImage64 image;
+    cpu::CpuState64 initialState;
+    std::vector<GuestCodeRegion64> codeRegions;
+    std::uint64_t stackBase{0U};
+    std::uint64_t stackSize{0U};
+    std::uint64_t exitAddress{0U};
+    std::string error;
+};
+
+// Maps a PE32+ EXE, builds its executable-region list, and prepares an
+// aligned Windows x64 entry stack. This first bootstrap stage deliberately
+// rejects DLLs and images with imports; dependency/API binding is a later
+// process-composition step.
+[[nodiscard]] GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
+    std::span<const std::uint8_t> file,
+    cpu::Memory64& memory,
+    const GuestProcessBootstrapOptions64& options = {});
+
+} // namespace wincompat::runtime
