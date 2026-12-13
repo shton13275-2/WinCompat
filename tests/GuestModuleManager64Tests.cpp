@@ -119,6 +119,19 @@ std::vector<std::uint8_t> makeDllWithImport(
     return bytes;
 }
 
+std::vector<std::uint8_t> makeForwarderDll() {
+    auto bytes = makeDll();
+    // The export address points back into the export directory, making it
+    // a forwarder string rather than an address inside a mapped section.
+    u32(bytes, 0x440U, 0x20A0U);
+    const std::string forwarder = "target.SampleData";
+    for (std::size_t i = 0U; i < forwarder.size(); ++i) {
+        bytes[0x4A0U + i] = static_cast<std::uint8_t>(forwarder[i]);
+    }
+    bytes[0x4A0U + forwarder.size()] = 0U;
+    return bytes;
+}
+
 bool expect(bool ok, const char* message) {
     if (!ok) std::cerr << "FAILED: " << message << '\n';
     return ok;
@@ -179,6 +192,34 @@ int main() {
     }
     ok &= expect(handle == kBase && manager.loadedModuleCount() == 1U,
                  "returns the mapped 64-bit image base and tracks the module");
+    {
+        cpu::Memory64 forwardMemory(0x20000U);
+        runtime::VirtualFileSystem forwardFs(1024U * 1024U);
+        runtime::ApiRegistry forwardRegistry;
+        runtime::GuestModuleManager64 forwardManager(
+            forwardMemory, forwardFs, forwardRegistry);
+        const auto forwarder = makeForwarderDll();
+        const auto target = makeDll();
+        ok &= expect(putFile(forwardFs, "C:/forward/forwarder.dll", forwarder) &&
+                         putFile(forwardFs, "C:/forward/target.dll", target),
+                     "stores a DLL with a named forwarded export and its target");
+        std::uint64_t forwardHandle = 0U;
+        std::string forwardError;
+        ok &= expect(forwardManager.loadLibrary(
+                         "C:/forward/forwarder.dll", forwardHandle, forwardError),
+                     "loads a DLL whose export forwards to another DLL");
+        pe::ImportedSymbol forwardedSymbol{};
+        forwardedSymbol.name = "SampleData";
+        const auto forwarded = forwardRegistry.resolve(
+            "forwarder.dll", forwardedSymbol);
+        const auto loaded = forwardManager.snapshotLoadedModules();
+        ok &= expect(forwarded.status == runtime::ApiLookupStatus::found &&
+                         loaded.size() == 2U &&
+                         forwarded.guestAddress ==
+                             loaded[1U].imageBase + 0x2100U,
+                     "registers the forwarded name at the target export address");
+    }
+
     ok &= expect(registry.hasModule("sample.dll"),
                  "registers the module export namespace");
     pe::ImportedSymbol dataSymbol{};
