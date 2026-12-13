@@ -46,6 +46,14 @@ void store32(std::span<std::uint8_t> bytes,
     }
 }
 
+bool writeMemory16(
+    cpu::Memory32& memory,
+    std::uint32_t address,
+    std::uint16_t value) noexcept {
+    return memory.write8(address, static_cast<std::uint8_t>(value & 0xFFU)) &&
+        memory.write8(address + 1U, static_cast<std::uint8_t>(value >> 8U));
+}
+
 bool encodeUtf8ToUtf16(std::string_view input,
                        std::vector<std::uint8_t>& output) {
     output.clear();
@@ -119,7 +127,15 @@ bool appendUnicodeString(
     std::uint32_t guestPageBase,
     std::uint32_t descriptorOffset,
     std::string_view value,
-    std::uint32_t& cursor) {
+    std::uint32_t& cursor,
+    std::uint32_t* bufferAddressOutput = nullptr,
+    std::uint16_t* maximumLengthOutput = nullptr) {
+    if (bufferAddressOutput != nullptr) {
+        *bufferAddressOutput = 0U;
+    }
+    if (maximumLengthOutput != nullptr) {
+        *maximumLengthOutput = 0U;
+    }
     if (value.empty()) {
         return true;
     }
@@ -149,6 +165,12 @@ bool appendUnicodeString(
     store32(
         page, descriptorOffset + kGuestUnicodeString32BufferOffset,
         static_cast<std::uint32_t>(bufferAddress));
+    if (bufferAddressOutput != nullptr) {
+        *bufferAddressOutput = static_cast<std::uint32_t>(bufferAddress);
+    }
+    if (maximumLengthOutput != nullptr) {
+        *maximumLengthOutput = maximumLength;
+    }
     std::copy(utf16.begin(), utf16.end(), page.begin() + cursor);
     cursor = static_cast<std::uint32_t>(end);
     // The page is zero-initialized, so the reserved WCHAR is the terminator.
@@ -172,7 +194,10 @@ bool buildProcessParametersPage(
     std::string_view imagePath,
     std::string_view commandLine,
     std::string_view currentDirectory,
-    std::array<std::uint8_t, kGuestEnvironmentPageSize32>& page) {
+    std::array<std::uint8_t, kGuestEnvironmentPageSize32>& page,
+    std::uint32_t& currentDirectoryBufferAddress,
+    std::uint16_t& currentDirectoryBufferCapacity,
+    std::uint32_t& usedBytes) {
     page.fill(0U);
     std::uint32_t cursor = kProcessParametersStringOffset;
 
@@ -181,7 +206,8 @@ bool buildProcessParametersPage(
     if (!appendUnicodeString(
             page, guestPageBase,
             kGuestProcessParameters32CurrentDirectoryOffset,
-            currentDirectory, cursor) ||
+            currentDirectory, cursor, &currentDirectoryBufferAddress,
+            &currentDirectoryBufferCapacity) ||
         !appendUnicodeString(
             page, guestPageBase,
             kGuestProcessParameters32ImagePathOffset,
@@ -217,6 +243,7 @@ bool buildProcessParametersPage(
     store32(
         page, kGuestProcessParameters32FlagsOffset,
         kGuestProcessParameters32Normalized);
+    usedBytes = cursor;
     return true;
 }
 
@@ -548,11 +575,15 @@ bool GuestProcessEnvironment32::initialize(
     }
 
     std::array<std::uint8_t, kGuestEnvironmentPageSize32> parameterPage{};
+    std::uint32_t currentDirectoryBufferAddress = 0U;
+    std::uint16_t currentDirectoryBufferCapacity = 0U;
+    std::uint32_t processParametersUsedBytes = 0U;
     try {
         if (!buildProcessParametersPage(
                 options_.processParametersAddress, imagePath,
                 effectiveCommandLine, effectiveCurrentDirectory,
-                parameterPage)) {
+                parameterPage, currentDirectoryBufferAddress,
+                currentDirectoryBufferCapacity, processParametersUsedBytes)) {
             error = kErrorInvalidParameter;
             error_ = "The UTF-16 process parameters exceed the bounded guest page or contain invalid UTF-8";
             return false;
@@ -560,6 +591,9 @@ bool GuestProcessEnvironment32::initialize(
         imagePath_.assign(imagePath.begin(), imagePath.end());
         commandLine_ = effectiveCommandLine;
         currentDirectory_ = effectiveCurrentDirectory;
+        currentDirectoryBufferAddress_ = currentDirectoryBufferAddress;
+        currentDirectoryBufferCapacity_ = currentDirectoryBufferCapacity;
+        processParametersUsedBytes_ = processParametersUsedBytes;
     } catch (...) {
         error = kErrorNotEnoughMemory;
         error_ = "Could not build the guest process-parameters block";
