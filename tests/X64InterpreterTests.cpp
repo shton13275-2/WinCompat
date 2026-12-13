@@ -911,13 +911,6 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated arithmetic immediate");
 
-    constexpr std::array<std::uint8_t, 3> unsupportedAdcImmediate{
-        0x83U, 0xD0U, 0x01U // adc eax, 1
-    };
-    ok &= expect(run64(unsupportedAdcImmediate).reason ==
-                     StopReason64::invalidOpcode,
-                 "rejects ADC until carry-in semantics are implemented");
-
     constexpr std::array<std::uint8_t, 4> adcImm8{
         0x83U, 0xD0U, 0x00U, 0x90U // adc eax, 0
     };
