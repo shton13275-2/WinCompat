@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestProcessBootstrap64.hpp"
 #include "wincompat/runtime/GuestModuleManager64.hpp"
+#include "wincompat/runtime/Win32Api64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -87,6 +88,28 @@ std::vector<std::uint8_t> makeExe(bool dll = false, bool withImport = false) {
         bytes[0x384U] = 'l';
         bytes[0x385U] = 0U;
     }
+    return bytes;
+}
+
+std::vector<std::uint8_t> makeExeWithCoreApiImport() {
+    auto bytes = makeExe(false, true);
+    const std::string moduleName = "kernel32.dll";
+    for (std::size_t index = 0U; index < moduleName.size(); ++index) {
+        bytes[0x380U + index] =
+            static_cast<std::uint8_t>(moduleName[index]);
+    }
+    bytes[0x380U + moduleName.size()] = 0U;
+    writeU64(bytes, 0x340U, 0x1190U);
+    writeU64(bytes, 0x348U, 0U);
+    writeU64(bytes, 0x360U, 0x1190U);
+    writeU64(bytes, 0x368U, 0U);
+    writeU16(bytes, 0x390U, 0U);
+    const std::string functionName = "GetTickCount64";
+    for (std::size_t index = 0U; index < functionName.size(); ++index) {
+        bytes[0x392U + index] =
+            static_cast<std::uint8_t>(functionName[index]);
+    }
+    bytes[0x392U + functionName.size()] = 0U;
     return bytes;
 }
 
@@ -204,6 +227,33 @@ int main() {
         ok &= expect(!result.valid && moduleManager.loadedModuleCount() == 0U &&
                          memory.mappedBytes() == 0U,
                      "rolls back the EXE image and stack when a dependency is missing");
+    }
+
+    {
+        cpu::Memory64 memory(0x400000U);
+        runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+        runtime::ApiRegistry registry;
+        runtime::GuestApiDispatcher64 dispatcher;
+        runtime::Win32ApiEnvironment64 environment(42U, 7U);
+        const auto installed = runtime::registerCoreWin32Apis64(
+            registry, dispatcher, memory, environment,
+            0x0000000050000000ULL);
+        runtime::GuestModuleManager64 moduleManager(
+            memory, fileSystem, registry);
+        const auto file = makeExeWithCoreApiImport();
+        const auto result = runtime::bootstrapPE32PlusProcess(
+            file, "C:/app/main.exe", memory, moduleManager);
+        std::uint64_t iatAddress = 0U;
+        ok &= expect(installed.success && result.valid &&
+                         memory.read64(kImageBase + 0x1160U, iatAddress),
+                     "bootstraps an EXE that imports a built-in x64 Win32 API");
+        pe::ImportedSymbol tickSymbol{};
+        tickSymbol.name = "GetTickCount64";
+        const auto registered = registry.resolve("kernel32.dll", tickSymbol);
+        ok &= expect(iatAddress == registered.guestAddress &&
+                         dispatcher.hasHandler(iatAddress) &&
+                         memory.canExecute(iatAddress, 1U),
+                     "binds the EXE IAT to the registered executable API thunk");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
