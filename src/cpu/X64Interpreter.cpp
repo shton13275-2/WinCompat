@@ -125,6 +125,40 @@ void updateWidthSubFlags(CpuState64& state, std::uint64_t left,
         state.rflags |= flags64::overflow;
 }
 
+void updateWidthAdcFlags(CpuState64& state, std::uint64_t left,
+                         std::uint64_t right, std::uint64_t carryIn,
+                         std::uint64_t result, std::size_t width) noexcept {
+    const auto mask = widthMask(width);
+    const auto sign = 1ULL << (width * 8U - 1U);
+    const auto a = left & mask;
+    const auto b = right & mask;
+    const auto r = result & mask;
+    updateWidthLogicFlags(state, r, width);
+    const auto partial = a + b;
+    const bool carryOut = partial < a || (carryIn != 0U && partial == mask);
+    if (carryOut) state.rflags |= flags64::carry;
+    if (((a ^ b ^ r) & 0x10U) != 0U)
+        state.rflags |= flags64::auxiliaryCarry;
+    if (((~(a ^ b) & (a ^ r)) & sign) != 0U)
+        state.rflags |= flags64::overflow;
+}
+void updateWidthSbbFlags(CpuState64& state, std::uint64_t left,
+                         std::uint64_t right, std::uint64_t borrowIn,
+                         std::uint64_t result, std::size_t width) noexcept {
+    const auto mask = widthMask(width);
+    const auto sign = 1ULL << (width * 8U - 1U);
+    const auto a = left & mask;
+    const auto b = right & mask;
+    const auto r = result & mask;
+    updateWidthLogicFlags(state, r, width);
+    if (a < b || (borrowIn != 0U && a == b))
+        state.rflags |= flags64::carry;
+    if (((a ^ b ^ r) & 0x10U) != 0U)
+        state.rflags |= flags64::auxiliaryCarry;
+    if ((((a ^ b) & (a ^ r)) & sign) != 0U)
+        state.rflags |= flags64::overflow;
+}
+
 [[nodiscard]] bool conditionMet(std::uint8_t condition,
                                 std::uint64_t flags) noexcept {
     const bool cf = (flags & flags64::carry) != 0U;
@@ -844,11 +878,9 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                             : static_cast<std::int32_t>(immediateValue)));
 
             const auto operation = decoded.reg & 7U;
-            if (operation == 2U || operation == 3U)
-                return failure(state, StopReason64::invalidOpcode, executed,
-                               "ADC/SBB immediate group is not implemented");
-            if (operation != 0U && operation != 1U && operation != 4U &&
-                operation != 5U && operation != 6U && operation != 7U)
+            if (operation != 0U && operation != 1U && operation != 2U &&
+                operation != 3U && operation != 4U && operation != 5U &&
+                operation != 6U && operation != 7U)
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "Unsupported arithmetic immediate group");
 
@@ -862,6 +894,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             const auto right = immediateValue & mask;
             std::uint64_t result = 0U;
             bool shouldWrite = operation != 7U;
+            const auto carryIn = (state.rflags & flags64::carry) != 0U ? 1ULL : 0ULL;
             switch (operation) {
             case 0U: // ADD
                 result = (left + right) & mask;
@@ -870,6 +903,15 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             case 1U: // OR
                 result = left | right;
                 updateWidthLogicFlags(state, result, width);
+                break;
+            case 2U: // ADC
+                result = (left + right + carryIn) & mask;
+                updateWidthAdcFlags(state, left, right, carryIn,
+                                    left + right + carryIn, width);
+                break;
+            case 3U: // SBB
+                result = (left - right - carryIn) & mask;
+                updateWidthSbbFlags(state, left, right, carryIn, result, width);
                 break;
             case 4U: // AND
                 result = left & right;
