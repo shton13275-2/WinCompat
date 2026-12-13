@@ -227,19 +227,19 @@ int main() {
         {kPath, 64U, kData + 0x300U, kData + 0x200U});
     std::array<std::uint8_t, 32U> fullPathBytes{};
     ok &= expect(fullPathResult.completed() &&
-                     reg(fullPathResult.state, cpu::Register32::eax) == 16U &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 18U &&
                      memory.readBytes(kData + 0x300U, fullPathBytes) &&
                      std::string(fullPathBytes.begin(),
-                                 fullPathBytes.begin() + 16) ==
+                                 fullPathBytes.begin() + 18) ==
                          "C:\\\\subdir\\\\file.txt" &&
                      memory.read32(kData + 0x200U, filePartAddress) &&
-                     filePartAddress == kData + 0x300U + 9U,
+                     filePartAddress == kData + 0x300U + 10U,
                  "resolves dot segments and returns the ANSI file-part pointer");
     fullPathResult = invoke(
         memory, stack, dispatcher, getFullPathNameA,
         {kPath, 4U, kData + 0x300U, 0U});
     ok &= expect(fullPathResult.completed() &&
-                     reg(fullPathResult.state, cpu::Register32::eax) == 17U,
+                     reg(fullPathResult.state, cpu::Register32::eax) == 19U,
                  "reports required ANSI buffer size when output is too small");
 
     const char16_t unicodeFullPath[] = u"child\\\\item.txt";
@@ -261,13 +261,13 @@ int main() {
         {kUnicodePath, 64U, kData + 0x400U, kData + 0x204U});
     std::array<std::uint8_t, 32U> fullPathWideBytes{};
     ok &= expect(fullPathResult.completed() &&
-                     reg(fullPathResult.state, cpu::Register32::eax) == 17U &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 21U &&
                      memory.readBytes(kData + 0x400U, fullPathWideBytes) &&
                      fullPathWideBytes[0U] == 'C' &&
                      fullPathWideBytes[2U] == ':' &&
                      fullPathWideBytes[4U] == '\\\\' &&
                      memory.read32(kData + 0x204U, filePartAddress) &&
-                     filePartAddress == kData + 0x400U + 24U,
+                     filePartAddress == kData + 0x400U + 26U,
                  "resolves a UTF-16 relative path and returns its file-part pointer");
 
     const auto setCurrentDirectoryW =
