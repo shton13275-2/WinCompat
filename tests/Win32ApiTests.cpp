@@ -142,8 +142,8 @@ int main() {
     const auto installed = wincompat::runtime::registerCoreWin32Apis(
         registry, dispatcher, memory, environment, kThunkBase);
     ok &= expect(installed.success, "installs the core Win32 API set");
-    ok &= expect(installed.apiCount == 10U,
-                 "registers ten core Win32 APIs");
+    ok &= expect(installed.apiCount == 12U,
+                 "registers twelve core Win32 APIs");
 
     const auto setLastErrorAddress =
         resolveAddress(registry, "KERNEL32.DLL", "SetLastError");
