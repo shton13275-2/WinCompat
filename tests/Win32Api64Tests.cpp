@@ -1,5 +1,6 @@
 #include "wincompat/runtime/Win32Api64.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -36,10 +37,15 @@ int main() {
     constexpr std::uint64_t kThunkBase = 0x0000000050000000ULL;
     constexpr std::uint64_t kStackBase = 0x0000000060000000ULL;
     constexpr std::uint64_t kExitAddress = 0x0000000070000000ULL;
+    constexpr std::uint64_t kTebBase = 0x0000000072000000ULL;
 
     ok &= expect(memory.map(kStackBase, 0x1000U,
                             cpu::MemoryPermissions64{true, true, false}),
                  "maps a guest stack for API dispatch");
+    ok &= expect(memory.map(kTebBase, 0x1000U,
+                            cpu::MemoryPermissions64{true, true, false}) &&
+                     environment.bindThreadLastErrorSlot(memory, kTebBase + 0x68U),
+                 "binds the API environment to the current thread's TEB LastErrorValue");
     const auto installed = runtime::registerCoreWin32Apis64(
         registry, dispatcher, memory, environment, kThunkBase);
     ok &= expect(installed.success &&
@@ -74,10 +80,18 @@ int main() {
     setReg(state, cpu::Register64::rcx, 123U);
     const auto setResult = dispatcher.dispatch(
         setLastError.guestAddress, state, memory, kExitAddress);
+    std::array<std::uint8_t, 4U> tebErrorBytes{};
+    const bool tebErrorRead = memory.readBytes(kTebBase + 0x68U, tebErrorBytes);
+    const std::uint32_t tebErrorValue =
+        static_cast<std::uint32_t>(tebErrorBytes[0U]) |
+        (static_cast<std::uint32_t>(tebErrorBytes[1U]) << 8U) |
+        (static_cast<std::uint32_t>(tebErrorBytes[2U]) << 16U) |
+        (static_cast<std::uint32_t>(tebErrorBytes[3U]) << 24U);
     ok &= expect(setResult.success && environment.lastError() == 123U &&
+                     tebErrorRead && tebErrorValue == 123U &&
                      state.rip == kExitAddress &&
                      reg(state, cpu::Register64::rsp) == kRsp + 8U,
-                 "dispatches SetLastError with the Windows x64 RCX argument");
+                 "dispatches SetLastError and writes the TEB LastErrorValue");
 
     state = {};
     ok &= expect(memory.write64(kRsp, kExitAddress),
@@ -87,10 +101,15 @@ int main() {
     getLastErrorSymbol.name = "GetLastError";
     const auto getLastError = registry.resolve(
         "kernel32.dll", getLastErrorSymbol);
+    const std::array<std::uint8_t, 4U> externalError{
+        0xC8U, 0x01U, 0x00U, 0x00U
+    };
+    ok &= expect(memory.writeBytes(kTebBase + 0x68U, externalError),
+                 "updates the current TEB LastErrorValue directly");
     const auto getResult = dispatcher.dispatch(
         getLastError.guestAddress, state, memory, kExitAddress);
-    ok &= expect(getResult.success && reg(state, cpu::Register64::rax) == 123U,
-                 "returns the thread error value in RAX");
+    ok &= expect(getResult.success && reg(state, cpu::Register64::rax) == 456U,
+                 "reads GetLastError from the current TEB slot");
 
     constexpr std::uint64_t kOutput = kStackBase + 0x300U;
     state = {};
