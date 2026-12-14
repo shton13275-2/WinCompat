@@ -54,7 +54,8 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     Memory64& memory,
     Win32ApiEnvironment64& environment,
     GuestThreadScheduler64& scheduler,
-    std::uint64_t thunkBase) {
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
     if (!scheduler.valid() || (thunkBase % kThunkStride) != 0U ||
@@ -223,7 +224,12 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
 
     bool waitRegistered = false;
     bool exitRegistered = false;
+    std::size_t registrationStep = 0U;
+    const auto injectFailure = [&]() {
+        if (registrationStep++ == failAfterRegistrationForTesting) throw 0;
+    };
     try {
+        injectFailure();
         waitRegistered = dispatcher.registerYieldHandler(
             waitAddress,
             [&scheduler, &environment](CpuState64& state, Memory64&, bool& shouldYield) {
@@ -278,6 +284,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 return true;
             });
         dispatcherAdded[3U] = waitRegistered;
+        injectFailure();
         exitRegistered = dispatcher.registerThreadExitHandler(
             exitAddress,
             [](CpuState64& state, Memory64&) {
@@ -288,6 +295,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
 
         for (std::size_t i = 0U; i < handlers.size(); ++i) {
             const auto address = thunkBase + i * kThunkStride;
+            injectFailure();
             dispatcherAdded[i] = dispatcher.registerHandler(address, handlers[i]);
             if (!dispatcherAdded[i]) throw 0;
         }
@@ -295,8 +303,10 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
 
         for (std::size_t i = 0U; i < names.size(); ++i) {
             const auto address = thunkBase + i * kThunkStride;
+            injectFailure();
             kernel32Added[i] = registry.registerFunction("kernel32.dll", names[i], address);
             if (!kernel32Added[i]) throw 0;
+            injectFailure();
             kernelbaseAdded[i] = registry.registerFunction("kernelbase.dll", names[i], address);
             if (!kernelbaseAdded[i]) throw 0;
         }
