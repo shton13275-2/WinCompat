@@ -76,6 +76,7 @@ public:
     [[nodiscard]] GuestThreadWaitResult64 blockPrimaryThreadOn(
         std::uint32_t targetId) noexcept;
     [[nodiscard]] bool primaryThreadBlocked() const noexcept;
+    void cancelPrimaryWait() noexcept;
     [[nodiscard]] bool consumePrimaryThreadWake() noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
