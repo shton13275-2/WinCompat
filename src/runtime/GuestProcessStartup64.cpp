@@ -47,6 +47,7 @@ bool releaseGuestProcessTls64(
     startup.tlsVectorBase = 0U;
     startup.tlsVectorSize = 0U;
     startup.tebBase = 0U;
+    startup.success = false;
     return true;
 }
 
