@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <new>
 
 namespace wincompat::runtime {
 namespace {
@@ -226,7 +227,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     bool exitRegistered = false;
     std::size_t registrationStep = 0U;
     const auto injectFailure = [&]() {
-        if (registrationStep++ == failAfterRegistrationForTesting) throw 0;
+        if (registrationStep++ == failAfterRegistrationForTesting) throw std::bad_alloc{};
     };
     try {
         injectFailure();
