@@ -1,0 +1,80 @@
+#include "wincompat/runtime/GuestTlsCallbackRunner64.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+namespace {
+bool expect(bool condition, const char* message) {
+    if (!condition) std::cerr << "FAILED: " << message << '\n';
+    return condition;
+}
+}
+
+int main() {
+    using namespace wincompat;
+    bool ok = true;
+    constexpr std::uint64_t codeBase = 0x0000000142001000ULL;
+    constexpr std::uint64_t apiThunk = 0x0000000142002000ULL;
+    constexpr std::uint64_t stackBase = 0x0000000076000000ULL;
+    constexpr std::uint64_t tebBase = 0x0000000077000000ULL;
+    constexpr std::uint64_t exitAddress = 0x0000000078000000ULL;
+    constexpr std::uint64_t firstImage = 0x0000000143000000ULL;
+    constexpr std::uint64_t secondImage = 0x0000000144000000ULL;
+
+    cpu::Memory64 memory(0x10000U);
+    ok &= expect(memory.map(codeBase, 0x100U, {true, true, false}) &&
+                     memory.map(apiThunk, 0x10U, {true, false, true}) &&
+                     memory.map(tebBase, 0x1000U, {true, true, false}),
+                 "maps callback code, API thunk, and TEB");
+    // call apiThunk; ret. The thunk observes the Windows x64 callback ABI.
+    const std::array<std::uint8_t, 6> callbackCode{
+        0xE8U, 0xFBU, 0x0FU, 0x00U, 0x00U, 0xC3U
+    };
+    ok &= expect(memory.writeBytes(codeBase, callbackCode) &&
+                     memory.protect(codeBase, 0x100U, {true, false, true}),
+                 "installs an executable TLS callback fixture");
+
+    std::vector<std::uint64_t> observedImages;
+    bool argumentsValid = true;
+    runtime::GuestApiDispatcher64 dispatcher;
+    ok &= expect(dispatcher.registerHandler(
+                     apiThunk,
+                     [&observedImages, &argumentsValid, tebBase](
+                         cpu::CpuState64& state, cpu::Memory64&) {
+                         const auto rcx = state.registers[
+                             cpu::registerIndex(cpu::Register64::rcx)];
+                         const auto rdx = state.registers[
+                             cpu::registerIndex(cpu::Register64::rdx)];
+                         const auto r8 = state.registers[
+                             cpu::registerIndex(cpu::Register64::r8)];
+                         argumentsValid = argumentsValid && rdx == 1U &&
+                             r8 == 0U && state.gsBase == tebBase;
+                         observedImages.push_back(rcx);
+                         return true;
+                     }),
+                 "registers an observer for TLS callback arguments");
+
+    const std::array<runtime::GuestCodeRegion64, 1> regions{{
+        {codeBase, callbackCode.size()}
+    }};
+    const std::array<runtime::GuestTlsCallback64, 2> callbacks{{
+        {"dependency.dll", firstImage, codeBase},
+        {"importer.dll", secondImage, codeBase}
+    }};
+    const auto result = runtime::executeGuestTlsCallbacks64(
+        memory, tebBase, callbacks, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress);
+    ok &= expect(result.success && result.callbacksExecuted == 2U,
+                 "executes TLS callbacks in the supplied dependency-first order");
+    ok &= expect(argumentsValid && observedImages.size() == 2U &&
+                     observedImages[0U] == firstImage &&
+                     observedImages[1U] == secondImage,
+                 "passes image base, process-attach reason, null reserved, and TEB GS base");
+    ok &= expect(!memory.canRead(stackBase, 1U),
+                 "releases the temporary callback stack after execution");
+
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
