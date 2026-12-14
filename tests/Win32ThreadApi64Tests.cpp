@@ -1,5 +1,6 @@
 #include "wincompat/runtime/Win32ThreadApi64.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
