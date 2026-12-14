@@ -363,9 +363,10 @@ int main() {
             registry, dispatcher, memory, environment, scheduler,
             failureThunk, failAt);
         ok &= expect(!failure.success && !memory.canRead(failureThunk, 1U) &&
-                         !registry.hasModule("kernel32.dll") &&
-                         !registry.hasModule("kernelbase.dll"),
-                     "thread API registration failure rolls back thunk mapping and modules");
+                         registry.hasModule("kernel32.dll") &&
+                         registry.hasModule("kernelbase.dll") &&
+                         resolve(registry, "CreateThread") == 0U,
+                     "thread API registration failure rolls back only its exports and thunk mapping");
         for (std::size_t i = 0U; i < kThreadWin32Api64Count; ++i) {
             ok &= expect(!dispatcher.hasHandler(
                              failureThunk + static_cast<std::uint64_t>(i) * 16U),
