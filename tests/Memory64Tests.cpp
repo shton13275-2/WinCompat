@@ -14,7 +14,7 @@ bool expect(bool condition, const char* message) {
 int main() {
     using namespace wincompat::cpu;
     bool ok = true;
-    Memory64 memory(64U);
+    Memory64 memory(0x5000U);
 
     constexpr std::uint64_t highBase = 0x0000001200001000ULL;
     std::uint64_t allocatedBase = 0U;
