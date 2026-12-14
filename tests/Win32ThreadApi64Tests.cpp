@@ -147,9 +147,9 @@ int main() {
     set(state, cpu::Register64::rcx, handle);
     set(state, cpu::Register64::rdx, 0xFFFFFFFFU);
     const auto primaryWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
-    ok &= expect(primaryWait.success && get(state, cpu::Register64::rax) == 0xFFFFFFFFU &&
-                     environment.lastError() == 50U,
-                 "rejects blocking a primary-thread wait without process-runner suspension");
+    ok &= expect(primaryWait.success && primaryWait.yielded &&
+                     get(state, cpu::Register64::rax) == 0xFFFFFFFFU,
+                 "yields the primary context when it waits on a live worker");
 
     state = {};
     ok &= expect(memory.write64(rsp, returnAddress),
