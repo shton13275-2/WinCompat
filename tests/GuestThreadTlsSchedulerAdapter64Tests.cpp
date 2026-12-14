@@ -70,7 +70,10 @@ int main() {
                      !memory.canRead(teb, 1U),
                  "releases per-thread TEB after detach");
     std::string shutdownError;
+    ok &= expect(scheduler.shutdown(shutdownError) &&
+                     adapter.attachedThreadCount() == 0U,
+                 "scheduler shutdown detaches live workers before releasing stacks");
     ok &= expect(adapter.shutdown(shutdownError),
-                 "adapter shutdown succeeds after all workers detach");
+                 "adapter shutdown succeeds after scheduler lifecycle cleanup");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
