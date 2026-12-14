@@ -162,6 +162,7 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
         storage_.tlsBlockSizes = blockSizes;
     }
     const auto rollback = [&]() {
+        const std::lock_guard<std::mutex> lock(mutex_);
         static_cast<void>(releaseGuestProcessTls64(memory, storage_));
     };
 
@@ -310,11 +311,13 @@ GuestThreadTlsResult64 GuestThreadTls64::detach(
         ++result.dllsNotified;
     }
 
-    if (!releaseGuestProcessTls64(memory, storage_)) {
-        return fail({}, "Could not release thread TLS storage");
-    }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (!releaseGuestProcessTls64(memory, storage_)) {
+            state_ = GuestThreadTlsState64::failed;
+            result.error = "Could not release thread TLS storage";
+            return result;
+        }
         state_ = GuestThreadTlsState64::detached;
     }
     result.success = true;
