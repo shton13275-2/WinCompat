@@ -245,6 +245,7 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
                 if (waiter.status == GuestThreadState64::blocked &&
                     waiter.waitingOnThreadId == thread.id) {
                     waiter.waitingOnThreadId = 0U;
+                    waiter.state.registers[cpu::registerIndex(cpu::Register64::rax)] = 0U;
                     waiter.status = GuestThreadState64::ready;
                 }
             }
