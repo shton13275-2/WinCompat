@@ -1,5 +1,7 @@
 #include "wincompat/runtime/GuestThreadScheduler64.hpp"
 
+#include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -134,5 +136,72 @@ int main() {
     ok &= expect(scheduler.blockThreadOn(waiter, waiter) ==
                      runtime::GuestThreadWaitResult64::selfWait,
                  "rejects waiting on the current thread itself");
+
+    {
+        cpu::Memory64 waitMemory(0x4000U);
+        constexpr std::uint64_t waitCode = 0x140001000ULL;
+        constexpr std::uint64_t waitThunk = waitCode + 0x100U;
+        std::vector<std::uint8_t> waitBytes(0x30U, 0x90U);
+        const std::array<std::uint8_t, 11U> waiterCode{
+            0xE8U, 0xFBU, 0x00U, 0x00U, 0x00U, // call wait thunk
+            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // mov eax,1
+            0xC3U
+        };
+        const std::array<std::uint8_t, 6U> targetCode{
+            0xB8U, 0x02U, 0x00U, 0x00U, 0x00U, 0xC3U
+        };
+        std::copy(waiterCode.begin(), waiterCode.end(), waitBytes.begin());
+        std::copy(targetCode.begin(), targetCode.end(), waitBytes.begin() + 0x20U);
+        ok &= expect(waitMemory.map(waitCode, waitBytes.size(), {true, true, false}) &&
+                         waitMemory.writeBytes(waitCode, waitBytes) &&
+                         waitMemory.protect(waitCode, waitBytes.size(), {true, false, true}),
+                     "installs guest waiter and target routines");
+        ok &= expect(waitMemory.map(waitThunk, 0x10U, {true, false, true}),
+                     "maps guest wait API thunk");
+        const runtime::GuestCodeRegion64 waitRegion{waitCode, waitBytes.size()};
+        runtime::GuestApiDispatcher64 waitDispatcher;
+        runtime::GuestThreadScheduler64* waitScheduler = nullptr;
+        std::uint32_t targetHandle = 0U;
+        ok &= expect(waitDispatcher.registerYieldHandler(
+                         waitThunk,
+                         [&](cpu::CpuState64& state, cpu::Memory64&, bool& shouldYield) {
+                             const auto result = waitScheduler->blockThreadOn(
+                                 waitScheduler->currentThreadId(), targetHandle);
+                             shouldYield = result == runtime::GuestThreadWaitResult64::blocked;
+                             if (!shouldYield)
+                                 state.registers[cpu::registerIndex(cpu::Register64::rax)] = 0U;
+                             return result != runtime::GuestThreadWaitResult64::invalidHandle &&
+                                    result != runtime::GuestThreadWaitResult64::selfWait;
+                         }),
+                     "registers scheduler-aware yielding wait handler");
+        runtime::GuestThreadScheduler64 waitSchedulerInstance(
+            waitMemory, waitDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&waitRegion, 1U),
+            0x71001000ULL, 88U, 0x4000U, 0x70010000ULL);
+        waitScheduler = &waitSchedulerInstance;
+        std::uint32_t waiterHandle = 0U, createError = 0U;
+        ok &= expect(waitSchedulerInstance.createThread(waitCode, 0U, waiterHandle, createError) &&
+                         waitSchedulerInstance.createThread(waitCode + 0x20U, 0U,
+                                                            targetHandle, createError),
+                     "creates guest waiter and target threads");
+        auto waitStep = waitSchedulerInstance.runNextQuantum(16U);
+        runtime::GuestThreadInfo64 waiterInfo{};
+        ok &= expect(waitStep.ranThread && waitStep.threadId == waiterHandle &&
+                         waitStep.state == runtime::GuestThreadState64::blocked &&
+                         waitSchedulerInstance.getThreadInfo(waiterHandle, waiterInfo, createError) &&
+                         waiterInfo.state == runtime::GuestThreadState64::blocked,
+                     "parks the current guest worker at the API yield boundary");
+        waitStep = waitSchedulerInstance.runNextQuantum(16U);
+        ok &= expect(waitStep.ranThread && waitStep.threadId == targetHandle &&
+                         waitStep.state == runtime::GuestThreadState64::terminated,
+                     "runs the wait target while the caller is blocked");
+        waitStep = waitSchedulerInstance.runNextQuantum(16U);
+        ok &= expect(waitStep.ranThread && waitStep.threadId == waiterHandle &&
+                         waitStep.state == runtime::GuestThreadState64::terminated,
+                     "resumes guest caller after target termination");
+        ok &= expect(waitSchedulerInstance.getThreadInfo(waiterHandle, waiterInfo, createError) &&
+                         waiterInfo.exitCode == 1U,
+                     "continues guest instructions after the wait API returns");
+    }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
