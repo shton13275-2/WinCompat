@@ -243,12 +243,16 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
             thread.status == GuestThreadState64::failed) {
             if (primaryWaitingOnThreadId_ == thread.id) {
                 primaryWaitingOnThreadId_ = 0U;
+                primaryWaitDeadlineMilliseconds_ = 0U;
+                primaryWakeResult_ = 0U;
                 primaryThreadWakePending_ = true;
             }
             for (auto& waiter : threads_) {
                 if (waiter.status == GuestThreadState64::blocked &&
                     waiter.waitingOnThreadId == thread.id) {
                     waiter.waitingOnThreadId = 0U;
+                    waiter.waitDeadlineMilliseconds = 0U;
+                    waiter.waitResult = 0U;
                     waiter.state.registers[cpu::registerIndex(cpu::Register64::rax)] = 0U;
                     waiter.status = GuestThreadState64::ready;
                 }
@@ -283,6 +287,12 @@ bool GuestThreadScheduler64::getThreadInfo(
 }
 GuestThreadWaitResult64 GuestThreadScheduler64::blockThreadOn(
     std::uint32_t waiterId, std::uint32_t targetId) noexcept {
+    return waitThreadOn(waiterId, targetId, 0xFFFFFFFFU);
+}
+
+GuestThreadWaitResult64 GuestThreadScheduler64::waitThreadOn(
+    std::uint32_t waiterId, std::uint32_t targetId,
+    std::uint32_t timeoutMilliseconds) noexcept {
     auto* waiter = findThread(waiterId);
     const auto* target = findThread(targetId);
     if (waiter == nullptr || target == nullptr ||
@@ -296,13 +306,29 @@ GuestThreadWaitResult64 GuestThreadScheduler64::blockThreadOn(
         !(waiter->status == GuestThreadState64::running &&
           waiterId == currentThreadId_))
         return GuestThreadWaitResult64::invalidHandle;
+    if (timeoutMilliseconds == 0U) {
+        waiter->state.registers[cpu::registerIndex(cpu::Register64::rax)] = 258U;
+        return GuestThreadWaitResult64::timedOut;
+    }
     waiter->status = GuestThreadState64::blocked;
     waiter->waitingOnThreadId = targetId;
+    waiter->waitResult = 0U;
+    waiter->waitDeadlineMilliseconds = timeoutMilliseconds == 0xFFFFFFFFU
+        ? 0U
+        : (virtualTimeMilliseconds_ >
+            std::numeric_limits<std::uint64_t>::max() - timeoutMilliseconds
+            ? std::numeric_limits<std::uint64_t>::max()
+            : virtualTimeMilliseconds_ + timeoutMilliseconds);
     return GuestThreadWaitResult64::blocked;
 }
 
 GuestThreadWaitResult64 GuestThreadScheduler64::blockPrimaryThreadOn(
     std::uint32_t targetId) noexcept {
+    return waitPrimaryThreadOn(targetId, 0xFFFFFFFFU);
+}
+
+GuestThreadWaitResult64 GuestThreadScheduler64::waitPrimaryThreadOn(
+    std::uint32_t targetId, std::uint32_t timeoutMilliseconds) noexcept {
     const auto* target = findThread(targetId);
     if (target == nullptr || !target->handleOpen)
         return GuestThreadWaitResult64::invalidHandle;
@@ -313,7 +339,18 @@ GuestThreadWaitResult64 GuestThreadScheduler64::blockPrimaryThreadOn(
         return GuestThreadWaitResult64::alreadyCompleted;
     if (primaryWaitingOnThreadId_ != 0U)
         return GuestThreadWaitResult64::invalidHandle;
+    if (timeoutMilliseconds == 0U) {
+        primaryWakeResult_ = 258U;
+        return GuestThreadWaitResult64::timedOut;
+    }
     primaryWaitingOnThreadId_ = targetId;
+    primaryWaitDeadlineMilliseconds_ = timeoutMilliseconds == 0xFFFFFFFFU
+        ? 0U
+        : (virtualTimeMilliseconds_ >
+            std::numeric_limits<std::uint64_t>::max() - timeoutMilliseconds
+            ? std::numeric_limits<std::uint64_t>::max()
+            : virtualTimeMilliseconds_ + timeoutMilliseconds);
+    primaryWakeResult_ = 0U;
     return GuestThreadWaitResult64::blocked;
 }
 bool GuestThreadScheduler64::primaryThreadBlocked() const noexcept {
@@ -322,12 +359,53 @@ bool GuestThreadScheduler64::primaryThreadBlocked() const noexcept {
 
 void GuestThreadScheduler64::cancelPrimaryWait() noexcept {
     primaryWaitingOnThreadId_ = 0U;
+    primaryWaitDeadlineMilliseconds_ = 0U;
+    primaryWakeResult_ = 0U;
     primaryThreadWakePending_ = false;
 }
 bool GuestThreadScheduler64::consumePrimaryThreadWake() noexcept {
     const bool pending = primaryThreadWakePending_;
     primaryThreadWakePending_ = false;
     return pending;
+}
+std::uint32_t GuestThreadScheduler64::consumePrimaryThreadWakeResult() noexcept {
+    primaryThreadWakePending_ = false;
+    const auto result = primaryWakeResult_;
+    primaryWakeResult_ = 0U;
+    return result;
+}
+
+bool GuestThreadScheduler64::advanceVirtualTime(
+    std::uint64_t elapsedMilliseconds) noexcept {
+    if (shutdown_ || elapsedMilliseconds == 0U) return !shutdown_;
+    virtualTimeMilliseconds_ =
+        virtualTimeMilliseconds_ > std::numeric_limits<std::uint64_t>::max() - elapsedMilliseconds
+        ? std::numeric_limits<std::uint64_t>::max()
+        : virtualTimeMilliseconds_ + elapsedMilliseconds;
+    for (auto& thread : threads_) {
+        if (thread.status != GuestThreadState64::blocked ||
+            thread.waitDeadlineMilliseconds == 0U ||
+            thread.waitDeadlineMilliseconds > virtualTimeMilliseconds_)
+            continue;
+        thread.waitingOnThreadId = 0U;
+        thread.waitDeadlineMilliseconds = 0U;
+        thread.waitResult = 258U;
+        thread.state.registers[cpu::registerIndex(cpu::Register64::rax)] = 258U;
+        thread.status = GuestThreadState64::ready;
+    }
+    if (primaryWaitingOnThreadId_ != 0U &&
+        primaryWaitDeadlineMilliseconds_ != 0U &&
+        primaryWaitDeadlineMilliseconds_ <= virtualTimeMilliseconds_) {
+        primaryWaitingOnThreadId_ = 0U;
+        primaryWaitDeadlineMilliseconds_ = 0U;
+        primaryWakeResult_ = 258U;
+        primaryThreadWakePending_ = true;
+    }
+    return true;
+}
+
+std::uint64_t GuestThreadScheduler64::virtualTimeMilliseconds() const noexcept {
+    return virtualTimeMilliseconds_;
 }
 
 bool GuestThreadScheduler64::closeThread(std::uint32_t handle, std::uint32_t& error) noexcept {
