@@ -45,7 +45,7 @@ public:
         std::uint64_t exitAddress,
         std::uint64_t instructionLimit = 100000U);
 
-    [[nodiscard]] GuestDllInitializationState64 state() const noexcept;
+    [[nodiscard]] GuestDllInitializationState64 state() const;
 
 private:
     mutable std::mutex mutex_;
