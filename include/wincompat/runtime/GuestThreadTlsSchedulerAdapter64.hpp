@@ -25,7 +25,8 @@ public:
         std::vector<GuestCodeRegion64> codeRegions,
         const GuestApiDispatcher64& dispatcher,
         std::uint64_t invocationExitAddress,
-        std::uint32_t processId = 1U,
+        std::uint32_t processId,
+        std::uint64_t pebBase,
         std::uint64_t tebMinimumAddress = 0x0000000076000000ULL,
         std::uint64_t tebMaximumAddressExclusive = 0x000000007F000000ULL,
         std::uint64_t tlsMinimumAddress = 0x0000000060000000ULL,
@@ -63,6 +64,7 @@ private:
     const GuestApiDispatcher64* dispatcher_;
     std::uint64_t invocationExitAddress_;
     std::uint32_t processId_;
+    std::uint64_t pebBase_;
     std::uint64_t tebMinimumAddress_;
     std::uint64_t tebMaximumAddressExclusive_;
     std::uint64_t tlsMinimumAddress_;
