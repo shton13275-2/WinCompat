@@ -206,32 +206,35 @@ int main() {
     // If all workers are blocked in a dependency cycle while primary waits,
     // the coordinator must report deadlock instead of silently spinning.
     {
+        runtime::GuestThreadScheduler64 deadlockScheduler(
+            memory, dispatcher, regions, exitAddress, 1U, 0x4000U,
+            0x70050000ULL);
         std::uint32_t firstBlocked = 0U, secondBlocked = 0U;
-        ok &= expect(workerScheduler.createThread(
-                         coordinatedCode + 0x20U, 0U,
-                         firstBlocked, coordinatedError) &&
-                         workerScheduler.createThread(
-                         coordinatedCode + 0x20U, 0U,
-                         secondBlocked, coordinatedError),
+        std::uint32_t createError = 0U;
+        ok &= expect(deadlockScheduler.createThread(
+                         codeBase, 0U, firstBlocked, createError) &&
+                         deadlockScheduler.createThread(
+                         codeBase, 0U, secondBlocked, createError),
                      "creates workers for coordinator deadlock detection");
-        ok &= expect(workerScheduler.blockThreadOn(firstBlocked, secondBlocked) ==
+        ok &= expect(deadlockScheduler.blockThreadOn(firstBlocked, secondBlocked) ==
                          runtime::GuestThreadWaitResult64::blocked &&
-                         workerScheduler.blockThreadOn(secondBlocked, firstBlocked) ==
+                         deadlockScheduler.blockThreadOn(secondBlocked, firstBlocked) ==
+                         runtime::GuestThreadWaitResult64::blocked &&
+                         deadlockScheduler.blockPrimaryThreadOn(firstBlocked) ==
                          runtime::GuestThreadWaitResult64::blocked,
-                     "creates a worker wait cycle with no runnable worker");
-        coordinatedTarget = firstBlocked;
-        runtime::GuestProcessExecutionSession64 blockedPrimarySession(coordinatedStartup);
+                     "creates primary and worker wait cycle with no runnable worker");
+        runtime::GuestProcessExecutionSession64 blockedPrimarySession(startup);
         runtime::GuestProcessThreadCoordinator64 blockedCoordinator(
-            blockedPrimarySession, workerScheduler, coordinatedMemory,
-            std::span<const runtime::GuestCodeRegion64>(&coordinatedRegion, 1U),
-            coordinatedDispatcher, coordinatedExit);
-        const auto blockedPrimary = blockedCoordinator.runNextQuantum(16U);
+            blockedPrimarySession, deadlockScheduler, memory, regions,
+            dispatcher, exitAddress);
         const auto deadlockStep = blockedCoordinator.runNextQuantum(1U);
-        ok &= expect(blockedPrimary.primaryBlocked &&
-                         deadlockStep.primaryBlocked && deadlockStep.deadlocked &&
+        ok &= expect(deadlockStep.primaryBlocked && deadlockStep.deadlocked &&
                          !deadlockStep.ranWorker && !deadlockStep.ranPrimary &&
                          !deadlockStep.error.empty(),
                      "reports deadlock when primary waits and no worker can run");
+        std::string shutdownError;
+        ok &= expect(deadlockScheduler.shutdown(shutdownError),
+                     "shuts down scheduler after coordinator deadlock");
     }
 
     const auto invalid = runtime::executeGuestProcess64(
