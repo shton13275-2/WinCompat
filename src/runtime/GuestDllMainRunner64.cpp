@@ -21,7 +21,8 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
     std::span<const GuestCodeRegion64> codeRegions,
     const GuestApiDispatcher64& dispatcher,
     std::uint64_t stackBase, std::uint64_t stackSize,
-    std::uint64_t exitAddress, std::uint64_t instructionLimit) {
+    std::uint64_t exitAddress, std::uint64_t instructionLimit,
+    std::uint32_t reason) {
     GuestDllMainExecutionResult64 result{};
     if (module.entryPoint == 0U) {
         result.success = true;
@@ -79,7 +80,7 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
     initialState.gsBase = tebBase;
     initialState.registers[cpu::registerIndex(cpu::Register64::rcx)] =
         module.imageBase;
-    initialState.registers[cpu::registerIndex(cpu::Register64::rdx)] = 1U;
+    initialState.registers[cpu::registerIndex(cpu::Register64::rdx)] = reason;
     initialState.registers[cpu::registerIndex(cpu::Register64::r8)] = 0U;
     initialState.registers[cpu::registerIndex(cpu::Register64::rsp)] =
         initialRsp;
@@ -98,7 +99,7 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
             ? "DllMain execution did not complete" : execution.error;
         return failed;
     }
-    if (execution.state.registers[
+    if (reason == 1U && execution.state.registers[
             cpu::registerIndex(cpu::Register64::rax)] == 0U) {
         return fail(module, "DllMain returned FALSE for DLL_PROCESS_ATTACH");
     }
