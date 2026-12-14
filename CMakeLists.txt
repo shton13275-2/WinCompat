@@ -112,6 +112,9 @@ if(BUILD_TESTING)
     add_executable(wincompat_win32_api64_tests tests/Win32Api64Tests.cpp)
     target_link_libraries(wincompat_win32_api64_tests PRIVATE wincompat_core)
 
+    add_executable(wincompat_win32_module_api64_tests tests/Win32ModuleApi64Tests.cpp)
+    target_link_libraries(wincompat_win32_module_api64_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_guest_tls64_tests tests/GuestTls64Tests.cpp)
     target_link_libraries(wincompat_guest_tls64_tests PRIVATE wincompat_core)
 
