@@ -5,7 +5,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kThreadWin32Api64Count = 3U;
+inline constexpr std::size_t kThreadWin32Api64Count = 4U;
 
 [[nodiscard]] Win32ApiInstallResult64 registerThreadWin32Apis64(
     ApiRegistry& registry,
