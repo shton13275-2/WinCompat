@@ -136,8 +136,14 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             return true;
         },
         [&scheduler, &environment](CpuState64& state, Memory64& guestMemory) {
-            const auto handle = static_cast<std::uint32_t>(arg(state, Register64::rcx));
+            const auto rawHandle = arg(state, Register64::rcx);
             const auto output = arg(state, Register64::rdx);
+            if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(state, 0U);
+                return true;
+            }
+            const auto handle = static_cast<std::uint32_t>(rawHandle);
             if (output == 0U || !guestMemory.canWrite(output, sizeof(std::uint32_t))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(state, 0U);
@@ -159,7 +165,13 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             return true;
         },
         [&scheduler, &environment](CpuState64& state, Memory64&) {
-            const auto handle = static_cast<std::uint32_t>(arg(state, Register64::rcx));
+            const auto rawHandle = arg(state, Register64::rcx);
+            if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(state, 0U);
+                return true;
+            }
+            const auto handle = static_cast<std::uint32_t>(rawHandle);
             std::uint32_t error = 0U;
             if (!scheduler.closeThread(handle, error)) {
                 environment.setLastError(error);
