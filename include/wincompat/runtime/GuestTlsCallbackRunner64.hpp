@@ -3,6 +3,7 @@
 #include "wincompat/runtime/GuestApiDispatcher64.hpp"
 #include "wincompat/runtime/GuestTlsThread64.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
