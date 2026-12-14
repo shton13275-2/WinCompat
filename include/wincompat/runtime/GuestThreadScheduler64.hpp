@@ -76,6 +76,7 @@ public:
     [[nodiscard]] GuestThreadWaitResult64 blockPrimaryThreadOn(
         std::uint32_t targetId) noexcept;
     [[nodiscard]] bool primaryThreadBlocked() const noexcept;
+    [[nodiscard]] bool consumePrimaryThreadWake() noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
@@ -124,6 +125,7 @@ private:
     std::uint32_t primaryThreadId_{1U};
     std::uint32_t currentThreadId_{1U};
     std::uint32_t primaryWaitingOnThreadId_{0U};
+    bool primaryThreadWakePending_{false};
     std::uint64_t exitAddress_{0U};
     std::uint64_t defaultStackSize_{64U * 1024U};
     std::uint64_t nextStackBase_{0x0000000074000000ULL};
