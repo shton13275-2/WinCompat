@@ -96,3 +96,25 @@ concurrency unless separately implemented and tested.
 This milestone does not implement Windows kernel scheduling, host threads,
 preemptive execution, loader-lock semantics, dynamic LoadLibrary re-entry from
 DllMain, APCs, fibers, or complete Windows thread-object semantics.
+
+
+## Implementation progress (2026-12-14)
+
+Implemented in the current branch:
+
+- A bounded x64 round-robin scheduler with independent `CpuState64` and
+  guest stacks for worker threads.
+- Windows x64 entry-state setup: RCX carries the start parameter, RSP has the
+  required entry alignment, and the return sentinel terminates the worker.
+- Per-quantum execution through `run64WithApiDispatch`, with instruction
+  budget exhaustion preserving the worker context for its next quantum.
+- Thread information, exit-code capture, handle close, and stack cleanup.
+- A pre-runnable thread-created hook that can allocate a TEB/TLS vector and
+  assign the worker's GS base, plus a one-shot termination hook that can run
+  thread-detach notifications before the stack is released.
+- Dedicated scheduler tests registered in CMake.
+
+Not yet implemented: a concrete adapter that owns each worker's TEB and
+`GuestThreadTls64` instance, the primary-thread context registration/switch
+path, and x64 Win32 thread API integration. The hooks are lifecycle seams,
+not a claim that DLL thread notifications are already executed.
