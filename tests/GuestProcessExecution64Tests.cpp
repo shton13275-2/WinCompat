@@ -203,6 +203,88 @@ int main() {
     }
 
 
+    // A finite primary wait must resume through the coordinator with
+    // WAIT_TIMEOUT, not be mistaken for successful object completion.
+    {
+        cpu::Memory64 timeoutMemory(0x20000U);
+        constexpr std::uint64_t timeoutCode = 0x0000000186500000ULL;
+        constexpr std::uint64_t timeoutThunk = timeoutCode + 0x100U;
+        constexpr std::uint64_t timeoutExit = 0x000000007E450000ULL;
+        constexpr std::uint64_t timeoutTeb = 0x000000007C450000ULL;
+        constexpr std::uint64_t timeoutStack = 0x000000007D450000ULL;
+        constexpr std::uint64_t timeoutStackSize = 0x2000U;
+        std::array<std::uint8_t, 0x40U> bytes{};
+        const auto next = timeoutCode + 5U;
+        const auto displacement = static_cast<std::int32_t>(
+            static_cast<std::int64_t>(timeoutThunk) - static_cast<std::int64_t>(next));
+        const auto raw = static_cast<std::uint32_t>(displacement);
+        bytes[0] = 0xE8U;
+        for (unsigned i = 0U; i < 4U; ++i)
+            bytes[1U + i] = static_cast<std::uint8_t>(raw >> (i * 8U));
+        bytes[5] = 0xC3U;
+        bytes[0x20] = 0xC3U;
+        ok &= expect(timeoutMemory.map(timeoutCode, bytes.size(), {true, true, false}) &&
+                         timeoutMemory.writeBytes(timeoutCode, bytes) &&
+                         timeoutMemory.protect(timeoutCode, bytes.size(), {true, false, true}) &&
+                         timeoutMemory.map(timeoutThunk, 0x10U, {true, false, true}) &&
+                         timeoutMemory.map(timeoutTeb, 0x1000U, {true, true, false}) &&
+                         timeoutMemory.map(timeoutStack, timeoutStackSize, {true, true, false}) &&
+                         timeoutMemory.write64(timeoutStack + timeoutStackSize - 8U, timeoutExit),
+                     "maps primary finite-wait fixture");
+        const runtime::GuestCodeRegion64 region{timeoutCode, bytes.size()};
+        runtime::GuestApiDispatcher64 timeoutDispatcher;
+        runtime::GuestThreadScheduler64* scheduler = nullptr;
+        runtime::GuestThreadScheduler64 workers(
+            timeoutMemory, timeoutDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&region, 1U),
+            timeoutExit, 1U, 0x4000U, 0x70035000ULL);
+        scheduler = &workers;
+        std::uint32_t target = 0U, createError = 0U;
+        ok &= expect(workers.createThread(timeoutCode + 0x20U, 0U, target, createError),
+                     "creates active target for primary finite wait");
+        ok &= expect(timeoutDispatcher.registerYieldHandler(
+                         timeoutThunk,
+                         [&](cpu::CpuState64& state, cpu::Memory64&, bool& shouldYield) {
+                             const auto result = scheduler->waitPrimaryThreadOn(target, 3U);
+                             shouldYield = result == runtime::GuestThreadWaitResult64::blocked;
+                             state.registers[cpu::registerIndex(cpu::Register64::rax)] =
+                                 shouldYield ? 0xFFFFFFFFU :
+                                 result == runtime::GuestThreadWaitResult64::timedOut ? 258U : 0U;
+                             return result != runtime::GuestThreadWaitResult64::invalidHandle &&
+                                    result != runtime::GuestThreadWaitResult64::selfWait;
+                         }),
+                     "registers primary finite-wait handler");
+        runtime::GuestProcessStartupResult64 timeoutStartup{};
+        timeoutStartup.success = true;
+        timeoutStartup.initialState.rip = timeoutCode;
+        timeoutStartup.initialState.gsBase = timeoutTeb;
+        timeoutStartup.initialState.registers[
+            cpu::registerIndex(cpu::Register64::rsp)] =
+                timeoutStack + timeoutStackSize - 8U;
+        runtime::GuestProcessExecutionSession64 primary(timeoutStartup);
+        runtime::GuestProcessThreadCoordinator64 coordinator(
+            primary, workers, timeoutMemory,
+            std::span<const runtime::GuestCodeRegion64>(&region, 1U),
+            timeoutDispatcher, timeoutExit);
+        const auto parked = coordinator.runNextQuantum(8U);
+        ok &= expect(parked.ranPrimary && parked.primaryBlocked,
+                     "parks primary while finite wait is pending");
+        ok &= expect(workers.advanceVirtualTime(2U) && workers.primaryThreadBlocked(),
+                     "keeps primary parked before finite deadline");
+        ok &= expect(workers.advanceVirtualTime(1U) && !workers.primaryThreadBlocked(),
+                     "expires primary wait at virtual deadline");
+        static_cast<void>(coordinator.runNextQuantum(1U)); // worker turn
+        const auto resumed = coordinator.runNextQuantum(8U);
+        ok &= expect(resumed.ranPrimary &&
+                         resumed.primary.state == runtime::GuestProcessExecutionState64::completed &&
+                         resumed.primary.exitCode == 258U &&
+                         !resumed.primaryBlocked,
+                     "resumes primary with WAIT_TIMEOUT through coordinator");
+        std::string shutdownError;
+        ok &= expect(workers.shutdown(shutdownError),
+                     "shuts down primary finite-wait fixture");
+    }
+
     // If all workers are blocked in a dependency cycle while primary waits,
     // the coordinator must report deadlock instead of silently spinning.
     {
