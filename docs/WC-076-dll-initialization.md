@@ -97,11 +97,10 @@ to allocate them automatically. The automatic path passes an explicit
 pre-reserved-storage flag through TLS initialization, so pre-existing mappings
 are reused only when the caller declares ownership; unrelated writable mappings
 are never guessed to be TLS storage. Automatic reservations are released and
-the TEB TLS pointer is cleared if DLL initialization fails. Process-startup
-integration with the EXE's own TLS callbacks and entry-point handoff remains
-pending. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
-inside DllMain, loader-lock semantics, and complete PEB loader lists remain
-out of scope.
+the TEB TLS pointer is cleared if DLL initialization fails. Process-startup integration, process detach coordination, and per-thread
+attach/detach notifications are now implemented as bounded primitives.
+Dynamic LoadLibrary from inside DllMain, loader-lock semantics, and complete
+PEB loader lists remain out of scope.
 
 ## Acceptance
 
@@ -171,3 +170,34 @@ It releases process TLS storage only after all notifications succeed. A
 partial failure is latched to prevent repeating already-executed guest
 notifications; the host may still explicitly release the retained TLS
 mappings if it chooses not to continue teardown.
+
+
+## Per-thread TLS and notifications
+
+`GuestThreadTls64` allocates a distinct static TLS block set and module-indexed
+vector for each guest thread. The supplied module layout must match process
+startup order: primary EXE first, then DLLs in dependency-first order. The
+module TLS index slots are populated with the same process-wide dense indices,
+while each thread receives independent blocks and a distinct TEB vector.
+The implementation publishes the vector through that thread's TEB only after
+all TLS blocks and callback targets have been validated.
+
+Thread attach notifications run for each DLL in dependency-first order:
+its TLS callbacks execute in PE order, followed by its DllMain with
+`DLL_THREAD_ATTACH` (2) and a null reserved argument. The primary EXE receives
+its TLS callbacks after DLL notifications; it does not receive DllMain.
+
+Thread detach runs the primary EXE's TLS callbacks first, then DLLs in reverse
+dependency order, with each DLL's TLS callbacks before its DllMain using
+`DLL_THREAD_DETACH` (3). After successful notifications,
+`releaseGuestProcessTls64` clears only that thread's TEB vector pointer and
+releases its owned TLS mappings. Duplicate attach/detach attempts are rejected.
+
+If a thread notification fails after TLS storage has been published, the
+thread object latches a failed state and retains ownership metadata. The host
+may call `releaseAfterFailure` to force-release those mappings when it elects
+not to retry guest notifications. This forced cleanup does not undo guest-side
+effects from notifications that already ran. Tests cover two simultaneously
+live guest threads with distinct TLS vectors, notification arguments and
+ordering, normal detach, duplicate detach rejection, and forced cleanup after
+a failed attach notification.
