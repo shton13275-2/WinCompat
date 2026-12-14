@@ -95,8 +95,18 @@ void GuestThreadScheduler64::releaseStack(Thread& thread) noexcept {
     }
 }
 void GuestThreadScheduler64::notifyCurrentThreadChanged() noexcept {
-    if (!currentThreadChangedCallback_) return;
-    try { currentThreadChangedCallback_(currentThreadId_); } catch (...) {}
+    if (currentThreadChangedCallback_) {
+        try { currentThreadChangedCallback_(currentThreadId_); } catch (...) {}
+    }
+    if (currentThreadContextChangedCallback_) {
+        std::uint64_t gsBase = 0U;
+        if (const auto* thread = findThread(currentThreadId_)) {
+            gsBase = thread->state.gsBase;
+        }
+        try {
+            currentThreadContextChangedCallback_(currentThreadId_, gsBase);
+        } catch (...) {}
+    }
 }
 
 bool GuestThreadScheduler64::createThread(
@@ -495,6 +505,10 @@ bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
 }
 void GuestThreadScheduler64::setCurrentThreadChangedCallback(std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
+}
+void GuestThreadScheduler64::setCurrentThreadContextChangedCallback(
+    std::function<void(std::uint32_t, std::uint64_t)> callback) {
+    currentThreadContextChangedCallback_ = std::move(callback);
 }
 void GuestThreadScheduler64::setThreadCreatedCallback(
     std::function<bool(std::uint32_t, std::uint64_t, std::uint64_t,
