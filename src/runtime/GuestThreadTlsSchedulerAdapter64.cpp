@@ -91,16 +91,28 @@ bool GuestThreadTlsSchedulerAdapter64::attach(
         return false;
     }
 
-    Record pending{tebBase, stackBase, stackSize, std::move(tls)};
+    decltype(records_)::iterator inserted;
     try {
-        records_.emplace(threadId, std::move(pending));
+        const auto result = records_.try_emplace(threadId);
+        if (!result.second) {
+            static_cast<void>(tls->detach(
+                *memory_, dependencyFirstDlls_, executable_, codeRegions_,
+                *dispatcher_, stackBase, stackSize, invocationExitAddress_));
+            static_cast<void>(memory_->unmap(tebBase, 0x1000U));
+            error = kGuestThreadErrorInvalidParameter64;
+            return false;
+        }
+        inserted = result.first;
     } catch (...) {
-        // Preserve ownership in the local record if map allocation fails.
-        if (pending.tls) static_cast<void>(pending.tls->releaseAfterFailure(*memory_));
+        const auto detached = tls->detach(
+            *memory_, dependencyFirstDlls_, executable_, codeRegions_,
+            *dispatcher_, stackBase, stackSize, invocationExitAddress_);
+        if (!detached.success) static_cast<void>(tls->releaseAfterFailure(*memory_));
         static_cast<void>(memory_->unmap(tebBase, 0x1000U));
         error = kGuestThreadErrorNotEnoughMemory64;
         return false;
     }
+    inserted->second = Record{tebBase, stackBase, stackSize, std::move(tls)};
     state.gsBase = tebBase;
     return true;
 }
