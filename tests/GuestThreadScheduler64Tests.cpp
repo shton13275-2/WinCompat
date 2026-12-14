@@ -172,6 +172,10 @@ int main() {
         ok &= expect(primaryWaitScheduler.blockPrimaryThreadOn(targetId) ==
                          runtime::GuestThreadWaitResult64::alreadyCompleted,
                      "primary wait returns immediately for a completed target");
+        ok &= expect(primaryWaitScheduler.consumePrimaryThreadWake(),
+                     "reports a one-shot primary wake notification");
+        ok &= expect(!primaryWaitScheduler.consumePrimaryThreadWake(),
+                     "consumes the primary wake notification only once");
     }
 
     {
