@@ -40,6 +40,54 @@ bool Memory64::map(std::uint64_t base, std::uint64_t size,
     return true;
 }
 
+bool Memory64::mapFirstAvailable(
+    std::uint64_t size, std::uint64_t alignment,
+    std::uint64_t minimumBase, std::uint64_t maximumAddressExclusive,
+    MemoryPermissions64 permissions, std::uint64_t& mappedBase) noexcept {
+    if (size == 0U || alignment == 0U ||
+        (alignment & (alignment - 1U)) != 0U ||
+        minimumBase >= maximumAddressExclusive ||
+        size > maximumAddressExclusive - minimumBase) {
+        return false;
+    }
+
+    const auto alignUp = [alignment](std::uint64_t value,
+                                     std::uint64_t& aligned) noexcept {
+        const auto mask = alignment - 1U;
+        if (value > std::numeric_limits<std::uint64_t>::max() - mask) {
+            return false;
+        }
+        aligned = (value + mask) & ~mask;
+        return true;
+    };
+
+    std::uint64_t candidate = 0U;
+    if (!alignUp(minimumBase, candidate)) return false;
+
+    while (candidate < maximumAddressExclusive &&
+           size <= maximumAddressExclusive - candidate) {
+        const auto candidateEnd = candidate + size;
+        const Region* collision = nullptr;
+        std::uint64_t collisionEnd = 0U;
+        for (const auto& region : regions_) {
+            const auto regionSize = static_cast<std::uint64_t>(region.bytes.size());
+            const auto regionEnd = region.base + regionSize;
+            if (candidate < regionEnd && region.base < candidateEnd &&
+                (collision == nullptr || region.base < collision->base)) {
+                collision = &region;
+                collisionEnd = regionEnd;
+            }
+        }
+        if (collision == nullptr) {
+            if (!map(candidate, size, permissions)) return false;
+            mappedBase = candidate;
+            return true;
+        }
+        if (!alignUp(collisionEnd, candidate)) return false;
+    }
+    return false;
+}
+
 bool Memory64::unmap(std::uint64_t base, std::uint64_t size) noexcept {
     if (size == 0U) {
         return false;
