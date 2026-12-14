@@ -334,6 +334,14 @@ int main() {
                      "reads PEB loader data and both load-order entries");
         ok &= expect(secondLink == tailLink,
                      "links the imported DLL as the final load-order entry");
+        if (firstDllBase != result.image.imageBase ||
+            secondDllBase != 0x0000000180000000ULL) {
+            std::cerr << "loader diagnostics: image=" << std::hex
+                      << result.image.imageBase << " first=" << firstDllBase
+                      << " second=" << secondDllBase << " firstLink=" << firstLink
+                      << " secondLink=" << secondLink << " head=" << loadHead
+                      << std::dec << '\\n';
+        }
         ok &= expect(firstDllBase == result.image.imageBase,
                      "publishes the EXE as the first load-order entry");
         ok &= expect(secondDllBase == 0x0000000180000000ULL,
