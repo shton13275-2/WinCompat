@@ -228,3 +228,16 @@ wait semantics.
 ### Real WaitForSingleObject thunk integration test (2026-12-14)
 
 The x64 thread API test now starts a target worker and a caller worker, writes guest x64 code that loads the target handle and INFINITE timeout, calls the registered WaitForSingleObject thunk, and returns after the API resumes. The test verifies that the caller becomes blocked, the scheduler runs the target to termination, and the caller resumes and exits with WAIT_OBJECT_0 in RAX. This exercises the actual API registration, dispatcher yield path, scheduler blocking/wakeup, and guest continuation together; it replaces reliance on only the synthetic yield-handler fixture for this API path.
+
+
+## Multi-worker TLS isolation integration test (2026-12-14)
+
+The adapter test now creates two simultaneously live x64 workers with a
+TLS-bearing DLL. Each worker receives a distinct TEB, TLS vector, and DLL TLS
+block. The test writes different values into the two guest TLS blocks and
+checks that each value remains independent. A real guest TLS callback calls
+a registered API thunk; the observer verifies DLL_THREAD_ATTACH and
+DLL_THREAD_DETACH execute with the corresponding worker's GS base/TEB and
+the expected notification reason. Scheduler shutdown drives detach while
+the worker stacks are still mapped and verifies that both TEB allocations
+are released.
