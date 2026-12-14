@@ -303,11 +303,8 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         scheduler.setCurrentThreadContextChangedCallback(
             [&environment, &memory](std::uint32_t id, std::uint64_t gsBase) {
                 environment.setThreadId(id);
-                if (gsBase != 0U && gsBase <=
-                        std::numeric_limits<std::uint64_t>::max() - 0x68U) {
-                    static_cast<void>(environment.bindThreadLastErrorSlot(
-                        id, memory, gsBase + 0x68U));
-                }
+                static_cast<void>(environment.bindThreadTebLastErrorSlot(
+                    id, memory, gsBase));
             });
     } catch (...) {
         rollback();
