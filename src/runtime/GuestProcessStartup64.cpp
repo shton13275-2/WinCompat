@@ -1,0 +1,192 @@
+#include "wincompat/runtime/GuestProcessStartup64.hpp"
+
+#include <utility>
+
+namespace wincompat::runtime {
+
+GuestProcessStartupResult64 GuestProcessStartup64::initialize(
+    cpu::Memory64& memory,
+    const GuestProcessBootstrapResult64& bootstrap,
+    std::span<const GuestLoadedModuleInfo64> dependencyFirstDlls,
+    const GuestLoadedModuleInfo64& executable,
+    std::uint64_t tlsMinimumAddress,
+    std::uint64_t tlsMaximumAddressExclusive,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t invocationStackBase,
+    std::uint64_t invocationStackSize,
+    std::uint64_t invocationExitAddress,
+    std::uint64_t instructionLimit) {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (state_ != GuestProcessStartupState64::uninitialized) {
+            GuestProcessStartupResult64 rejected{};
+            rejected.error = state_ == GuestProcessStartupState64::initializing
+                ? "Process startup initialization is already in progress"
+                : state_ == GuestProcessStartupState64::ready
+                    ? "Process startup initialization has already completed"
+                    : "Process startup initialization previously failed";
+            return rejected;
+        }
+        state_ = GuestProcessStartupState64::initializing;
+    }
+
+    GuestProcessStartupResult64 result{};
+    const auto fail = [this, &result](std::string module,
+                                      std::string message) {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            state_ = GuestProcessStartupState64::failed;
+        }
+        result.success = false;
+        result.failedModule = std::move(module);
+        result.error = std::move(message);
+        return result;
+    };
+
+    if (!bootstrap.valid || bootstrap.image.imageBase == 0U ||
+        bootstrap.image.entryPoint == 0U || executable.imageBase == 0U ||
+        executable.entryPoint != bootstrap.image.entryPoint ||
+        executable.baseName.empty() || bootstrap.tebBase == 0U ||
+        codeRegions.empty()) {
+        return fail(executable.baseName,
+                    "Process bootstrap or primary executable metadata is invalid");
+    }
+
+    std::vector<GuestLoadedModuleInfo64> allModules;
+    std::vector<GuestTlsModuleLayout64> layouts;
+    try {
+        allModules.reserve(dependencyFirstDlls.size() + 1U);
+        layouts.reserve(dependencyFirstDlls.size() + 1U);
+        for (const auto& dll : dependencyFirstDlls) {
+            if (dll.baseName.empty() || dll.imageBase == 0U ||
+                dll.imageSize == 0U) {
+                return fail(dll.baseName, "A DLL snapshot entry is invalid");
+            }
+            allModules.push_back(dll);
+        }
+        allModules.push_back(executable);
+        for (const auto& module : allModules) {
+            layouts.push_back(GuestTlsModuleLayout64{
+                module.baseName, module.imageBase, module.hasTlsDirectory,
+                module.tlsDirectory});
+        }
+    } catch (...) {
+        return fail({}, "Could not allocate process startup metadata");
+    }
+
+    auto storage = allocateGuestTlsStorage64(
+        memory, layouts, tlsMinimumAddress, tlsMaximumAddressExclusive);
+    if (!storage.valid) {
+        return fail({}, storage.error);
+    }
+
+    const auto releaseStorage = [&]() {
+        std::size_t blockIndex = 0U;
+        for (const auto& module : allModules) {
+            if (!module.hasTlsDirectory ||
+                blockIndex >= storage.blockBases.size()) {
+                continue;
+            }
+            const auto size =
+                static_cast<std::uint64_t>(module.tlsDirectory.rawDataSize) +
+                static_cast<std::uint64_t>(module.tlsDirectory.zeroFillSize);
+            static_cast<void>(memory.unmap(
+                storage.blockBases[blockIndex], size == 0U ? 1U : size));
+            ++blockIndex;
+        }
+        const auto vectorSize = static_cast<std::uint64_t>(
+            storage.blockBases.size()) * sizeof(std::uint64_t);
+        if (storage.vectorBase != 0U && vectorSize != 0U) {
+            static_cast<void>(memory.unmap(storage.vectorBase, vectorSize));
+        }
+        std::uint64_t published = 0U;
+        if (storage.vectorBase != 0U &&
+            memory.read64(bootstrap.tebBase + 0x58U, published) &&
+            published == storage.vectorBase) {
+            static_cast<void>(memory.write64(bootstrap.tebBase + 0x58U, 0U));
+        }
+    };
+
+    auto tls = initializeGuestTlsForThread64(
+        memory, bootstrap.tebBase, storage.vectorBase, layouts,
+        storage.blockBases, true);
+    if (!tls.valid) {
+        releaseStorage();
+        return fail({}, tls.error.empty()
+            ? "Could not initialize the process static TLS layout" : tls.error);
+    }
+
+    for (const auto& dll : dependencyFirstDlls) {
+        std::vector<GuestTlsCallback64> callbacks;
+        for (const auto& callback : tls.callbacks) {
+            if (callback.moduleName == dll.baseName) {
+                callbacks.push_back(callback);
+            }
+        }
+        if (!callbacks.empty()) {
+            const auto callbackResult = executeGuestTlsCallbacks64(
+                memory, bootstrap.tebBase, callbacks, codeRegions, dispatcher,
+                invocationStackBase, invocationStackSize,
+                invocationExitAddress, instructionLimit);
+            result.callbacksExecuted += callbackResult.callbacksExecuted;
+            if (!callbackResult.success) {
+                releaseStorage();
+                return fail(callbackResult.failedModule,
+                    callbackResult.error.empty()
+                        ? "A DLL TLS callback failed" : callbackResult.error);
+            }
+        }
+
+        const auto entry = executeGuestDllMain64(
+            memory, bootstrap.tebBase, dll, codeRegions, dispatcher,
+            invocationStackBase, invocationStackSize,
+            invocationExitAddress, instructionLimit);
+        if (!entry.success) {
+            releaseStorage();
+            return fail(entry.failedModule.empty()
+                    ? dll.baseName : entry.failedModule,
+                entry.error.empty() ? "A DLL DllMain failed" : entry.error);
+        }
+        ++result.dllsInitialized;
+    }
+
+    std::vector<GuestTlsCallback64> executableCallbacks;
+    for (const auto& callback : tls.callbacks) {
+        if (callback.moduleName == executable.baseName) {
+            executableCallbacks.push_back(callback);
+        }
+    }
+    if (!executableCallbacks.empty()) {
+        const auto callbackResult = executeGuestTlsCallbacks64(
+            memory, bootstrap.tebBase, executableCallbacks, codeRegions,
+            dispatcher, invocationStackBase, invocationStackSize,
+            invocationExitAddress, instructionLimit);
+        result.callbacksExecuted += callbackResult.callbacksExecuted;
+        if (!callbackResult.success) {
+            releaseStorage();
+            return fail(callbackResult.failedModule.empty()
+                    ? executable.baseName : callbackResult.failedModule,
+                callbackResult.error.empty()
+                    ? "The primary EXE TLS callback failed"
+                    : callbackResult.error);
+        }
+    }
+
+    result.success = true;
+    result.tlsVectorBase = tls.vectorBase;
+    result.tlsBlockBases = tls.blockBases;
+    result.initialState = bootstrap.initialState;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        state_ = GuestProcessStartupState64::ready;
+    }
+    return result;
+}
+
+GuestProcessStartupState64 GuestProcessStartup64::state() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return state_;
+}
+
+} // namespace wincompat::runtime
