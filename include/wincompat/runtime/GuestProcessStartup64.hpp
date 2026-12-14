@@ -4,11 +4,13 @@
 #include "wincompat/runtime/GuestDllMainRunner64.hpp"
 #include "wincompat/runtime/GuestTlsCallbackRunner64.hpp"
 #include "wincompat/runtime/GuestTlsStorage64.hpp"
+#include "wincompat/pe/PEImage.hpp"
 
 #include <cstdint>
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -44,6 +46,22 @@ public:
         std::uint64_t tlsMinimumAddress,
         std::uint64_t tlsMaximumAddressExclusive,
         std::span<const GuestCodeRegion64> codeRegions,
+        const GuestApiDispatcher64& dispatcher,
+        std::uint64_t invocationStackBase,
+        std::uint64_t invocationStackSize,
+        std::uint64_t invocationExitAddress,
+        std::uint64_t instructionLimit = 100000U);
+
+    // End-to-end overload: derives the primary EXE TLS metadata, DLL order,
+    // and executable regions from the mapped bootstrap and module manager.
+    [[nodiscard]] GuestProcessStartupResult64 initializeFromImage(
+        cpu::Memory64& memory,
+        const GuestProcessBootstrapResult64& bootstrap,
+        std::span<const std::uint8_t> executableFile,
+        std::string_view executablePath,
+        GuestModuleManager64& moduleManager,
+        std::uint64_t tlsMinimumAddress,
+        std::uint64_t tlsMaximumAddressExclusive,
         const GuestApiDispatcher64& dispatcher,
         std::uint64_t invocationStackBase,
         std::uint64_t invocationStackSize,
