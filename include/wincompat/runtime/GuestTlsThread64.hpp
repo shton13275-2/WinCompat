@@ -40,6 +40,7 @@ struct GuestTlsThreadResult64 {
 [[nodiscard]] GuestTlsThreadResult64 initializeGuestTlsForThread64(
     cpu::Memory64& memory, std::uint64_t tebBase, std::uint64_t vectorBase,
     std::span<const GuestTlsModuleLayout64> modules,
-    std::span<const std::uint64_t> blockBases);
+    std::span<const std::uint64_t> blockBases,
+    bool storagePreReserved = false);
 
 } // namespace wincompat::runtime
