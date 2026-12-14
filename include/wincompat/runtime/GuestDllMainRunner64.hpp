@@ -28,6 +28,7 @@ struct GuestDllMainExecutionResult64 {
     std::uint64_t stackBase, std::uint64_t stackSize,
     std::uint64_t exitAddress,
     std::uint64_t instructionLimit = 100000U,
-    std::uint32_t reason = 1U);
+    std::uint32_t reason = 1U,
+    std::uint64_t reserved = 0U);
 
 } // namespace wincompat::runtime
