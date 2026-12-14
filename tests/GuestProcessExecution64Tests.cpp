@@ -206,15 +206,18 @@ int main() {
     // If all workers are blocked in a dependency cycle while primary waits,
     // the coordinator must report deadlock instead of silently spinning.
     {
+        // Keep this fixture's worker stacks small: the process fixture above
+        // already owns several mappings in this Memory64 address space.
         runtime::GuestThreadScheduler64 deadlockScheduler(
-            memory, dispatcher, regions, exitAddress, 1U, 0x4000U,
+            memory, dispatcher, regions, exitAddress, 1U, 0x1000U,
             0x70050000ULL);
         std::uint32_t firstBlocked = 0U, secondBlocked = 0U;
         std::uint32_t createError = 0U;
-        ok &= expect(deadlockScheduler.createThread(
-                         codeBase, 0U, firstBlocked, createError) &&
-                         deadlockScheduler.createThread(
-                         codeBase, 0U, secondBlocked, createError),
+        const bool firstCreated = deadlockScheduler.createThread(
+            codeBase, 0U, firstBlocked, createError);
+        const bool secondCreated = firstCreated && deadlockScheduler.createThread(
+            codeBase, 0U, secondBlocked, createError);
+        ok &= expect(firstCreated && secondCreated,
                      "creates workers for coordinator deadlock detection");
         ok &= expect(deadlockScheduler.blockThreadOn(firstBlocked, secondBlocked) ==
                          runtime::GuestThreadWaitResult64::blocked &&
