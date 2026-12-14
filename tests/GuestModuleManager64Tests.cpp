@@ -494,7 +494,7 @@ int main() {
             "C:/dynamic/root.dll", dynamicHandle, dynamicError);
         const auto dynamicModules = dynamicManager.snapshotLoadedModules();
         if (!dynamicLoaded) {
-            std::cerr << "Dynamic DLL load error: " << dynamicError << '\\n';
+            std::cerr << "Dynamic DLL load error: " << dynamicError << '\n';
         }
         ok &= expect(dynamicLoaded && dynamicModules.size() == 2U,
                      "loads a dynamic DLL and records its dependency");
@@ -502,7 +502,7 @@ int main() {
             !dynamicManager.unloadLibrary("child.dll", dynamicError);
         if (!childUnloadBlocked) {
             std::cerr << "Unexpected child unload success; error: "
-                      << dynamicError << '\\n';
+                      << dynamicError << '\n';
         }
         ok &= expect(childUnloadBlocked &&
                          dynamicManager.loadedModuleCount() == 2U &&
@@ -511,7 +511,7 @@ int main() {
         const bool rootUnloaded = dynamicManager.unloadLibrary(
             "root.dll", dynamicError);
         if (!rootUnloaded) {
-            std::cerr << "Root DLL unload error: " << dynamicError << '\\n';
+            std::cerr << "Root DLL unload error: " << dynamicError << '\n';
         }
         ok &= expect(rootUnloaded &&
                          dynamicManager.loadedModuleCount() == 1U &&
@@ -521,7 +521,7 @@ int main() {
         const bool childUnloaded = dynamicManager.unloadLibrary(
             "C:/dynamic/child.dll", dynamicError);
         if (!childUnloaded) {
-            std::cerr << "Child DLL unload error: " << dynamicError << '\\n';
+            std::cerr << "Child DLL unload error: " << dynamicError << '\n';
         }
         ok &= expect(childUnloaded &&
                          dynamicManager.loadedModuleCount() == 0U &&
