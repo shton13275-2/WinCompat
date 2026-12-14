@@ -50,6 +50,9 @@ int main() {
                      "registers API export for targeted rollback test");
         ok &= expect(!rollbackRegistry.unregisterFunction("kernel32.dll", "Probe", 0x9999U),
                      "refuses to remove an export whose address changed");
+        ok &= expect(!rollbackRegistry.unregisterModuleIfEmpty("kernel32.dll") &&
+                         rollbackRegistry.hasModule("kernel32.dll"),
+                     "preserves a module that still owns exports");
         ok &= expect(rollbackRegistry.unregisterFunction("KERNEL32.DLL", "Probe", 0x1234U),
                      "removes a function export by normalized module and expected address");
         ok &= expect(rollbackRegistry.unregisterModuleIfEmpty("kernel32.dll") &&
