@@ -45,10 +45,12 @@ int main() {
     std::vector<std::uint64_t> observedImages;
     bool argumentsValid = true;
     bool stackAbiValid = true;
+    std::uint32_t expectedReason = 1U;
     runtime::GuestApiDispatcher64 dispatcher;
     ok &= expect(dispatcher.registerHandler(
                      apiThunk,
-                     [&observedImages, &argumentsValid, &stackAbiValid](
+                     [&observedImages, &argumentsValid, &stackAbiValid,
+                      &expectedReason](
                          cpu::CpuState64& state, cpu::Memory64& memory) {
                          const auto rcx = state.registers[
                              cpu::registerIndex(cpu::Register64::rcx)];
@@ -58,8 +60,9 @@ int main() {
                              cpu::registerIndex(cpu::Register64::r8)];
                          const auto rsp = state.registers[
                              cpu::registerIndex(cpu::Register64::rsp)];
-                         argumentsValid = argumentsValid && rdx == 1U &&
-                             r8 == 0U && state.gsBase == tebBase;
+                         argumentsValid = argumentsValid &&
+                             rdx == expectedReason && r8 == 0U &&
+                             state.gsBase == tebBase;
                          stackAbiValid = stackAbiValid && (rsp & 0xFULL) == 0U &&
                              memory.canWrite(rsp + 16U, 32U);
                          observedImages.push_back(rcx);
@@ -87,6 +90,14 @@ int main() {
                  "provides aligned entry RSP and 32-byte x64 shadow space");
     ok &= expect(!memory.canRead(stackBase, 1U),
                  "releases the temporary callback stack after execution");
+
+    expectedReason = 0U;
+    const auto detached = runtime::executeGuestTlsCallbacks64(
+        memory, tebBase, callbacks, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress, 100000U, 0U);
+    ok &= expect(detached.success && detached.callbacksExecuted == 2U &&
+                     argumentsValid && !memory.canRead(stackBase, 1U),
+                 "passes DLL_PROCESS_DETACH to TLS callbacks");
 
     constexpr std::uint64_t truncatedCallback = codeBase + 0x2000U;
     const std::array<std::uint8_t, 1> truncatedCode{0x48U};
