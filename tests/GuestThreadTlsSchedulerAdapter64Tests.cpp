@@ -40,7 +40,7 @@ int main() {
 
     runtime::GuestThreadTlsSchedulerAdapter64 adapter(
         memory, layouts, {}, executable, {region}, dispatcher,
-        0x71000000ULL, 11U,
+        0x71000000ULL, 11U, 0x72000000ULL,
         0x75000000ULL, 0x76000000ULL,
         0x60000000ULL, 0x70000000ULL);
     adapter.bind(scheduler);
@@ -50,13 +50,17 @@ int main() {
     ok &= expect(scheduler.createThread(codeBase, 0U, handle, error),
                  "creates a worker and runs its TEB/TLS attach hook");
     const auto teb = adapter.tebForThread(handle);
-    std::uint64_t self = 0U, processId = 0U, threadId = 0U, tlsVector = 1U;
+    std::uint64_t stackBase = 0U, stackLimit = 0U, self = 0U;
+    std::uint64_t processId = 0U, threadId = 0U, tlsVector = 1U, peb = 0U;
     ok &= expect(teb != 0U && adapter.attachedThreadCount() == 1U &&
+                     memory.read64(teb + 0x08U, stackBase) && stackBase == 0x70004000ULL &&
+                     memory.read64(teb + 0x10U, stackLimit) && stackLimit == 0x70000000ULL &&
                      memory.read64(teb + 0x30U, self) && self == teb &&
                      memory.read64(teb + 0x40U, processId) && processId == 11U &&
                      memory.read64(teb + 0x48U, threadId) && threadId == handle &&
-                     memory.read64(teb + 0x58U, tlsVector) && tlsVector == 0U,
-                 "initializes a unique minimal TEB with thread identity");
+                     memory.read64(teb + 0x58U, tlsVector) && tlsVector == 0U &&
+                     memory.read64(teb + 0x60U, peb) && peb == 0x72000000ULL,
+                 "initializes TEB stack bounds, self, ClientId, PEB, and TLS pointer");
     const auto step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == handle &&
                      step.state == runtime::GuestThreadState64::terminated,
