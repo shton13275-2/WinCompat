@@ -49,5 +49,15 @@ int main() {
         memory,imageBase,invalid,blockBase,9U);
     ok &= expect(!failed.valid&&!memory.canRead(blockBase),
                  "rejects inaccessible TLS index storage without leaking a block");
+
+    pe::TlsDirectory64 emptyTls{};
+    emptyTls.addressOfIndexRva = 0x1200U;
+    const auto empty = runtime::initializeGuestTlsBlock64(
+        memory, imageBase, emptyTls, blockBase, 3U);
+    ok &= expect(empty.valid && empty.size == 1U &&
+                     memory.canRead(blockBase, 1U),
+                 "supports a TLS directory with an empty template and zero-fill");
+    ok &= expect(memory.unmap(blockBase, empty.size),
+                 "releases an empty-template TLS block");
     return ok?EXIT_SUCCESS:EXIT_FAILURE;
 }
