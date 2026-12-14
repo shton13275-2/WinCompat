@@ -6,6 +6,16 @@
 #include <iostream>
 
 namespace {
+bool read32(const wincompat::cpu::Memory64& memory, std::uint64_t address,
+            std::uint32_t& value) {
+    std::array<std::uint8_t, 4U> bytes{};
+    if (!memory.readBytes(address, bytes)) return false;
+    value = static_cast<std::uint32_t>(bytes[0U]) |
+        (static_cast<std::uint32_t>(bytes[1U]) << 8U) |
+        (static_cast<std::uint32_t>(bytes[2U]) << 16U) |
+        (static_cast<std::uint32_t>(bytes[3U]) << 24U);
+    return true;
+}
 bool expect(bool value, const char* message) {
     if (!value) std::cerr << "FAILED: " << message << '\n';
     return value;
@@ -30,6 +40,7 @@ std::uint64_t resolve(const wincompat::runtime::ApiRegistry& registry,
 
 int main() {
     using namespace wincompat;
+    using namespace wincompat::runtime;
     bool ok = true;
     cpu::Memory64 memory(0x100000U);
     constexpr std::uint64_t code = 0x0000000140000000ULL;
@@ -76,7 +87,7 @@ int main() {
     const auto handle = static_cast<std::uint32_t>(get(state, cpu::Register64::rax));
     std::uint32_t writtenId = 0U;
     ok &= expect(create.success && handle != 0U &&
-                     memory.read32(output, writtenId) && writtenId == handle,
+                     read32(memory, output, writtenId) && writtenId == handle,
                  "CreateThread returns a handle and writes the thread ID");
 
     state = {};
