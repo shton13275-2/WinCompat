@@ -134,5 +134,53 @@ int main() {
                      failedRetry.error.find("previously failed") != std::string::npos,
                  "does not retry guest initialization after partial failure");
 
+
+    {
+        cpu::Memory64 tlsMemory(0x10000U);
+        constexpr std::uint64_t tlsImage = 0x0000000188000000ULL;
+        constexpr std::uint64_t tlsTeb = 0x000000007C100000ULL;
+        ok &= expect(tlsMemory.map(tlsImage, 0x1000U,
+                                   {true, true, false}) &&
+                         tlsMemory.map(tlsTeb, 0x1000U,
+                                       {true, true, false}),
+                     "maps a TLS-bearing DLL image and its TEB");
+        const std::array<std::uint8_t, 4> initialIndex{9U, 0U, 0U, 0U};
+        const std::array<std::uint8_t, 16> templateBytes{
+            1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U,
+            9U, 10U, 11U, 12U, 13U, 14U, 15U, 16U};
+        ok &= expect(tlsMemory.writeBytes(tlsImage + 0x100U, initialIndex) &&
+                         tlsMemory.writeBytes(tlsImage + 0x200U, templateBytes),
+                     "installs a TLS index slot and initialization template");
+        const std::array<runtime::GuestLoadedModuleInfo64, 1> tlsModules{{
+            {"tls.dll", "tls.dll", tlsImage, 0U, 0x1000U, true,
+             pe::TlsDirectory64{0x200U, 16U, 0x100U, 0U, 8U, 0U, {}}}
+        }};
+        runtime::GuestDllInitialization64 tlsCoordinator;
+        runtime::GuestApiDispatcher64 tlsDispatcher;
+        const auto tlsResult = tlsCoordinator.initializeProcessAttach(
+            tlsMemory, tlsModules, tlsTeb,
+            std::span<const runtime::GuestCodeRegion64>{}, tlsDispatcher,
+            0x000000007D100000ULL, 0x1000U, 0x000000007E100000ULL);
+        std::uint64_t publishedVector = 0U;
+        std::uint32_t assignedIndex = 99U;
+        std::array<std::uint8_t, 24> copiedTemplate{};
+        ok &= expect(tlsResult.success && tlsResult.tlsBlockBases.size() == 1U &&
+                         tlsResult.tlsVectorBase != 0U &&
+                         tlsMemory.read64(tlsTeb + 0x58U, publishedVector) &&
+                         publishedVector == tlsResult.tlsVectorBase,
+                     "automatically reserves and publishes DLL TLS storage");
+        ok &= expect(tlsMemory.readBytes(tlsImage + 0x100U,
+                                         std::span<std::uint8_t>(
+                                             reinterpret_cast<std::uint8_t*>(&assignedIndex),
+                                             sizeof(assignedIndex))) &&
+                         assignedIndex == 0U &&
+                         tlsMemory.readBytes(tlsResult.tlsBlockBases[0U],
+                                             copiedTemplate) &&
+                         copiedTemplate[0U] == 1U &&
+                         copiedTemplate[15U] == 16U &&
+                         copiedTemplate[23U] == 0U,
+                     "copies the TLS template, zero-fills the tail, and assigns index zero");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
