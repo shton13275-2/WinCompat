@@ -3,7 +3,6 @@
 #include <array>
 #include <cstdint>
 #include <limits>
-#include <vector>
 
 namespace wincompat::runtime {
 namespace {
@@ -85,7 +84,8 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         result.error = "Could not map x64 thread API thunk slots";
         return result;
     }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(kThunkBytes), 0x90U);
+    std::array<std::uint8_t, static_cast<std::size_t>(kThunkBytes)> bytes{};
+    bytes.fill(0x90U);
     for (std::size_t i = 0U; i < names.size(); ++i) {
         bytes[i * kThunkStride] = 0x0FU;
         bytes[i * kThunkStride + 1U] = 0x0BU;
@@ -289,21 +289,20 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             kernelbaseAdded[i] = registry.registerFunction("kernelbase.dll", names[i], address);
             if (!kernelbaseAdded[i]) throw 0;
         }
+        scheduler.setCurrentThreadContextChangedCallback(
+            [&environment, &memory](std::uint32_t id, std::uint64_t gsBase) {
+                environment.setThreadId(id);
+                if (gsBase != 0U && gsBase <=
+                        std::numeric_limits<std::uint64_t>::max() - 0x68U) {
+                    static_cast<void>(environment.bindThreadLastErrorSlot(
+                        id, memory, gsBase + 0x68U));
+                }
+            });
     } catch (...) {
         rollback();
         result.error = "Could not register x64 thread API handlers; partial registrations were rolled back";
         return result;
     }
-
-    scheduler.setCurrentThreadContextChangedCallback(
-        [&environment, &memory](std::uint32_t id, std::uint64_t gsBase) {
-            environment.setThreadId(id);
-            if (gsBase != 0U && gsBase <=
-                    std::numeric_limits<std::uint64_t>::max() - 0x68U) {
-                static_cast<void>(environment.bindThreadLastErrorSlot(
-                    id, memory, gsBase + 0x68U));
-            }
-        });
 
     result.success = true;
     result.apiCount = kThreadWin32Api64Count;
