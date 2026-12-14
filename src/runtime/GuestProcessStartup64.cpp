@@ -1,5 +1,7 @@
 #include "wincompat/runtime/GuestProcessStartup64.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <utility>
 
 namespace wincompat::runtime {
@@ -182,6 +184,76 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         state_ = GuestProcessStartupState64::ready;
     }
     return result;
+}
+
+GuestProcessStartupResult64 GuestProcessStartup64::initializeFromImage(
+    cpu::Memory64& memory,
+    const GuestProcessBootstrapResult64& bootstrap,
+    std::span<const std::uint8_t> executableFile,
+    std::string_view executablePath,
+    GuestModuleManager64& moduleManager,
+    std::uint64_t tlsMinimumAddress,
+    std::uint64_t tlsMaximumAddressExclusive,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t invocationStackBase,
+    std::uint64_t invocationStackSize,
+    std::uint64_t invocationExitAddress,
+    std::uint64_t instructionLimit) {
+    const auto metadata = pe::loadMetadata(executableFile);
+    if (!metadata.valid || metadata.image.architecture != pe::Architecture::x64) {
+        GuestProcessStartupResult64 failed{};
+        failed.error = metadata.valid
+            ? "Primary executable metadata is not PE32+ x64"
+            : metadata.error;
+        return failed;
+    }
+    const auto tls = pe::loadTlsDirectory64(executableFile, metadata.image);
+    if (!tls.valid) {
+        GuestProcessStartupResult64 failed{};
+        failed.error = tls.error;
+        return failed;
+    }
+    if (executablePath.empty() || !bootstrap.valid ||
+        bootstrap.image.imageBase == 0U || bootstrap.image.entryPoint == 0U ||
+        bootstrap.image.imageBase != metadata.image.imageBase &&
+            bootstrap.image.imageBase == 0U) {
+        GuestProcessStartupResult64 failed{};
+        failed.error = "Primary executable path or bootstrap metadata is invalid";
+        return failed;
+    }
+
+    auto separator = executablePath.find_last_of("/\\");
+    auto baseName = std::string(executablePath.substr(
+        separator == std::string_view::npos ? 0U : separator + 1U));
+    std::transform(baseName.begin(), baseName.end(), baseName.begin(),
+        [](unsigned char value) {
+            return static_cast<char>(std::tolower(value));
+        });
+    if (baseName.empty()) {
+        GuestProcessStartupResult64 failed{};
+        failed.error = "Primary executable path has no file name";
+        return failed;
+    }
+
+    GuestLoadedModuleInfo64 executable{};
+    executable.baseName = baseName;
+    executable.fullName = std::string(executablePath);
+    executable.imageBase = bootstrap.image.imageBase;
+    executable.entryPoint = bootstrap.image.entryPoint;
+    executable.imageSize = metadata.image.sizeOfImage;
+    executable.hasTlsDirectory = tls.present;
+    if (tls.present) {
+        executable.tlsDirectory = tls.tls;
+    }
+
+    auto codeRegions = bootstrap.codeRegions;
+    auto dllRegions = moduleManager.snapshotExecutableRegions();
+    codeRegions.insert(codeRegions.end(), dllRegions.begin(), dllRegions.end());
+    const auto dlls = moduleManager.snapshotInitializationOrder();
+    return initialize(memory, bootstrap, dlls, executable,
+        tlsMinimumAddress, tlsMaximumAddressExclusive, codeRegions,
+        dispatcher, invocationStackBase, invocationStackSize,
+        invocationExitAddress, instructionLimit);
 }
 
 GuestProcessStartupState64 GuestProcessStartup64::state() const {
