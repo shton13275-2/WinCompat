@@ -181,6 +181,16 @@ bool ApiRegistry::unregisterModule(std::string_view moduleName) {
     return true;
 }
 
+bool ApiRegistry::unregisterModuleIfEmpty(std::string_view moduleName) {
+    const auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty()) return false;
+    const auto index = findModule(normalizedName);
+    if (index == modules_.size() || !modules_[index].functions.empty() ||
+        !modules_[index].ordinals.empty()) return false;
+    modules_.erase(modules_.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
 std::size_t ApiRegistry::moduleCount() const noexcept {
     return modules_.size();
 }
