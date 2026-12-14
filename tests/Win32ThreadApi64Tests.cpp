@@ -41,6 +41,7 @@ std::uint64_t resolve(const wincompat::runtime::ApiRegistry& registry,
 int main() {
     using namespace wincompat;
     using namespace wincompat::runtime;
+    using namespace wincompat::cpu;
     bool ok = true;
     cpu::Memory64 memory(0x100000U);
     constexpr std::uint64_t code = 0x0000000140000000ULL;
