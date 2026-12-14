@@ -115,8 +115,9 @@ request draft until then.
 `GuestProcessStartup64` accepts the successful PE32+ bootstrap result, a
 dependency-first DLL snapshot from `GuestModuleManager64`, and primary EXE
 metadata including its validated TLS directory. It reserves one combined TLS
-vector and one block per TLS-bearing module, assigning dense indices in
-DLL-then-EXE order. It publishes the vector before callbacks, executes DLL
+vector and one block per TLS-bearing module, assigning static TLS index zero to the primary EXE and subsequent dense
+indices to DLLs. This keeps the executable's TLS slot stable while preserving
+dependency-first DLL callback/entry-point execution order. It publishes the vector before callbacks, executes DLL
 TLS callbacks and DllMain in dependency-first order, then executes the primary
 EXE's TLS callbacks. The EXE is deliberately excluded from DllMain. On success,
 the result carries the bootstrap CPU state with RIP at the EXE entry point for
@@ -128,6 +129,11 @@ teardown. Failed
 initialization clears the TEB TLS-vector pointer and releases the automatic
 TLS mappings; guest side effects from callbacks or DllMain cannot be undone.
 
+
+The primary EXE receives TLS index zero; DLL TLS indices follow in the
+combined vector. This index assignment order is intentionally independent from
+initialization order: DLL callbacks and DllMain still run dependency-first,
+then EXE callbacks run last.
 
 The process host can hand the returned state to `executeGuestProcess64`.
 That bounded execution wrapper uses the combined executable-region list,
