@@ -51,7 +51,7 @@ cycle. Document this bounded cycle policy and test it.
 
 ## Test plan
 
-- DLL with no entry point is treated as successfully initialized without a call.
+- DLL with no entry point and no TLS callbacks is treated as successfully initialized without a guest call.
 - One DLL receives the exact process-attach arguments and returns TRUE.
 - A DLL returning FALSE causes a structured failure naming that module.
 - A dependency initializes before its importer.
