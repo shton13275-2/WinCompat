@@ -91,12 +91,12 @@ bool GuestThreadTlsSchedulerAdapter64::attach(
         return false;
     }
 
+    Record pending{tebBase, stackBase, stackSize, std::move(tls)};
     try {
-        records_.emplace(threadId, Record{tebBase, stackBase, stackSize,
-                                          std::move(tls)});
+        records_.emplace(threadId, std::move(pending));
     } catch (...) {
-        // The TEB and TLS storage are still owned locally and can be rolled back.
-        if (tls) static_cast<void>(tls->releaseAfterFailure(*memory_));
+        // Preserve ownership in the local record if map allocation fails.
+        if (pending.tls) static_cast<void>(pending.tls->releaseAfterFailure(*memory_));
         static_cast<void>(memory_->unmap(tebBase, 0x1000U));
         error = kGuestThreadErrorNotEnoughMemory64;
         return false;
