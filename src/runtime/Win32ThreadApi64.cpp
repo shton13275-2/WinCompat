@@ -25,6 +25,16 @@ std::uint64_t arg(const CpuState64& state, Register64 reg) noexcept {
 void ret(CpuState64& state, std::uint64_t value) noexcept {
     state.registers[cpu::registerIndex(Register64::rax)] = value;
 }
+bool write32(Memory64& memory, std::uint64_t address, std::uint32_t value) noexcept {
+    const std::array<std::uint8_t, 4U> bytes{
+        static_cast<std::uint8_t>(value),
+        static_cast<std::uint8_t>(value >> 8U),
+        static_cast<std::uint8_t>(value >> 16U),
+        static_cast<std::uint8_t>(value >> 24U)
+    };
+    return memory.writeBytes(address, bytes);
+}
+
 bool stackArg(const CpuState64& state, Memory64& memory,
               std::uint64_t offset, std::uint64_t& value) noexcept {
     const auto rsp = arg(state, Register64::rsp);
@@ -109,7 +119,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 return true;
             }
             if (threadIdAddress != 0U &&
-                !guestMemory.write32(threadIdAddress, handle)) {
+                !write32(guestMemory, threadIdAddress, handle)) {
                 static_cast<void>(scheduler.closeThread(handle, error));
                 environment.setLastError(kErrorNoAccess);
                 ret(state, 0U);
@@ -133,7 +143,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 ret(state, 0U);
                 return true;
             }
-            if (!guestMemory.write32(output, info.exitCode)) {
+            if (!write32(guestMemory, output, info.exitCode)) {
                 environment.setLastError(kErrorNoAccess);
                 ret(state, 0U);
                 return true;
