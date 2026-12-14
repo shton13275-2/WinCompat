@@ -121,7 +121,7 @@ GuestProcessThreadCoordinator64::GuestProcessThreadCoordinator64(
 GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
     std::uint64_t instructionBudget) {
     GuestProcessCoordinatorStep64 step{};
-    if (!initializationError_.empty() || primary_ == nullptr ||
+    if (shutdown_ || !initializationError_.empty() || primary_ == nullptr ||
         workers_ == nullptr || memory_ == nullptr || dispatcher_ == nullptr ||
         instructionBudget == 0U) {
         step.primary.state = GuestProcessExecutionState64::failed;
@@ -160,6 +160,18 @@ GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
     step.primaryBlocked = workers_->primaryThreadBlocked();
     workerTurn_ = true;
     return step;
+}
+
+bool GuestProcessThreadCoordinator64::shutdown(std::string& error) noexcept {
+    error.clear();
+    if (shutdown_) return true;
+    shutdown_ = true;
+    workerTurn_ = false;
+    if (workers_ == nullptr) {
+        error = "Primary/worker coordinator has no scheduler";
+        return false;
+    }
+    return workers_->shutdown(error);
 }
 
 GuestProcessExecutionResult64 executeGuestProcess64(
