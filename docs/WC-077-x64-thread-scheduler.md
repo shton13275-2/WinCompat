@@ -164,3 +164,26 @@ suspend the currently executing guest context at the dispatch boundary and
 resume it only after the target exits, with timeout handling and correct
 wait-result semantics. Calling the scheduler recursively from an API handler
 is not acceptable.
+
+
+## Guest wait dispatch design (2026-12-14)
+
+The guest wait API must be implemented as a dispatcher control transfer, not as a nested scheduler invocation.
+
+### Dispatch contract
+
+- Add a distinct wait/yield handler registration category. A wait handler may request suspension; ordinary API handlers must retain their current synchronous return contract.
+- The dispatcher validates and captures the caller return address before invoking the handler, just as it does for ordinary APIs.
+- If the handler reports that the current worker was blocked, the dispatcher completes the API-call boundary by setting RIP to the captured return address and RSP to the caller's post-return value, then returns an explicit yielded outcome. The handler itself must not alter RIP/RSP.
+- The yielded outcome must be distinct from instruction-budget exhaustion, normal completion, and API failure. The scheduler preserves the resulting CPU state and leaves the worker blocked; it must not mark it ready merely because the interpreter returned.
+- When the dependency completes, the scheduler makes the waiter ready. Its next quantum begins at the instruction after the original API call, with the wait result already placed in RAX.
+
+### Wait semantics rollout
+
+1. Implement and test the dispatcher yield contract using a synthetic wait-handler test, without exposing a Win32 API yet.
+2. Integrate scheduler handling for a worker that transitions from running to blocked during dispatch; verify the worker is not resumed before its target completes.
+3. Add WaitForSingleObject for supported thread handles. Initially support INFINITE only; reject unsupported finite timeout values explicitly rather than pretending that instruction quanta represent elapsed milliseconds.
+4. Add finite timeout support only after a monotonic guest-time source and deterministic deadline processing exist. Scheduler instruction counts are not wall-clock milliseconds and must never be used as a substitute.
+5. Verify WAIT_OBJECT_0, WAIT_TIMEOUT, and WAIT_FAILED, invalid handles, self-wait, already-completed targets, and close-handle interactions.
+
+A primary-thread wait requires a separate process-runner integration because the current scheduler owns worker contexts only. It must not be implemented by blocking the host thread inside an API callback.
