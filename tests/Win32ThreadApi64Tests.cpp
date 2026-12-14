@@ -227,5 +227,85 @@ int main() {
     std::string shutdownError;
     ok &= expect(scheduler.shutdown(shutdownError),
                  "shuts down scheduler cleanly");
+
+    {
+        cpu::Memory64 waitMemory(0x20000U);
+        constexpr std::uint64_t waitCode = 0x0000000141000000ULL;
+        constexpr std::uint64_t waitThunkBase = 0x0000000051000000ULL;
+        constexpr std::uint64_t waitExitAddress = 0x0000000071000000ULL;
+        constexpr std::uint64_t waitTargetCode = waitCode;
+        constexpr std::uint64_t waitCallerCode = waitCode + 0x20U;
+        std::array<std::uint8_t, 0x40U> guestBytes{};
+        guestBytes.fill(0x90U);
+        const std::array<std::uint8_t, 6U> targetBytes{
+            0xB8U, 0x77U, 0x00U, 0x00U, 0x00U, 0xC3U
+        };
+        std::copy(targetBytes.begin(), targetBytes.end(), guestBytes.begin());
+        ok &= expect(waitMemory.map(waitCode, guestBytes.size(), {true, true, false}) &&
+                         waitMemory.writeBytes(waitCode, guestBytes) &&
+                         waitMemory.protect(waitCode, guestBytes.size(), {true, false, true}),
+                     "maps guest target and WaitForSingleObject caller code");
+        const runtime::GuestCodeRegion64 waitRegion{waitCode, guestBytes.size()};
+        runtime::GuestApiDispatcher64 waitDispatcher;
+        runtime::GuestThreadScheduler64 waitScheduler(
+            waitMemory, waitDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&waitRegion, 1U),
+            waitExitAddress, 84U, 0x4000U, 0x70020000ULL);
+        Win32ApiEnvironment64 waitEnvironment(84U, 84U);
+        ApiRegistry waitRegistry;
+        const auto waitApis = registerThreadWin32Apis64(
+            waitRegistry, waitDispatcher, waitMemory, waitEnvironment,
+            waitScheduler, waitThunkBase);
+        const auto actualWaitAddress = resolve(waitRegistry, "WaitForSingleObject");
+        ok &= expect(waitApis.success && actualWaitAddress != 0U,
+                     "registers the real WaitForSingleObject API thunk");
+        std::uint32_t targetId = 0U;
+        std::uint32_t createError = 0U;
+        ok &= expect(waitScheduler.createThread(
+                         waitTargetCode, 0U, targetId, createError),
+                     "creates target worker for real wait-thunk integration");
+
+        std::array<std::uint8_t, 27U> callerBytes{
+            0xB9U, 0U, 0U, 0U, 0U,                    // mov ecx, target handle
+            0xBAU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,        // mov edx, INFINITE
+            0x48U, 0xB8U,                             // mov rax, wait thunk
+            0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+            0xFFU, 0xD0U,                             // call rax
+            0xC3U                                     // ret
+        };
+        for (std::size_t i = 0U; i < sizeof(targetId); ++i)
+            callerBytes[1U + i] = static_cast<std::uint8_t>(targetId >> (i * 8U));
+        for (std::size_t i = 0U; i < sizeof(actualWaitAddress); ++i)
+            callerBytes[12U + i] =
+                static_cast<std::uint8_t>(actualWaitAddress >> (i * 8U));
+        ok &= expect(waitMemory.writeBytes(waitCallerCode, callerBytes),
+                     "writes guest code that calls the registered wait thunk");
+        std::uint32_t waiterId = 0U;
+        ok &= expect(waitScheduler.createThread(
+                         waitCallerCode, 0U, waiterId, createError),
+                     "creates guest worker that waits on target");
+
+        auto waitStep = waitScheduler.runNextQuantum(64U);
+        GuestThreadInfo64 waiterInfo{};
+        ok &= expect(waitStep.ranThread && waitStep.threadId == waiterId &&
+                         waitStep.state == GuestThreadState64::blocked &&
+                         waitScheduler.getThreadInfo(waiterId, waiterInfo, createError) &&
+                         waiterInfo.state == GuestThreadState64::blocked,
+                     "real WaitForSingleObject thunk blocks the guest caller");
+        waitStep = waitScheduler.runNextQuantum(64U);
+        ok &= expect(waitStep.ranThread && waitStep.threadId == targetId &&
+                         waitStep.state == GuestThreadState64::terminated,
+                     "target worker exits while caller is blocked in real wait API");
+        waitStep = waitScheduler.runNextQuantum(64U);
+        ok &= expect(waitStep.ranThread && waitStep.threadId == waiterId &&
+                         waitStep.state == GuestThreadState64::terminated &&
+                         waitScheduler.getThreadInfo(waiterId, waiterInfo, createError) &&
+                         waiterInfo.exitCode == 0U,
+                     "real wait API resumes guest caller with WAIT_OBJECT_0");
+
+        std::string waitShutdownError;
+        ok &= expect(waitScheduler.shutdown(waitShutdownError),
+                     "shuts down real wait-thunk integration scheduler");
+    }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
