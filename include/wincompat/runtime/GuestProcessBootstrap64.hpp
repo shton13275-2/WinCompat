@@ -22,6 +22,7 @@ struct GuestProcessBootstrapOptions64 {
     std::uint64_t pebBase{0x0000000072000000ULL};
     std::uint64_t tebBase{0x0000000072001000ULL};
     std::uint64_t processParametersBase{0x0000000072002000ULL};
+    std::uint64_t loaderDataBase{0x0000000072003000ULL};
     std::uint32_t processId{1U};
     std::uint32_t threadId{1U};
 };
@@ -38,6 +39,7 @@ struct GuestProcessBootstrapResult64 {
     std::uint64_t pebBase{0U};
     std::uint64_t tebBase{0U};
     std::uint64_t processParametersBase{0U};
+    std::uint64_t loaderDataBase{0U};
     std::string error;
 };
 
