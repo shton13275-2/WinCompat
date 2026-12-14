@@ -547,5 +547,61 @@ int main() {
                      "reports attempts to unload a module that is not loaded");
     }
 
+
+    {
+        cpu::Memory64 capacityMemory(0x30000U);
+        runtime::VirtualFileSystem capacityFs(1024U * 1024U);
+        runtime::ApiRegistry capacityRegistry;
+        runtime::GuestModuleManager64 capacityManager(
+            capacityMemory, capacityFs, capacityRegistry);
+        constexpr std::uint64_t loaderBase = 0x0000000070000000ULL;
+        ok &= expect(capacityMemory.map(loaderBase, 0x1000U,
+                         cpu::MemoryPermissions64{true, true, false}),
+                     "maps guest loader storage for capacity rollback coverage");
+        std::vector<runtime::GuestPebLoaderModule64> existingModules;
+        for (std::size_t index = 0U;
+             index + 1U < runtime::GuestPebLoaderLists64::kCapacity; ++index) {
+            const auto suffix = std::to_string(index);
+            runtime::GuestPebLoaderModule64 module{};
+            module.fullName = u"C:\\existing";
+            for (const char character : suffix) {
+                module.fullName.push_back(static_cast<char16_t>(character));
+            }
+            module.fullName += u".dll";
+            module.baseName = u"existing";
+            for (const char character : suffix) {
+                module.baseName.push_back(static_cast<char16_t>(character));
+            }
+            module.baseName += u".dll";
+            module.imageBase = 0x0000000100000000ULL +
+                static_cast<std::uint64_t>(index) * 0x10000U;
+            module.imageSize = 0x4000U;
+            existingModules.push_back(std::move(module));
+        }
+        runtime::GuestPebLoaderLists64 capacityPebLists;
+        std::string capacityError;
+        ok &= expect(capacityPebLists.initialize(
+                         capacityMemory, loaderBase, existingModules, capacityError) &&
+                         capacityPebLists.size() ==
+                             runtime::GuestPebLoaderLists64::kCapacity - 1U,
+                     "fills all but one guest PEB loader slot");
+        capacityManager.attachPebLoaderLists(&capacityPebLists);
+        ok &= expect(
+            putFile(capacityFs, "C:/capacity/root.dll",
+                    makeDllWithImport("child.dll")) &&
+                putFile(capacityFs, "C:/capacity/child.dll", makeDll()),
+            "stores a two-module dependency transaction for capacity rollback");
+        std::uint64_t capacityHandle = 0U;
+        const bool capacityLoadSucceeded = capacityManager.loadLibrary(
+            "C:/capacity/root.dll", capacityHandle, capacityError);
+        ok &= expect(!capacityLoadSucceeded &&
+                         capacityManager.loadedModuleCount() == 0U &&
+                         capacityRegistry.moduleCount() == 0U &&
+                         capacityPebLists.size() ==
+                             runtime::GuestPebLoaderLists64::kCapacity - 1U &&
+                         !capacityMemory.canRead(kBase + 0x1000U, 1U),
+                     "rolls back the entire DLL dependency transaction when PEB capacity is exhausted");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
