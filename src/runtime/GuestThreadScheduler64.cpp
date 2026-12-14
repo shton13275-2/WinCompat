@@ -319,6 +319,11 @@ GuestThreadWaitResult64 GuestThreadScheduler64::blockPrimaryThreadOn(
 bool GuestThreadScheduler64::primaryThreadBlocked() const noexcept {
     return primaryWaitingOnThreadId_ != 0U;
 }
+
+void GuestThreadScheduler64::cancelPrimaryWait() noexcept {
+    primaryWaitingOnThreadId_ = 0U;
+    primaryThreadWakePending_ = false;
+}
 bool GuestThreadScheduler64::consumePrimaryThreadWake() noexcept {
     const bool pending = primaryThreadWakePending_;
     primaryThreadWakePending_ = false;
@@ -347,6 +352,7 @@ bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
     error.clear();
     if (shutdown_) return true;
     shutdown_ = true;
+    cancelPrimaryWait();
     bool success = true;
     for (auto& thread : threads_) {
         if (thread.lifecycleAttached) {
@@ -367,6 +373,7 @@ bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
                 }
             }
         }
+        thread.waitingOnThreadId = 0U;
         if (thread.status == GuestThreadState64::ready ||
             thread.status == GuestThreadState64::running ||
             thread.status == GuestThreadState64::blocked) {
