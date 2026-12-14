@@ -218,10 +218,7 @@ self-waits return `WAIT_FAILED` with an appropriate last-error value.
 
 The first supported timeout is `INFINITE`. Finite timeout values are explicitly
 rejected with `ERROR_NOT_SUPPORTED`; instruction counts are not treated as
-milliseconds. A primary-thread wait on a still-running worker is also rejected
-because the process runner does not yet support suspending/resuming its primary
-execution context. The primary thread can still wait on an already-completed
-worker. This is intentionally a limited initial API surface, not full Win32
+milliseconds. A primary-thread wait on a still-running worker is supported by the resumable primary session and process/thread coordinator described below. The coordinator parks the primary context while worker quanta run, then restores WAIT_OBJECT_0 before the primary resumes. This is intentionally a limited initial API surface, not full Win32
 wait semantics.
 
 
@@ -245,7 +242,7 @@ are released.
 
 ## Primary-thread execution boundary (2026-12-14)
 
-The primary process thread is now represented by a resumable GuestProcessExecutionSession64, but it is still not registered as a scheduler-owned worker. GuestThreadScheduler64 now records a primary-thread wait dependency separately from worker records: blockPrimaryThreadOn rejects invalid/already-pending targets, and worker termination or failure clears the dependency. The x64 WaitForSingleObject(INFINITE) handler uses this primitive when called by the primary thread and yields at the API dispatch boundary. This is the wait-state foundation only; a process/thread coordinator is still required to keep the yielded primary session parked and alternate its quanta with worker quanta.
+The primary process thread is represented by a resumable GuestProcessExecutionSession64 and remains separate from scheduler-owned worker records. GuestThreadScheduler64 records its wait dependency independently, and worker termination/failure publishes a one-shot wake notification. The x64 WaitForSingleObject(INFINITE) handler yields at the API boundary when the primary waits on a live worker. GuestProcessThreadCoordinator64 now alternates bounded primary and worker quanta: it keeps the primary parked while the dependency is active, consumes the wake notification, writes WAIT_OBJECT_0 into the saved primary RAX, and resumes the primary session. This coordinator is deterministic and cooperative; it does not create host threads.
 
 ### GS/TEB ownership clarification
 
@@ -256,9 +253,9 @@ The process execution test now asserts that the primary TEB GS base survives API
 ### Required implementation sequence
 
 1. Refactor the one-shot process executor into a resumable primary execution session that owns the primary CpuState64, cumulative instruction count, and terminal/yield/failure state. Preserve the existing one-shot function as a compatibility wrapper.
-2. Complete the primary-thread wait state and coordinator integration. The scheduler now records the primary target dependency separately, wakes it when the worker exits, and the primary WaitForSingleObject handler yields at the dispatcher boundary. The remaining coordinator must honor that blocked state rather than resuming the primary session prematurely.
-3. Add a coordinator that alternates bounded primary execution quanta and worker scheduler quanta. A blocked primary context stays parked until the target completes, then resumes at the instruction after the wait thunk with RAX = WAIT_OBJECT_0.
-4. Restore the API environment's current thread ID to the primary ID whenever the primary context is selected, and to the worker ID only while that worker is executing. GS remains in the selected CpuState64.
-5. Add end-to-end guest-code tests for primary-waits-for-worker, worker-waits-for-primary only if primary termination is modeled, nested dependency rejection/deadlock handling, and shutdown while the primary is blocked.
+2. Complete the primary wait state and coordinator integration. The scheduler records the primary target dependency and publishes a one-shot wake notification when the worker exits.
+3. GuestProcessThreadCoordinator64 alternates bounded primary and worker quanta, parks the primary while blocked, and restores WAIT_OBJECT_0 before resuming it.
+4. The scheduler's current-thread callback restores the API environment to the primary ID after worker quanta; GS remains in the selected CpuState64.
+5. Extend end-to-end tests for nested dependency rejection/deadlock handling, worker-waits-for-primary only if primary termination is modeled, and shutdown while the primary is blocked.
 
-Do not register the primary thread as a worker merely to reuse worker wait bookkeeping. The primary session owns its CpuState64; the coordinator must explicitly honor primaryThreadBlocked() before resuming it.
+Do not register the primary thread as a worker merely to reuse worker wait bookkeeping. The primary session owns its CpuState64; the coordinator honors primaryThreadBlocked() and consumes the scheduler's one-shot wake notification before resuming it.
