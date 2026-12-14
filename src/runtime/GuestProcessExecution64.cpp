@@ -150,8 +150,8 @@ GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
     }
 
     if (workers_->consumePrimaryThreadWake()) {
-        // WAIT_OBJECT_0 is zero. Apply it only after the worker dependency exits.
-        primary_->setReturnValue(0U);
+        // Completion and virtual timeout both publish an explicit Win32 result.
+        primary_->setReturnValue(workers_->consumePrimaryThreadWakeResult());
     }
 
     step.ranPrimary = true;
