@@ -68,6 +68,9 @@ public:
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
+    // Detaches every attached worker while its stack is still mapped, then
+    // releases all worker stacks. Call before destroying lifecycle callbacks.
+    [[nodiscard]] bool shutdown(std::string& error) noexcept;
     void setCurrentThreadChangedCallback(
         std::function<void(std::uint32_t)> callback);
     // The creation hook runs before the thread becomes runnable and may set
@@ -118,6 +121,7 @@ private:
         threadTerminatedCallback_;
     std::string initializationError_;
     bool valid_{false};
+    bool shutdown_{false};
 };
 
 } // namespace wincompat::runtime
