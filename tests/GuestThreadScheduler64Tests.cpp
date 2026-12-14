@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -315,6 +316,21 @@ int main() {
                          timeoutScheduler.getThreadInfo(waiter, info, createError) &&
                          info.exitCode == 258U,
                      "returns WAIT_TIMEOUT in the resumed worker context");
+        ok &= expect(timeoutScheduler.advanceVirtualTime(
+                         std::numeric_limits<std::uint64_t>::max()) &&
+                         timeoutScheduler.virtualTimeMilliseconds() ==
+                             std::numeric_limits<std::uint64_t>::max(),
+                     "saturates the virtual clock without wrapping");
+        std::uint32_t saturatedWaiter = 0U;
+        ok &= expect(timeoutScheduler.createThread(
+                         timeoutCode, 0U, saturatedWaiter, createError) &&
+                         timeoutScheduler.waitThreadOn(saturatedWaiter, target, 1U) ==
+                             runtime::GuestThreadWaitResult64::timedOut &&
+                         timeoutScheduler.getThreadInfo(
+                             saturatedWaiter, info, createError) &&
+                         info.state == runtime::GuestThreadState64::ready,
+                     "expires a finite wait immediately when the saturated clock cannot advance");
+
         std::string timeoutShutdownError;
         ok &= expect(timeoutScheduler.shutdown(timeoutShutdownError),
                      "shuts down finite-wait scheduler");
