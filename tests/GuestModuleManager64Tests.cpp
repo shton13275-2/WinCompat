@@ -526,7 +526,7 @@ int main() {
         }
         ok &= expect(rootUnloaded &&
                          dynamicManager.loadedModuleCount() == 1U &&
-                         dynamicPebLists.size() == 1U &&
+                         dynamicPebLists->size() == 1U &&
                          !dynamicRegistry.hasModule("root.dll") &&
                          !dynamicMemory.canRead(dynamicModules[0U].imageBase + 0x1000U, 1U),
                      "unloads an unreferenced importer and releases its image/export namespace");
@@ -537,7 +537,7 @@ int main() {
         }
         ok &= expect(childUnloaded &&
                          dynamicManager.loadedModuleCount() == 0U &&
-                         dynamicPebLists.size() == 0U &&
+                         dynamicPebLists->size() == 0U &&
                          dynamicRegistry.moduleCount() == 0U &&
                          !dynamicMemory.canRead(dynamicModules[1U].imageBase + 0x1000U, 1U),
                      "unloads the dependency after its importer is removed");
@@ -597,7 +597,7 @@ int main() {
         ok &= expect(!capacityLoadSucceeded &&
                          capacityManager.loadedModuleCount() == 0U &&
                          capacityRegistry.moduleCount() == 0U &&
-                         capacityPebLists.size() ==
+                         capacityPebLists->size() ==
                              runtime::GuestPebLoaderLists64::kCapacity - 1U &&
                          !capacityMemory.canRead(kBase + 0x1000U, 1U),
                      "rolls back the entire DLL dependency transaction when PEB capacity is exhausted");
