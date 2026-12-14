@@ -38,6 +38,7 @@ public:
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] const cpu::CpuState64& cpuState() const noexcept;
     [[nodiscard]] std::uint64_t instructionsExecuted() const noexcept;
+    void setReturnValue(std::uint64_t value) noexcept;
 
     [[nodiscard]] GuestProcessExecutionStep64 runQuantum(
         cpu::Memory64& memory,
