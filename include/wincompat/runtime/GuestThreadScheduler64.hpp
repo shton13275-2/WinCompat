@@ -67,8 +67,8 @@ public:
         std::uint32_t& error) const noexcept;
     [[nodiscard]] bool closeThread(
         std::uint32_t threadHandle, std::uint32_t& error) noexcept;
-    // Scheduler primitive for blocking a ready worker until another exits.
-    // Guest WaitForSingleObject dispatch/yield integration is a separate step.
+    // Blocks the currently running worker (or a ready worker in scheduler tests)
+    // until the target exits. Guest API dispatch performs the yield boundary.
     [[nodiscard]] GuestThreadWaitResult64 blockThreadOn(
         std::uint32_t waiterId, std::uint32_t targetId) noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
