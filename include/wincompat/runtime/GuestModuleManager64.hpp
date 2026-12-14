@@ -46,7 +46,7 @@ public:
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
     // Releases every mapped DLL and its export namespace. The caller must
     // execute process/thread detach notifications before calling this method.
-    [[nodiscard]] bool unloadAllModules(std::string& error) noexcept;
+    [[nodiscard]] bool unloadAllModules(std::string& error);
     [[nodiscard]] std::vector<GuestLoadedModuleInfo64>
     snapshotLoadedModules() const;
     // Returns a deterministic dependency-first order. Cycles are handled by
