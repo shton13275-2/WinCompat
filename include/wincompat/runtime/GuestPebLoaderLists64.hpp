@@ -16,6 +16,7 @@ struct GuestPebLoaderModule64 {
     std::uint64_t imageBase{0U};
     std::uint64_t entryPoint{0U};
     std::uint32_t imageSize{0U};
+    bool includeInInitializationOrder{true};
 };
 
 // Owns a bounded, guest-visible PEB loader list stored in an already-mapped

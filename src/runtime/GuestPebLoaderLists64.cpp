@@ -76,8 +76,15 @@ bool GuestPebLoaderLists64::initialize(
             return false;
         }
     }
+    const std::uint32_t length = static_cast<std::uint32_t>(kGuestPebLdrData64MinimumSize);
+    const std::array<std::uint8_t, 4U> lengthBytes{
+        static_cast<std::uint8_t>(length & 0xFFU),
+        static_cast<std::uint8_t>((length >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((length >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((length >> 24U) & 0xFFU)};
     const std::uint8_t initialized = 1U;
-    if (!memory_->write64(base_ + kGuestPebLdrData64InLoadOrderOffset,
+    if (!memory_->writeBytes(base_ + kGuestPebLdrData64LengthOffset, lengthBytes) ||
+        !memory_->write64(base_ + kGuestPebLdrData64InLoadOrderOffset,
                           base_ + kGuestPebLdrData64InLoadOrderOffset) ||
         !memory_->write64(base_ + kGuestPebLdrData64InLoadOrderOffset + 8U,
                           base_ + kGuestPebLdrData64InLoadOrderOffset) ||
@@ -129,6 +136,10 @@ bool GuestPebLoaderLists64::rebuildLists() {
         links.reserve(loadOrder_.size());
         for (const auto index : loadOrder_) {
             if (index >= slots_.size() || !slots_[index].active) return false;
+            if (list == 2U &&
+                !slots_[index].module.includeInInitializationOrder) {
+                continue;
+            }
             links.push_back(entryAddress(index) + offsets[list]);
         }
         const auto first = links.empty() ? heads[list] : links.front();

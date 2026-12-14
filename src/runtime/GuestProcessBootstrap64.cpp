@@ -451,6 +451,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
             guest.imageBase = entry.imageBase;
             guest.entryPoint = entry.entryPoint;
             guest.imageSize = entry.imageSize;
+            guest.includeInInitializationOrder = entry.imageBase != loaded.imageBase;
             guestModules.push_back(std::move(guest));
         }
         pebLoaderLists = std::make_shared<GuestPebLoaderLists64>();
