@@ -11,8 +11,10 @@ compatibility or arbitrary application support.
 The module manager maps PE32+ DLLs, publishes direct exports, resolves recursive
 dependencies, and binds imports. The bounded x64 executor routes guest calls to
 registered API thunks. A dedicated DllMain runner now executes one process-attach
-entry point with a temporary ABI-correct guest stack; top-level module ordering
-and per-module state management are still pending.
+entry point with a temporary ABI-correct guest stack. Dependency-first
+initialization ordering, per-module TLS setup, callback/DllMain sequencing, and
+one-shot initialization state are implemented. Full process-startup integration
+with the primary EXE's TLS and entry-point handoff remains pending.
 
 ## Required behavior
 
@@ -90,9 +92,14 @@ it prepares all static TLS before guest code, then runs each module's TLS
 callbacks followed by its DllMain. It is one-shot and synchronized: concurrent
 or re-entrant attempts are rejected, successful initialization cannot be
 repeated, and a partial failure latches the coordinator in Failed rather than
-retrying arbitrary guest side effects. The caller supplies reserved guest
-addresses and the already dependency-sorted module snapshot. Process-startup
-integration remains pending. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
+retrying arbitrary guest side effects. The caller may supply reserved guest addresses, or use the convenience overload
+to allocate them automatically. The automatic path passes an explicit
+pre-reserved-storage flag through TLS initialization, so pre-existing mappings
+are reused only when the caller declares ownership; unrelated writable mappings
+are never guessed to be TLS storage. Automatic reservations are released and
+the TEB TLS pointer is cleared if DLL initialization fails. Process-startup
+integration with the EXE's own TLS callbacks and entry-point handoff remains
+pending. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
 inside DllMain, loader-lock semantics, and complete PEB loader lists remain
 out of scope.
 
