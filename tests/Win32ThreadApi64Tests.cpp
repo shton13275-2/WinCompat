@@ -355,24 +355,45 @@ int main() {
         ok &= expect(waitScheduler.shutdown(waitShutdownError),
                      "shuts down real wait-thunk integration scheduler");
     }
-    // Force failure at every dispatcher/export registration boundary and
-    // verify the transaction releases all partial state.
+    // Force failure at every dispatcher/export registration boundary using
+    // a fresh, valid scheduler so the failure matrix is independent of teardown.
+    cpu::Memory64 failureMemory(0x100000U);
+    constexpr std::uint64_t failureCode = 0x0000000142000000ULL;
+    constexpr std::uint64_t failureThunk = 0x0000000053000000ULL;
+    const std::array<std::uint8_t, 1U> failureCodeBytes{0xC3U};
+    ok &= expect(failureMemory.map(failureCode, failureCodeBytes.size(),
+                                   {true, true, false}) &&
+                     failureMemory.writeBytes(failureCode, failureCodeBytes) &&
+                     failureMemory.protect(failureCode, failureCodeBytes.size(),
+                                           {true, false, true}),
+                 "maps executable code for API rollback fault-injection scheduler");
+    GuestApiDispatcher64 failureDispatcher;
+    const std::array<GuestCodeRegion64, 1U> failureRegions{{
+        {failureCode, failureCodeBytes.size()}
+    }};
+    GuestThreadScheduler64 failureScheduler(
+        failureMemory, failureDispatcher, failureRegions, exitAddress);
+    ok &= expect(failureScheduler.valid(),
+                 "creates scheduler for thread API rollback fault injection");
     for (std::size_t failAt = 0U; failAt < 15U; ++failAt) {
-        constexpr std::uint64_t failureThunk = 0x0000000053000000ULL;
         const auto failure = registerThreadWin32Apis64(
-            registry, dispatcher, memory, environment, scheduler,
-            failureThunk, failAt);
-        ok &= expect(!failure.success && !memory.canRead(failureThunk, 1U) &&
+            registry, failureDispatcher, failureMemory, environment,
+            failureScheduler, failureThunk, failAt);
+        ok &= expect(!failure.success &&
+                         !failureMemory.canRead(failureThunk, 1U) &&
                          registry.hasModule("kernel32.dll") &&
                          registry.hasModule("kernelbase.dll") &&
                          resolve(registry, "CreateThread") == 0U,
                      "thread API registration failure rolls back only its exports and thunk mapping");
         for (std::size_t i = 0U; i < kThreadWin32Api64Count; ++i) {
-            ok &= expect(!dispatcher.hasHandler(
+            ok &= expect(!failureDispatcher.hasHandler(
                              failureThunk + static_cast<std::uint64_t>(i) * 16U),
                          "thread API registration failure removes every dispatcher handler");
         }
     }
+    std::string failureShutdownError;
+    ok &= expect(failureScheduler.shutdown(failureShutdownError),
+                 "shuts down fault-injection scheduler cleanly");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
