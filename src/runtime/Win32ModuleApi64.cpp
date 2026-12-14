@@ -3,6 +3,7 @@
 #include <array>
 #include <limits>
 #include <new>
+#include <span>
 #include <string>
 #include <vector>
 namespace wincompat::runtime { namespace {
@@ -20,7 +21,7 @@ bool readString(const Memory64& m,std::uint64_t p,std::size_t limit,std::string&
   std::array<std::uint8_t,2> b{};
   if(p>std::numeric_limits<std::uint64_t>::max()-i*(wide?2U:1U) ||
      !m.readBytes(p+i*(wide?2U:1U),std::span<std::uint8_t>(b.data(),wide?2U:1U))) {out.clear();return false;}
-  const auto c=wide?static_cast<std::uint16_t>(b[0]|(static_cast<std::uint16_t>(b[1])<<8U)):b[0];
+  const std::uint32_t c=wide?static_cast<std::uint32_t>(b[0]|(static_cast<std::uint16_t>(b[1])<<8U)):static_cast<std::uint32_t>(b[0]);
   if(!c)return !out.empty();
   if(c<0x20U||c>0x7eU){out.clear();return false;}
   out.push_back(static_cast<char>(c));
