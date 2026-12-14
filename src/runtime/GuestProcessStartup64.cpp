@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <utility>
 
 namespace wincompat::runtime {
@@ -215,8 +216,12 @@ GuestProcessStartupResult64 GuestProcessStartup64::initializeFromImage(
     }
     if (executablePath.empty() || !bootstrap.valid ||
         bootstrap.image.imageBase == 0U || bootstrap.image.entryPoint == 0U ||
-        bootstrap.image.imageBase != metadata.image.imageBase &&
-            bootstrap.image.imageBase == 0U) {
+        metadata.image.entryPointRva == 0U ||
+        bootstrap.image.imageBase >
+            std::numeric_limits<std::uint64_t>::max() -
+                metadata.image.entryPointRva ||
+        bootstrap.image.entryPoint != bootstrap.image.imageBase +
+            metadata.image.entryPointRva) {
         GuestProcessStartupResult64 failed{};
         failed.error = "Primary executable path or bootstrap metadata is invalid";
         return failed;
