@@ -171,13 +171,21 @@ int main() {
                          result.initialState.gsBase == result.tebBase,
                      "allocates PEB/TEB and sets GS base to the TEB");
         std::uint64_t loaderPointer = 0U;
-        std::uint64_t loaderHead = 0U;
-        std::uint64_t loaderLink = 0U;
+        std::uint64_t loadHead = 0U;
+        std::uint64_t firstLoadLink = 0U;
+        std::uint64_t lastLoadLink = 0U;
+        std::uint64_t firstLoadFlink = 0U;
+        std::uint64_t firstLoadBlink = 0U;
         ok &= expect(result.loaderDataBase != 0U &&
                          memory.read64(result.pebBase + runtime::kGuestPeb64LdrOffset, loaderPointer) &&
                          loaderPointer == result.loaderDataBase &&
-                         memory.read64(loaderPointer + runtime::kGuestPebLdrData64InLoadOrderOffset, loaderHead) &&
-                         memory.read64(loaderHead, loaderLink) && loaderLink == loaderHead,
+                         memory.read64(loaderPointer + runtime::kGuestPebLdrData64InLoadOrderOffset, loadHead) &&
+                         memory.read64(loadHead, firstLoadLink) &&
+                         memory.read64(loadHead + 8U, lastLoadLink) &&
+                         firstLoadLink == lastLoadLink &&
+                         memory.read64(firstLoadLink, firstLoadFlink) &&
+                         memory.read64(firstLoadLink + 8U, firstLoadBlink) &&
+                         firstLoadFlink == loadHead && firstLoadBlink == loadHead,
                      "initializes PEB Ldr and a circular EXE load-order list");
         std::uint64_t parametersPointer = 0U;
         std::uint64_t imagePathBuffer = 0U;
