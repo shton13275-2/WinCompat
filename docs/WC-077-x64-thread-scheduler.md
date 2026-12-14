@@ -104,6 +104,9 @@ Implemented in the current branch:
 
 - A bounded x64 round-robin scheduler with independent `CpuState64` and
   guest stacks for worker threads.
+- Initial x64 Win32 thread APIs: `CreateThread`, `GetExitCodeThread`,
+  `CloseHandle`, and `ExitThread`, including an end-to-end guest-code
+  `ExitThread` test.
 - Windows x64 entry-state setup: RCX carries the start parameter, RSP has the
   required entry alignment, and the return sentinel terminates the worker.
 - Per-quantum execution through `run64WithApiDispatch`, with instruction
@@ -128,10 +131,10 @@ Implemented after the initial scheduler hooks:
 - `CloseHandle` semantics were corrected at the scheduler layer: closing a
   live worker handle no longer prevents that worker from running to completion.
 
-Still pending: a complete Windows TEB layout (including stack bounds and PEB
-pointer), primary-thread context/GS switching, and x64 Win32 thread API
-integration. The current adapter initializes only the TEB fields currently
-consumed by this runtime; it is not a full native Windows TEB implementation.
+Still pending: a complete Windows TEB layout and primary-thread context/GS
+switching. The adapter currently initializes StackBase, StackLimit, Self,
+ClientId, ThreadLocalStoragePointer, and PEB pointer fields; it is not a full
+native Windows TEB implementation.
 
 
 ## Explicit scheduler shutdown
@@ -141,6 +144,6 @@ The scheduler exposes an explicit `shutdown` operation. Owners must call it whil
 
 ## Initial x64 Win32 thread API surface
 
-`registerThreadWin32Apis64` adds an x64 ABI-aware first slice: `CreateThread`, `GetExitCodeThread`, and `CloseHandle`. It reads the first four arguments from RCX/RDX/R8/R9 and the fifth/sixth arguments from the Windows x64 caller stack, creates scheduler workers, writes the optional thread ID, reports `STILL_ACTIVE`/exit codes, and closes worker handles. It also connects scheduler current-thread notifications to the x64 API environment so `GetCurrentThreadId` reflects the running worker. Security attributes and nonzero creation flags (including suspended creation) are deliberately rejected rather than silently mis-modeled.
+`registerThreadWin32Apis64` currently registers `CreateThread`, `GetExitCodeThread`, `CloseHandle`, and `ExitThread` for kernel32/kernelbase. It follows the Windows x64 argument convention (RCX/RDX/R8/R9 plus stack arguments), writes the optional thread ID, reports `STILL_ACTIVE`/exit codes, and closes worker handles. Security attributes and nonzero creation flags (including suspended creation) are deliberately rejected rather than silently mis-modeled. Scheduler current-thread notifications update the API environment so `GetCurrentThreadId` reflects the running worker.
 
-`ExitThread` and wait APIs are not yet included. The current dispatcher enforces that ordinary API handlers preserve RIP/RSP, so `ExitThread` needs an explicit control-transfer result rather than an unsafe handler-side RIP mutation. Wait APIs also need scheduler-aware blocking semantics that do not recursively corrupt the currently executing worker context.
+`ExitThread` uses a dedicated non-returning dispatcher control-transfer path to the scheduler's exit sentinel. The thread API test now executes guest x64 machine code that calls the ExitThread thunk and verifies that the resulting thread exit code is preserved. Scheduler-aware wait APIs remain pending: they require explicit blocked/wake states and a non-recursive yield/resume path, rather than calling the scheduler recursively from an API handler.
