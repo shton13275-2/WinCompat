@@ -340,7 +340,7 @@ int main() {
                       << result.image.imageBase << " first=" << firstDllBase
                       << " second=" << secondDllBase << " firstLink=" << firstLink
                       << " secondLink=" << secondLink << " head=" << loadHead
-                      << std::dec << '\\n';
+                      << std::dec << '\n';
         }
         ok &= expect(firstDllBase == result.image.imageBase,
                      "publishes the EXE as the first load-order entry");
