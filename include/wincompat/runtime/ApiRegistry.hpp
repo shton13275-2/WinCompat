@@ -58,6 +58,8 @@ private:
         std::string_view moduleName);
     [[nodiscard]] std::size_t findModule(
         std::string_view normalizedName) const noexcept;
+    [[nodiscard]] std::size_t findModuleByName(
+        std::string_view moduleName) const noexcept;
     [[nodiscard]] std::size_t getOrCreateModule(
         std::string normalizedName);
 
