@@ -407,6 +407,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         std::uint32_t imageSize{0U};
     };
     std::vector<LoaderEntry> loaderEntries;
+    std::vector<GuestPebLoaderModule64> guestModules;
     std::shared_ptr<GuestPebLoaderLists64> pebLoaderLists;
     try {
         const auto slash = effectiveImagePath.find_last_of("/\\");
@@ -424,7 +425,6 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
             }
         }
 
-        std::vector<GuestPebLoaderModule64> guestModules;
         guestModules.reserve(loaderEntries.size());
         for (const auto& entry : loaderEntries) {
             std::vector<std::uint8_t> fullBytes;
