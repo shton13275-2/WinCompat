@@ -132,5 +132,24 @@ int main() {
     ok &= expect(!repeated.success && guestCalls.size() == 2U,
                  "rejects duplicate process startup initialization");
 
+    std::uint64_t publishedTlsVector = 0U;
+    const auto mappingsBeforeTeardown = memory.regionCount();
+    ok &= expect(memory.read64(tebBase + 0x58U, publishedTlsVector) &&
+                 publishedTlsVector == result.tlsVectorBase &&
+                 result.tlsBlockBases.size() == 2U &&
+                 result.tlsBlockSizes.size() == 2U,
+                 "retains ownership metadata for process TLS mappings");
+    auto teardown = result;
+    ok &= expect(runtime::releaseGuestProcessTls64(memory, teardown) &&
+                 memory.read64(tebBase + 0x58U, publishedTlsVector) &&
+                 publishedTlsVector == 0U &&
+                 teardown.tlsVectorBase == 0U &&
+                 teardown.tlsBlockBases.empty() &&
+                 teardown.tlsBlockSizes.empty() &&
+                 memory.regionCount() + 3U == mappingsBeforeTeardown,
+                 "clears the TEB TLS pointer and releases owned TLS mappings");
+    ok &= expect(runtime::releaseGuestProcessTls64(memory, teardown),
+                 "allows idempotent repeated TLS teardown");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
