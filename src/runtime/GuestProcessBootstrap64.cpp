@@ -397,39 +397,114 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         rollback();
         return failure("Could not reserve x64 loader data");
     }
-    const auto ldrEntry = options.loaderDataBase + 0x100U;
     const auto loadHead = options.loaderDataBase + kGuestPebLdrData64InLoadOrderOffset;
     const auto memoryHead = options.loaderDataBase + kGuestPebLdrData64InMemoryOrderOffset;
     const auto initHead = options.loaderDataBase + kGuestPebLdrData64InInitializationOrderOffset;
-    const auto fullNameBuffer = options.loaderDataBase + 0x200U;
-    const auto baseNameBuffer = options.loaderDataBase + 0x400U;
-    const auto slash = effectiveImagePath.find_last_of("/\\\\");
-    const auto baseName = slash == std::string::npos ? effectiveImagePath : effectiveImagePath.substr(slash + 1U);
+    struct LoaderEntry {
+        std::string fullName;
+        std::string baseName;
+        std::uint64_t imageBase{0U};
+        std::uint64_t entryPoint{0U};
+        std::uint32_t imageSize{0U};
+    };
+    std::vector<LoaderEntry> loaderEntries;
+    try {
+        const auto slash = effectiveImagePath.find_last_of("/\\");
+        auto mainBaseName = slash == std::string::npos
+            ? effectiveImagePath : effectiveImagePath.substr(slash + 1U);
+        if (mainBaseName.empty()) mainBaseName = "program.exe";
+        loaderEntries.push_back(LoaderEntry{
+            effectiveImagePath, mainBaseName, loaded.imageBase,
+            loaded.entryPoint, metadata.image.sizeOfImage});
+        if (moduleManager != nullptr) {
+            for (const auto& module : moduleManager->snapshotLoadedModules()) {
+                loaderEntries.push_back(LoaderEntry{
+                    module.fullName, module.baseName, module.imageBase,
+                    module.entryPoint, module.imageSize});
+            }
+        }
+    } catch (...) {
+        static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not collect x64 loader entries");
+    }
+    constexpr std::uint64_t loaderEntryStart = 0x100U;
+    const auto loaderEntryBytes =
+        static_cast<std::uint64_t>(loaderEntries.size()) *
+        kGuestLdrEntry64MinimumSize;
+    std::uint64_t loaderCursor = loaderEntryStart + loaderEntryBytes;
+    std::vector<std::array<std::uint64_t, 2U>> loaderNameBuffers;
+    try {
+        loaderNameBuffers.reserve(loaderEntries.size());
+        for (const auto& entry : loaderEntries) {
+            std::vector<std::uint8_t> fullName;
+            std::vector<std::uint8_t> baseName;
+            if (!appendUtf16(entry.fullName, fullName) ||
+                !appendUtf16(entry.baseName, baseName) ||
+                fullName.size() > 0xFFFCU || baseName.size() > 0xFFFCU) {
+                loaderCursor = kEnvironmentPageSize + 1U;
+                break;
+            }
+            loaderNameBuffers.push_back({loaderCursor, loaderCursor + fullName.size() + 2U});
+            loaderCursor += fullName.size() + baseName.size() + 4U;
+        }
+    } catch (...) {
+        loaderCursor = kEnvironmentPageSize + 1U;
+    }
     const std::uint8_t ldrInitialized = 1U;
-    const bool loaderInitialized =
+    bool loaderInitialized = loaderCursor <= kEnvironmentPageSize &&
         writeMemory32(memory, options.loaderDataBase + kGuestPebLdrData64LengthOffset,
                       static_cast<std::uint32_t>(kGuestPebLdrData64MinimumSize)) &&
         memory.writeBytes(options.loaderDataBase + kGuestPebLdrData64InitializedOffset,
-                          std::span<const std::uint8_t>(&ldrInitialized, 1U)) &&
-        writeUnicodeString64(memory, ldrEntry + kGuestLdrEntry64FullDllNameOffset,
-                             fullNameBuffer, effectiveImagePath) &&
-        writeUnicodeString64(memory, ldrEntry + kGuestLdrEntry64BaseDllNameOffset,
-                             baseNameBuffer, baseName) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64DllBaseOffset, loaded.imageBase) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64EntryPointOffset, loaded.entryPoint) &&
-        writeMemory32(memory, ldrEntry + kGuestLdrEntry64SizeOfImageOffset, metadata.image.sizeOfImage) &&
-        memory.write64(loadHead, ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset) &&
-        memory.write64(loadHead + 8U, ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset) &&
-        memory.write64(memoryHead, ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset) &&
-        memory.write64(memoryHead + 8U, ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset) &&
-        memory.write64(initHead, ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset) &&
-        memory.write64(initHead + 8U, ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset, loadHead) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset + 8U, loadHead) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset, memoryHead) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset + 8U, memoryHead) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset, initHead) &&
-        memory.write64(ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset + 8U, initHead) &&
+                          std::span<const std::uint8_t>(&ldrInitialized, 1U));
+    const std::array<std::uint64_t, 3U> listHeads{loadHead, memoryHead, initHead};
+    const std::array<std::uint64_t, 3U> linkOffsets{
+        kGuestLdrEntry64InLoadOrderLinksOffset,
+        kGuestLdrEntry64InMemoryOrderLinksOffset,
+        kGuestLdrEntry64InInitializationOrderLinksOffset};
+    for (std::size_t list = 0U; loaderInitialized && list < listHeads.size(); ++list) {
+        const auto head = listHeads[list];
+        const auto first = loaderEntries.empty()
+            ? head : options.loaderDataBase + loaderEntryStart + linkOffsets[list];
+        const auto last = loaderEntries.empty()
+            ? head : options.loaderDataBase + loaderEntryStart +
+                (loaderEntries.size() - 1U) * kGuestLdrEntry64MinimumSize +
+                linkOffsets[list];
+        loaderInitialized = memory.write64(head, first) &&
+            memory.write64(head + 8U, last);
+        for (std::size_t index = 0U; loaderInitialized && index < loaderEntries.size(); ++index) {
+            const auto link = options.loaderDataBase + loaderEntryStart +
+                index * kGuestLdrEntry64MinimumSize + linkOffsets[list];
+            const auto next = index + 1U < loaderEntries.size()
+                ? link + kGuestLdrEntry64MinimumSize : head;
+            const auto previous = index > 0U
+                ? link - kGuestLdrEntry64MinimumSize : head;
+            loaderInitialized = memory.write64(link, next) &&
+                memory.write64(link + 8U, previous);
+        }
+    }
+    loaderCursor = loaderEntryStart + loaderEntryBytes;
+    for (std::size_t index = 0U; loaderInitialized && index < loaderEntries.size(); ++index) {
+        const auto& entryData = loaderEntries[index];
+        const auto entry = options.loaderDataBase + loaderEntryStart +
+            index * kGuestLdrEntry64MinimumSize;
+        const auto fullBuffer = options.loaderDataBase + loaderNameBuffers[index][0U];
+        const auto baseBuffer = options.loaderDataBase + loaderNameBuffers[index][1U];
+        loaderInitialized =
+            writeUnicodeString64(memory, entry + kGuestLdrEntry64FullDllNameOffset,
+                                 fullBuffer, entryData.fullName) &&
+            writeUnicodeString64(memory, entry + kGuestLdrEntry64BaseDllNameOffset,
+                                 baseBuffer, entryData.baseName) &&
+            memory.write64(entry + kGuestLdrEntry64DllBaseOffset, entryData.imageBase) &&
+            memory.write64(entry + kGuestLdrEntry64EntryPointOffset, entryData.entryPoint) &&
+            writeMemory32(memory, entry + kGuestLdrEntry64SizeOfImageOffset,
+                          entryData.imageSize);
+    }
+    loaderInitialized = loaderInitialized &&
         memory.write64(options.pebBase + kGuestPeb64LdrOffset, options.loaderDataBase);
     if (!loaderInitialized) {
         static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
