@@ -21,6 +21,8 @@ struct GuestLoadedModuleInfo64 {
     std::uint64_t imageBase{0U};
     std::uint64_t entryPoint{0U};
     std::uint32_t imageSize{0U};
+    bool hasTlsDirectory{false};
+    pe::TlsDirectory64 tlsDirectory{};
 };
 
 // Bounded PE32+ DLL mapper. This stage maps dependencies and binds imports;
