@@ -21,7 +21,6 @@ inline constexpr std::uint64_t kGuestTeb64SelfOffset = 0x30U;
 inline constexpr std::uint64_t kGuestTeb64ClientIdProcessOffset = 0x40U;
 inline constexpr std::uint64_t kGuestTeb64ClientIdThreadOffset = 0x48U;
 inline constexpr std::uint64_t kGuestTeb64ProcessEnvironmentBlockOffset = 0x60U;
-inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
 inline constexpr std::uint64_t kGuestTeb64TlsSlotsOffset = 0x1480U;
 
 inline constexpr std::uint64_t kGuestUnicodeString64LengthOffset = 0x00U;
