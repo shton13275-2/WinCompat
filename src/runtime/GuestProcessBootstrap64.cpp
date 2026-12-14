@@ -409,7 +409,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     std::vector<LoaderEntry> loaderEntries;
     std::shared_ptr<GuestPebLoaderLists64> pebLoaderLists;
     try {
-        const auto slash = effectiveImagePath.find_last_of("/\\\\");
+        const auto slash = effectiveImagePath.find_last_of("/\\");
         auto mainBaseName = slash == std::string::npos
             ? effectiveImagePath : effectiveImagePath.substr(slash + 1U);
         if (mainBaseName.empty()) mainBaseName = "program.exe";
@@ -462,39 +462,6 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
         rollback();
         return failure("Could not collect x64 loader entries");
-    }
-    std::vector<GuestPebLoaderModule64> guestModules;
-    try {
-        guestModules.reserve(loaderEntries.size());
-        for (const auto& entry : loaderEntries) {
-            std::vector<std::uint8_t> fullBytes;
-            std::vector<std::uint8_t> baseBytes;
-            if (!appendUtf16(entry.fullName, fullBytes) ||
-                !appendUtf16(entry.baseName, baseBytes)) {
-                throw std::runtime_error("Invalid UTF-8 module name");
-            }
-            GuestPebLoaderModule64 guest{};
-            for (std::size_t i = 0U; i + 1U < fullBytes.size(); i += 2U)
-                guest.fullName.push_back(static_cast<char16_t>(
-                    static_cast<std::uint16_t>(fullBytes[i]) |
-                    (static_cast<std::uint16_t>(fullBytes[i + 1U]) << 8U)));
-            for (std::size_t i = 0U; i + 1U < baseBytes.size(); i += 2U)
-                guest.baseName.push_back(static_cast<char16_t>(
-                    static_cast<std::uint16_t>(baseBytes[i]) |
-                    (static_cast<std::uint16_t>(baseBytes[i + 1U]) << 8U)));
-            guest.imageBase = entry.imageBase;
-            guest.entryPoint = entry.entryPoint;
-            guest.imageSize = entry.imageSize;
-            guestModules.push_back(std::move(guest));
-        }
-    } catch (...) {
-        static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
-        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
-        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
-        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
-        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
-        rollback();
-        return failure("Could not encode x64 loader module names");
     }
     std::string loaderError;
     const bool loaderInitialized =
