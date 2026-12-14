@@ -104,7 +104,7 @@ bool GuestThreadScheduler64::createThread(
     std::uint32_t& threadHandle, std::uint32_t& error, std::uint64_t stackSize) {
     threadHandle = 0U;
     error = 0U;
-    if (!valid_ || memory_ == nullptr || dispatcher_ == nullptr ||
+    if (!valid_ || shutdown_ || memory_ == nullptr || dispatcher_ == nullptr ||
         !isExecutableAddress(startAddress)) {
         error = kGuestThreadErrorInvalidParameter64;
         return false;
@@ -187,7 +187,7 @@ bool GuestThreadScheduler64::createThread(
 
 GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructionBudget) {
     GuestThreadStep64 step{};
-    if (!valid_ || instructionBudget == 0U || threads_.empty()) return step;
+    if (!valid_ || shutdown_ || instructionBudget == 0U || threads_.empty()) return step;
     const auto count = threads_.size();
     for (std::size_t checked = 0U; checked < count; ++checked) {
         const auto index = nextThreadIndex_++ % count;
@@ -279,6 +279,41 @@ std::uint32_t GuestThreadScheduler64::primaryThreadId() const noexcept { return 
 std::size_t GuestThreadScheduler64::threadCount() const noexcept {
     return static_cast<std::size_t>(std::count_if(threads_.begin(), threads_.end(),
         [](const Thread& t) { return t.handleOpen; }));
+}
+bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
+    error.clear();
+    if (shutdown_) return true;
+    shutdown_ = true;
+    bool success = true;
+    for (auto& thread : threads_) {
+        if (thread.lifecycleAttached) {
+            thread.lifecycleAttached = false;
+            if (threadTerminatedCallback_) {
+                std::string detachError;
+                bool detached = false;
+                try {
+                    detached = threadTerminatedCallback_(thread.id, thread.state, detachError);
+                } catch (...) {
+                    detachError = "x64 thread detach callback raised an exception during shutdown";
+                }
+                if (!detached) {
+                    success = false;
+                    if (error.empty()) error = detachError.empty()
+                        ? "x64 thread TLS detach failed during scheduler shutdown"
+                        : std::move(detachError);
+                }
+            }
+        }
+        if (thread.status == GuestThreadState64::ready ||
+            thread.status == GuestThreadState64::running) {
+            thread.status = GuestThreadState64::failed;
+            thread.exitCode = 1U;
+            thread.error = "x64 guest thread stopped during scheduler shutdown";
+        }
+        releaseStack(thread);
+    }
+    currentThreadId_ = primaryThreadId_;
+    return success;
 }
 void GuestThreadScheduler64::setCurrentThreadChangedCallback(std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
