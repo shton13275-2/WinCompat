@@ -318,11 +318,14 @@ int main() {
         std::uint64_t secondDllBase = 0U;
         const bool readLoaderBase = memory.read64(
             result.pebBase + runtime::kGuestPeb64LdrOffset, loaderBase);
-        const bool readLoadHead = readLoaderBase && memory.read64(
-            loaderBase + runtime::kGuestPebLdrData64InLoadOrderOffset, loadHead);
-        const bool readFirst = readLoadHead && memory.read64(loadHead, firstLink);
-        const bool readSecond = readFirst && memory.read64(firstLink, secondLink);
-        const bool readTail = readLoadHead && memory.read64(loadHead + 8U, tailLink);
+        loadHead = loaderBase + runtime::kGuestPebLdrData64InLoadOrderOffset;
+        const bool readLoadHead = readLoaderBase &&
+            memory.read64(loadHead, firstLink) &&
+            memory.read64(loadHead + 8U, tailLink);
+        const bool readFirst = readLoadHead &&
+            memory.read64(firstLink, secondLink);
+        const bool readSecond = readFirst;
+        const bool readTail = readLoadHead;
         const bool readFirstBase = readFirst && memory.read64(
             firstLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
                 runtime::kGuestLdrEntry64DllBaseOffset, firstDllBase);
