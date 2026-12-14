@@ -477,5 +477,46 @@ int main() {
                      "treats repeated empty teardown as successful");
     }
 
+    {
+        cpu::Memory64 dynamicMemory(0x30000U);
+        runtime::VirtualFileSystem dynamicFs(1024U * 1024U);
+        runtime::ApiRegistry dynamicRegistry;
+        runtime::GuestModuleManager64 dynamicManager(
+            dynamicMemory, dynamicFs, dynamicRegistry);
+        ok &= expect(
+            putFile(dynamicFs, "C:/dynamic/root.dll",
+                    makeDllWithImport("child.dll")) &&
+                putFile(dynamicFs, "C:/dynamic/child.dll", makeDll()),
+            "stores a dynamic DLL and its dependency");
+        std::uint64_t dynamicHandle = 0U;
+        std::string dynamicError;
+        const bool dynamicLoaded = dynamicManager.loadLibrary(
+            "C:/dynamic/root.dll", dynamicHandle, dynamicError);
+        const auto dynamicModules = dynamicManager.snapshotLoadedModules();
+        ok &= expect(dynamicLoaded && dynamicModules.size() == 2U,
+                     "loads a dynamic DLL and records its dependency");
+        ok &= expect(!dynamicManager.unloadLibrary(
+                         "child.dll", dynamicError) &&
+                         dynamicManager.loadedModuleCount() == 2U &&
+                         dynamicRegistry.hasModule("child.dll"),
+                     "refuses to unload a DLL while another loaded module depends on it");
+        ok &= expect(dynamicManager.unloadLibrary(
+                         "root.dll", dynamicError) &&
+                         dynamicManager.loadedModuleCount() == 1U &&
+                         !dynamicRegistry.hasModule("root.dll") &&
+                         !dynamicMemory.canRead(dynamicModules[0U].imageBase + 0x1000U, 1U),
+                     "unloads an unreferenced importer and releases its image/export namespace");
+        ok &= expect(dynamicManager.unloadLibrary(
+                         "C:/dynamic/child.dll", dynamicError) &&
+                         dynamicManager.loadedModuleCount() == 0U &&
+                         dynamicRegistry.moduleCount() == 0U &&
+                         !dynamicMemory.canRead(dynamicModules[1U].imageBase + 0x1000U, 1U),
+                     "unloads the dependency after its importer is removed");
+        ok &= expect(!dynamicManager.unloadLibrary(
+                         "missing.dll", dynamicError) &&
+                         dynamicError.find("not loaded") != std::string::npos,
+                     "reports attempts to unload a module that is not loaded");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

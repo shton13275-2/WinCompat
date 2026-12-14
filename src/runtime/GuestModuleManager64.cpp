@@ -473,6 +473,43 @@ std::size_t GuestModuleManager64::loadedModuleCount() const noexcept {
     return modules_.size();
 }
 
+bool GuestModuleManager64::unloadLibrary(
+    std::string_view path, std::string& error) {
+    error.clear();
+    const auto baseName = moduleNameFromPath(path);
+    auto found = std::find_if(modules_.begin(), modules_.end(),
+        [&baseName](const LoadedModule& module) {
+            return module.info.baseName == baseName;
+        });
+    if (found == modules_.end()) {
+        error = "PE32+ module is not loaded: " + baseName;
+        return false;
+    }
+    if (found->loading || !registry_->hasModule(baseName)) {
+        error = "Cannot unload a PE32+ module while its load/export state is incomplete";
+        return false;
+    }
+    for (const auto& module : modules_) {
+        if (&module == &*found) continue;
+        if (std::find(module.dependencies.begin(), module.dependencies.end(),
+                      baseName) != module.dependencies.end()) {
+            error = "Cannot unload PE32+ module while another loaded module depends on it: " +
+                baseName;
+            return false;
+        }
+    }
+    if (!unmapModule(*found)) {
+        error = "Could not release every mapped range of PE32+ module: " + baseName;
+        return false;
+    }
+    if (!registry_->unregisterModule(baseName)) {
+        error = "Could not unregister PE32+ module exports: " + baseName;
+        return false;
+    }
+    modules_.erase(found);
+    return true;
+}
+
 bool GuestModuleManager64::unloadAllModules(std::string& error) {
     error.clear();
     // Do not tear down an in-progress dependency transaction. The manager is
