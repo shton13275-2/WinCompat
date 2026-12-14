@@ -142,9 +142,9 @@ int main() {
         constexpr std::uint64_t waitCode = 0x140001000ULL;
         constexpr std::uint64_t waitThunk = waitCode + 0x100U;
         std::vector<std::uint8_t> waitBytes(0x30U, 0x90U);
-        const std::array<std::uint8_t, 11U> waiterCode{
+        const std::array<std::uint8_t, 10U> waiterCode{
             0xE8U, 0xFBU, 0x00U, 0x00U, 0x00U, // call wait thunk
-            0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, // mov eax,1
+            0x48U, 0x83U, 0xC0U, 0x01U,       // add rax,1
             0xC3U
         };
         const std::array<std::uint8_t, 6U> targetCode{
@@ -168,8 +168,8 @@ int main() {
                              const auto result = waitScheduler->blockThreadOn(
                                  waitScheduler->currentThreadId(), targetHandle);
                              shouldYield = result == runtime::GuestThreadWaitResult64::blocked;
-                             if (!shouldYield)
-                                 state.registers[cpu::registerIndex(cpu::Register64::rax)] = 0U;
+                             state.registers[cpu::registerIndex(cpu::Register64::rax)] =
+                                 shouldYield ? 0xDEADU : 0U;
                              return result != runtime::GuestThreadWaitResult64::invalidHandle &&
                                     result != runtime::GuestThreadWaitResult64::selfWait;
                          }),
