@@ -455,6 +455,30 @@ std::size_t GuestModuleManager64::loadedModuleCount() const noexcept {
     return modules_.size();
 }
 
+bool GuestModuleManager64::unloadAllModules(std::string& error) noexcept {
+    error.clear();
+    // Do not tear down an in-progress dependency transaction. The manager is
+    // single-threaded, so this preflight keeps the operation all-or-nothing
+    // for every state that can be observed through its public API.
+    for (const auto& module : modules_) {
+        if (module.loading || !registry_->hasModule(module.info.baseName)) {
+            error = "Cannot unload PE32+ modules while loading or export state is incomplete";
+            return false;
+        }
+    }
+
+    while (!modules_.empty()) {
+        auto& module = modules_.back();
+        if (!registry_->unregisterModule(module.info.baseName)) {
+            error = "Could not unregister a PE32+ module export namespace";
+            return false;
+        }
+        unmapModule(module);
+        modules_.pop_back();
+    }
+    return true;
+}
+
 std::vector<GuestLoadedModuleInfo64>
 GuestModuleManager64::snapshotLoadedModules() const {
     std::vector<GuestLoadedModuleInfo64> result;
