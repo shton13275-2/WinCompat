@@ -18,6 +18,7 @@ constexpr std::uint32_t kErrorInvalidHandle = 6U;
 constexpr std::uint32_t kErrorNotSupported = 50U;
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kWaitObject0 = 0U;
+constexpr std::uint32_t kWaitTimeout = 258U;
 constexpr std::uint32_t kWaitFailed = 0xFFFFFFFFU;
 constexpr std::uint32_t kInfinite = 0xFFFFFFFFU;
 
@@ -195,11 +196,6 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 ret(state, kWaitFailed);
                 return true;
             }
-            if (timeout != kInfinite) {
-                environment.setLastError(kErrorNotSupported);
-                ret(state, kWaitFailed);
-                return true;
-            }
             GuestThreadInfo64 targetInfo{};
             std::uint32_t targetError = 0U;
             if (!scheduler.getThreadInfo(static_cast<std::uint32_t>(rawHandle),
@@ -214,16 +210,20 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 return true;
             }
             const auto waitResult = scheduler.currentThreadId() == scheduler.primaryThreadId()
-                ? scheduler.blockPrimaryThreadOn(static_cast<std::uint32_t>(rawHandle))
-                : scheduler.blockThreadOn(
-                    scheduler.currentThreadId(), static_cast<std::uint32_t>(rawHandle));
+                ? scheduler.waitPrimaryThreadOn(
+                    static_cast<std::uint32_t>(rawHandle), timeout)
+                : scheduler.waitThreadOn(
+                    scheduler.currentThreadId(), static_cast<std::uint32_t>(rawHandle), timeout);
             switch (waitResult) {
             case GuestThreadWaitResult64::blocked:
-                ret(state, kWaitFailed); // Replaced with WAIT_OBJECT_0 on wake.
+                ret(state, kWaitFailed); // Replaced with the stored wait result on wake.
                 shouldYield = true;
                 return true;
             case GuestThreadWaitResult64::alreadyCompleted:
                 ret(state, kWaitObject0);
+                return true;
+            case GuestThreadWaitResult64::timedOut:
+                ret(state, kWaitTimeout);
                 return true;
             case GuestThreadWaitResult64::invalidHandle:
                 environment.setLastError(kErrorInvalidHandle);
