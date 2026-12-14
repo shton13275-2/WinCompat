@@ -190,11 +190,10 @@ bool GuestPebLoaderLists64::remove(
         error = "Guest PEB loader list is not initialized";
         return false;
     }
-    for (auto& slot : slots_) {
+    for (std::size_t position = 0U; position < slots_.size(); ++position) {
+        auto& slot = slots_[position];
         if (slot.active && slot.module.imageBase == imageBase) {
             const auto previous = slot;
-            const auto position = static_cast<std::size_t>(
-                std::distance(slots_.begin(), &slot));
             const auto orderPosition = std::find(
                 loadOrder_.begin(), loadOrder_.end(), position);
             if (orderPosition == loadOrder_.end()) {
