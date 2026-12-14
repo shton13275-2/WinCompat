@@ -181,7 +181,8 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
     GuestApiDispatcher64& dispatcher,
     Memory64& memory,
     Win32ApiEnvironment64& environment,
-    std::uint64_t thunkBase) {
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
 
@@ -336,17 +337,24 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         mappingGuard.active = false;
     };
 
+    std::size_t registrationStep = 0U;
+    const auto injectFailure = [&]() {
+        if (registrationStep++ == failAfterRegistrationForTesting) throw 0;
+    };
     try {
         for (std::size_t index = 0U; index < definitions.size(); ++index) {
             const auto address = thunkBase +
                 static_cast<std::uint64_t>(index) * kThunkStride;
             const auto& definition = definitions[index];
+            injectFailure();
             dispatcherAdded[index] =
                 dispatcher.registerHandler(address, definition.handler);
             if (!dispatcherAdded[index]) throw 0;
+            injectFailure();
             kernel32Added[index] =
                 registry.registerFunction("kernel32.dll", definition.name, address);
             if (!kernel32Added[index]) throw 0;
+            injectFailure();
             kernelbaseAdded[index] =
                 registry.registerFunction("kernelbase.dll", definition.name, address);
             if (!kernelbaseAdded[index]) throw 0;
