@@ -239,9 +239,15 @@ int main() {
             std::span<const runtime::GuestCodeRegion64>(&region, 1U),
             timeoutExit, 1U, 0x4000U, 0x70035000ULL);
         scheduler = &workers;
-        std::uint32_t target = 0U, createError = 0U;
-        ok &= expect(workers.createThread(timeoutCode + 0x20U, 0U, target, createError),
-                     "creates active target for primary finite wait");
+        std::uint32_t target = 0U, peer = 0U, createError = 0U;
+        ok &= expect(workers.createThread(timeoutCode + 0x20U, 0U, target, createError) &&
+                         workers.createThread(timeoutCode + 0x20U, 0U, peer, createError),
+                     "creates a mutually blocked worker pair for primary finite wait");
+        ok &= expect(workers.blockThreadOn(target, peer) ==
+                         runtime::GuestThreadWaitResult64::blocked &&
+                         workers.blockThreadOn(peer, target) ==
+                         runtime::GuestThreadWaitResult64::blocked,
+                     "blocks both workers so only virtual timeout can release primary");
         ok &= expect(timeoutDispatcher.registerYieldHandler(
                          timeoutThunk,
                          [&](cpu::CpuState64& state, cpu::Memory64&, bool& shouldYield) {
@@ -269,11 +275,18 @@ int main() {
         const auto parked = coordinator.runNextQuantum(8U);
         ok &= expect(parked.ranPrimary && parked.primaryBlocked,
                      "parks primary while finite wait is pending");
+        const auto idle = coordinator.runNextQuantum(1U);
+        ok &= expect(idle.primaryBlocked && idle.waitingForVirtualTime &&
+                         !idle.deadlocked && idle.nextWaitDeadlineMilliseconds == 3U,
+                     "reports a pending virtual deadline instead of a false deadlock");
         ok &= expect(workers.advanceVirtualTime(2U) && workers.primaryThreadBlocked(),
                      "keeps primary parked before finite deadline");
+        const auto beforeDeadline = coordinator.runNextQuantum(1U);
+        ok &= expect(beforeDeadline.waitingForVirtualTime &&
+                         beforeDeadline.nextWaitDeadlineMilliseconds == 3U,
+                     "continues waiting for virtual time before the deadline");
         ok &= expect(workers.advanceVirtualTime(1U) && !workers.primaryThreadBlocked(),
                      "expires primary wait at virtual deadline");
-        static_cast<void>(coordinator.runNextQuantum(1U)); // worker turn
         const auto resumed = coordinator.runNextQuantum(8U);
         ok &= expect(resumed.ranPrimary &&
                          resumed.primary.state == runtime::GuestProcessExecutionState64::completed &&
