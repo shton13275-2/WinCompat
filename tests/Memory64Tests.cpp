@@ -14,9 +14,27 @@ bool expect(bool condition, const char* message) {
 int main() {
     using namespace wincompat::cpu;
     bool ok = true;
-    Memory64 memory(64U);
+    Memory64 memory(0x5000U);
 
     constexpr std::uint64_t highBase = 0x0000001200001000ULL;
+    std::uint64_t allocatedBase = 0U;
+    ok &= expect(memory.mapFirstAvailable(
+                     0x1000U, 0x1000U, highBase, highBase + 0x5000U,
+                     MemoryPermissions64{true, true, false}, allocatedBase) &&
+                     allocatedBase == highBase,
+                 "finds and atomically maps the first aligned free range");
+    ok &= expect(memory.mapFirstAvailable(
+                     0x1000U, 0x1000U, highBase, highBase + 0x5000U,
+                     MemoryPermissions64{}, allocatedBase) &&
+                     allocatedBase == highBase + 0x1000U,
+                 "skips previously allocated guest ranges");
+    ok &= expect(memory.unmap(highBase, 0x1000U) &&
+                     memory.unmap(highBase + 0x1000U, 0x1000U),
+                 "releases ranges allocated by the first-fit mapper");
+    ok &= expect(!memory.mapFirstAvailable(
+                     0x1000U, 3U, highBase, highBase + 0x5000U,
+                     MemoryPermissions64{}, allocatedBase),
+                 "rejects non-power-of-two allocation alignment");
     ok &= expect(memory.map(highBase, 16U),
                  "maps guest memory above the 4-GiB boundary");
     ok &= expect(memory.mappedBytes() == 16U && memory.regionCount() == 1U,
@@ -29,7 +47,7 @@ int main() {
                  "reads a 64-bit little-endian value");
     ok &= expect(!memory.map(highBase + 8U, 8U),
                  "rejects overlapping mappings");
-    ok &= expect(!memory.map(0x0000001300000000ULL, 65U),
+    ok &= expect(!memory.map(0x0000001300000000ULL, 0x5000U),
                  "enforces the configured host backing-store budget");
     ok &= expect(!memory.map(UINT64_MAX - 3U, 8U),
                  "rejects guest ranges that overflow the 64-bit address space");

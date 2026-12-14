@@ -22,6 +22,7 @@ struct GuestTlsBlockResult64 {
 [[nodiscard]] GuestTlsBlockResult64 initializeGuestTlsBlock64(
     cpu::Memory64& memory, std::uint64_t imageBase,
     const pe::TlsDirectory64& tls, std::uint64_t blockBase,
-    std::uint32_t moduleTlsIndex);
+    std::uint32_t moduleTlsIndex,
+    bool storagePreReserved = false);
 
 } // namespace wincompat::runtime

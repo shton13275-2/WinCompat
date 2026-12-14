@@ -24,6 +24,13 @@ public:
 
     [[nodiscard]] bool map(std::uint64_t base, std::uint64_t size,
                            MemoryPermissions64 permissions = {}) noexcept;
+    // Finds and maps the first aligned free range in [minimumBase,
+    // maximumAddressExclusive). The returned mapping is reserved atomically
+    // with respect to this Memory64 instance; mappedBase is unchanged on failure.
+    [[nodiscard]] bool mapFirstAvailable(
+        std::uint64_t size, std::uint64_t alignment,
+        std::uint64_t minimumBase, std::uint64_t maximumAddressExclusive,
+        MemoryPermissions64 permissions, std::uint64_t& mappedBase) noexcept;
     // Unmap and protect currently require an exact whole-region range.
     [[nodiscard]] bool unmap(std::uint64_t base, std::uint64_t size) noexcept;
     [[nodiscard]] bool protect(std::uint64_t base, std::uint64_t size,

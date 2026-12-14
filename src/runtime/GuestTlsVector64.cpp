@@ -11,7 +11,8 @@ constexpr std::uint64_t kPointerSize = sizeof(std::uint64_t);
 
 GuestTlsVectorResult64 initializeGuestTlsVector64(
     cpu::Memory64& memory, std::uint64_t tebBase,
-    std::uint64_t vectorBase, std::span<const std::uint64_t> moduleTlsBlocks) {
+    std::uint64_t vectorBase, std::span<const std::uint64_t> moduleTlsBlocks,
+    bool storagePreReserved) {
     const auto fail = [](const char* message) {
         GuestTlsVectorResult64 result{};
         result.error = message;
@@ -47,12 +48,21 @@ GuestTlsVectorResult64 initializeGuestTlsVector64(
         }
     }
 
-    if (!memory.map(vectorBase, vectorSize,
-                    cpu::MemoryPermissions64{true, true, false})) {
+    if (storagePreReserved) {
+        if (!memory.canWrite(vectorBase,
+                             static_cast<std::size_t>(vectorSize))) {
+            return fail("The pre-reserved guest TLS vector is not writable");
+        }
+    } else if (!memory.map(
+                   vectorBase, vectorSize,
+                   cpu::MemoryPermissions64{true, true, false})) {
         return fail("Could not reserve the guest thread TLS vector");
     }
-    const auto rollback = [&memory, vectorBase, vectorSize]() {
-        static_cast<void>(memory.unmap(vectorBase, vectorSize));
+    const auto rollback = [&memory, vectorBase, vectorSize,
+                           storagePreReserved]() {
+        if (!storagePreReserved) {
+            static_cast<void>(memory.unmap(vectorBase, vectorSize));
+        }
     };
 
     std::vector<std::uint8_t> bytes;

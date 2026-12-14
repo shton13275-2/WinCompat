@@ -255,8 +255,10 @@ int main() {
                  "registers a data export inside a mapped non-executable section");
     const auto snapshot = manager.snapshotLoadedModules();
     ok &= expect(snapshot.size() == 1U && snapshot[0U].baseName == "sample.dll" &&
-                     snapshot[0U].entryPoint == 0U,
-                 "reports the loaded DLL metadata");
+                     snapshot[0U].entryPoint == 0U &&
+                     !snapshot[0U].hasTlsDirectory &&
+                     snapshot[0U].tlsDirectory.callbackRvas.empty(),
+                 "reports loaded DLL metadata and its absent TLS directory");
 
     std::uint64_t repeated = 0U;
     ok &= expect(manager.loadLibrary("C:/app/sample.dll", repeated, error) &&
@@ -301,6 +303,11 @@ int main() {
                          cycleRegistry.hasModule("a.dll") &&
                          cycleRegistry.hasModule("b.dll"),
                      "keeps both modules and their exports after circular binding");
+        const auto cycleOrder = cycleManager.snapshotInitializationOrder();
+        ok &= expect(cycleOrder.size() == 2U &&
+                         cycleOrder[0U].baseName == "b.dll" &&
+                         cycleOrder[1U].baseName == "a.dll",
+                     "orders a circular dependency graph deterministically without recursion");
     }
 
     {
@@ -381,6 +388,12 @@ int main() {
                          chainResolution.guestAddress ==
                              chainModules[2U].imageBase + 0x2100U,
                      "resolves a forwarded export through multiple DLLs");
+        const auto chainOrder = chainManager.snapshotInitializationOrder();
+        ok &= expect(chainOrder.size() == 3U &&
+                         chainOrder[0U].baseName == "final.dll" &&
+                         chainOrder[1U].baseName == "middle.dll" &&
+                         chainOrder[2U].baseName == "root.dll",
+                     "orders forwarded-export targets before their importing DLLs");
     }
 
     {

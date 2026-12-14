@@ -22,6 +22,7 @@ struct GuestTlsVectorResult64 {
 // and of every TLS block referenced by the vector.
 [[nodiscard]] GuestTlsVectorResult64 initializeGuestTlsVector64(
     cpu::Memory64& memory, std::uint64_t tebBase,
-    std::uint64_t vectorBase, std::span<const std::uint64_t> moduleTlsBlocks);
+    std::uint64_t vectorBase, std::span<const std::uint64_t> moduleTlsBlocks,
+    bool storagePreReserved = false);
 
 } // namespace wincompat::runtime
