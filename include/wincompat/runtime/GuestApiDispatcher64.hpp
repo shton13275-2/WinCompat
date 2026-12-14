@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace wincompat::runtime {
 
@@ -30,6 +31,9 @@ public:
     [[nodiscard]] bool registerHandler(
         std::uint64_t guestAddress, GuestApiHandler64 handler);
 
+    [[nodiscard]] bool registerThreadExitHandler(
+        std::uint64_t guestAddress, GuestApiHandler64 handler);
+
     [[nodiscard]] bool hasHandler(
         std::uint64_t guestAddress) const noexcept;
 
@@ -41,6 +45,7 @@ public:
 
 private:
     std::unordered_map<std::uint64_t, GuestApiHandler64> handlers_;
+    std::unordered_set<std::uint64_t> threadExitHandlers_;
 };
 
 // Runs across a bounded set of executable guest regions. External CALLs are
