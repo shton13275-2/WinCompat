@@ -55,6 +55,14 @@ bool GuestApiDispatcher64::registerThreadExitHandler(
     return true;
 }
 
+bool GuestApiDispatcher64::unregisterHandler(
+    std::uint64_t guestAddress) noexcept {
+    const auto handlerRemoved = handlers_.erase(guestAddress) != 0U;
+    const auto yieldRemoved = yieldHandlers_.erase(guestAddress) != 0U;
+    const auto exitRemoved = threadExitHandlers_.erase(guestAddress) != 0U;
+    return handlerRemoved || yieldRemoved || exitRemoved;
+}
+
 bool GuestApiDispatcher64::hasHandler(
     std::uint64_t guestAddress) const noexcept {
     return handlers_.find(guestAddress) != handlers_.end() ||
