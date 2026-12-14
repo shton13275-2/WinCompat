@@ -15,6 +15,8 @@
 
 namespace wincompat::runtime {
 
+class GuestPebLoaderLists64;
+
 struct GuestLoadedModuleInfo64 {
     std::string baseName;
     std::string fullName;
@@ -33,6 +35,8 @@ public:
                          VirtualFileSystem& fileSystem,
                          ApiRegistry& registry) noexcept;
 
+    void attachPebLoaderLists(GuestPebLoaderLists64* lists) noexcept;
+    void detachPebLoaderLists(const GuestPebLoaderLists64* lists) noexcept;
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint64_t& moduleHandle,
                                    std::string& error);
@@ -83,6 +87,7 @@ private:
     cpu::Memory64* memory_{nullptr};
     VirtualFileSystem* fileSystem_{nullptr};
     ApiRegistry* registry_{nullptr};
+    GuestPebLoaderLists64* pebLoaderLists_{nullptr};
     std::vector<LoadedModule> modules_;
 };
 

@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestModuleManager64.hpp"
+#include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -483,6 +484,15 @@ int main() {
         runtime::ApiRegistry dynamicRegistry;
         runtime::GuestModuleManager64 dynamicManager(
             dynamicMemory, dynamicFs, dynamicRegistry);
+        constexpr std::uint64_t loaderBase = 0x0000000070000000ULL;
+        ok &= expect(dynamicMemory.map(loaderBase, 0x1000U,
+                         cpu::MemoryPermissions64{true, true, false}),
+                     "maps guest loader storage for dynamic module synchronization");
+        runtime::GuestPebLoaderLists64 dynamicPebLists;
+        std::string pebError;
+        ok &= expect(dynamicPebLists.initialize(dynamicMemory, loaderBase, {}, pebError),
+                     "initializes an empty guest PEB loader list");
+        dynamicManager.attachPebLoaderLists(&dynamicPebLists);
         ok &= expect(
             putFile(dynamicFs, "C:/dynamic/root.dll",
                     makeDllWithImport("child.dll")) &&
@@ -496,8 +506,9 @@ int main() {
         if (!dynamicLoaded) {
             std::cerr << "Dynamic DLL load error: " << dynamicError << '\n';
         }
-        ok &= expect(dynamicLoaded && dynamicModules.size() == 2U,
-                     "loads a dynamic DLL and records its dependency");
+        ok &= expect(dynamicLoaded && dynamicModules.size() == 2U &&
+                         dynamicPebLists.size() == 2U,
+                     "loads a dynamic DLL and publishes it and its dependency in PEB lists");
         const bool childUnloadBlocked =
             !dynamicManager.unloadLibrary("child.dll", dynamicError);
         if (!childUnloadBlocked) {
@@ -515,6 +526,7 @@ int main() {
         }
         ok &= expect(rootUnloaded &&
                          dynamicManager.loadedModuleCount() == 1U &&
+                         dynamicPebLists.size() == 1U &&
                          !dynamicRegistry.hasModule("root.dll") &&
                          !dynamicMemory.canRead(dynamicModules[0U].imageBase + 0x1000U, 1U),
                      "unloads an unreferenced importer and releases its image/export namespace");
@@ -525,6 +537,7 @@ int main() {
         }
         ok &= expect(childUnloaded &&
                          dynamicManager.loadedModuleCount() == 0U &&
+                         dynamicPebLists.size() == 0U &&
                          dynamicRegistry.moduleCount() == 0U &&
                          !dynamicMemory.canRead(dynamicModules[1U].imageBase + 0x1000U, 1U),
                      "unloads the dependency after its importer is removed");

@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestModuleManager64.hpp"
 
 #include "wincompat/runtime/ImportBinder64.hpp"
+#include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -25,6 +26,40 @@ std::string parentDirectory(std::string_view path) {
         std::string(path.substr(0U, slash + 1U));
 }
 
+bool toUtf16(std::string_view input, std::u16string& output) {
+    output.clear();
+    for (std::size_t i = 0U; i < input.size();) {
+        const auto first = static_cast<std::uint8_t>(input[i]);
+        std::uint32_t cp = 0U; std::size_t count = 0U;
+        if (first <= 0x7FU) { cp = first; count = 1U; }
+        else if (first >= 0xC2U && first <= 0xDFU) { cp = first & 0x1FU; count = 2U; }
+        else if (first >= 0xE0U && first <= 0xEFU) { cp = first & 0x0FU; count = 3U; }
+        else if (first >= 0xF0U && first <= 0xF4U) { cp = first & 0x07U; count = 4U; }
+        else return false;
+        if (count > input.size() - i) return false;
+        for (std::size_t j = 1U; j < count; ++j) {
+            const auto next = static_cast<std::uint8_t>(input[i + j]);
+            if ((next & 0xC0U) != 0x80U) return false;
+            cp = (cp << 6U) | (next & 0x3FU);
+        }
+        if ((count == 2U && cp < 0x80U) || (count == 3U && cp < 0x800U) ||
+            (count == 4U && cp < 0x10000U) || cp == 0U || cp > 0x10FFFFU ||
+            (cp >= 0xD800U && cp <= 0xDFFFU)) return false;
+        if (cp <= 0xFFFFU) output.push_back(static_cast<char16_t>(cp));
+        else { cp -= 0x10000U; output.push_back(static_cast<char16_t>(0xD800U + (cp >> 10U)));
+               output.push_back(static_cast<char16_t>(0xDC00U + (cp & 0x3FFU))); }
+        i += count;
+    }
+    return !output.empty();
+}
+
+bool makePebModule(const GuestLoadedModuleInfo64& info, GuestPebLoaderModule64& result) {
+    if (!toUtf16(info.fullName, result.fullName) ||
+        !toUtf16(info.baseName, result.baseName)) return false;
+    result.imageBase = info.imageBase; result.entryPoint = info.entryPoint;
+    result.imageSize = info.imageSize; return true;
+}
+
 } // namespace
 
 GuestModuleManager64::GuestModuleManager64(
@@ -32,6 +67,14 @@ GuestModuleManager64::GuestModuleManager64(
     VirtualFileSystem& fileSystem,
     ApiRegistry& registry) noexcept
     : memory_(&memory), fileSystem_(&fileSystem), registry_(&registry) {}
+
+void GuestModuleManager64::attachPebLoaderLists(GuestPebLoaderLists64* lists) noexcept {
+    pebLoaderLists_ = lists;
+}
+
+void GuestModuleManager64::detachPebLoaderLists(const GuestPebLoaderLists64* lists) noexcept {
+    if (pebLoaderLists_ == lists) pebLoaderLists_ = nullptr;
+}
 
 std::string GuestModuleManager64::moduleNameFromPath(std::string_view path) {
     const auto slash = path.find_last_of("/\\");
@@ -67,6 +110,24 @@ bool GuestModuleManager64::loadLibrary(
     if (!loadLibraryInternal(path, moduleHandle, error, transaction)) {
         rollbackTransaction(transaction);
         return false;
+    }
+    if (pebLoaderLists_ != nullptr) {
+        std::vector<std::uint64_t> inserted;
+        for (const auto& name : transaction) {
+            const auto* module = findByName(name);
+            GuestPebLoaderModule64 entry{};
+            if (module == nullptr || !makePebModule(module->info, entry) ||
+                !pebLoaderLists_->insert(entry, error)) {
+                for (auto it = inserted.rbegin(); it != inserted.rend(); ++it) {
+                    std::string ignored;
+                    static_cast<void>(pebLoaderLists_->remove(*it, ignored));
+                }
+                rollbackTransaction(transaction);
+                if (error.empty()) error = "Could not publish DLL in guest PEB loader lists";
+                return false;
+            }
+            inserted.push_back(module->info.imageBase);
+        }
     }
     return true;
 }
@@ -513,7 +574,17 @@ bool GuestModuleManager64::unloadLibrary(
             return false;
         }
     }
+    bool removedFromPeb = false;
+    if (pebLoaderLists_ != nullptr) {
+        if (!pebLoaderLists_->remove(found->info.imageBase, error)) return false;
+        removedFromPeb = true;
+    }
     if (!unmapModule(*found)) {
+        if (removedFromPeb) {
+            GuestPebLoaderModule64 entry{}; std::string restoreError;
+            if (makePebModule(found->info, entry))
+                static_cast<void>(pebLoaderLists_->insert(entry, restoreError));
+        }
         error = "Could not release every mapped range of PE32+ module: " + baseName;
         return false;
     }
@@ -539,7 +610,17 @@ bool GuestModuleManager64::unloadAllModules(std::string& error) {
 
     while (!modules_.empty()) {
         auto& module = modules_.back();
+        bool removedFromPeb = false;
+        if (pebLoaderLists_ != nullptr) {
+            if (!pebLoaderLists_->remove(module.info.imageBase, error)) return false;
+            removedFromPeb = true;
+        }
         if (!unmapModule(module)) {
+            if (removedFromPeb) {
+                GuestPebLoaderModule64 entry{}; std::string restoreError;
+                if (makePebModule(module.info, entry))
+                    static_cast<void>(pebLoaderLists_->insert(entry, restoreError));
+            }
             error = "Could not release every mapped range of PE32+ module: " +
                 module.info.baseName;
             return false;

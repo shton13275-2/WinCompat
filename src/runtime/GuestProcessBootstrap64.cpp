@@ -493,6 +493,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     result.processParametersBase = options.processParametersBase;
     result.loaderDataBase = options.loaderDataBase;
     result.pebLoaderLists = std::move(pebLoaderLists);
+    result.moduleManager = moduleManager;
+    if (moduleManager != nullptr) moduleManager->attachPebLoaderLists(result.pebLoaderLists.get());
     result.initialState.rip = result.image.entryPoint;
     result.initialState.gsBase = options.tebBase;
     result.initialState.registers[
@@ -522,6 +524,9 @@ GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
 
 bool releaseGuestProcessBootstrap64(
     cpu::Memory64& memory, GuestProcessBootstrapResult64& bootstrap) {
+    if (bootstrap.moduleManager != nullptr && bootstrap.pebLoaderLists != nullptr)
+        bootstrap.moduleManager->detachPebLoaderLists(bootstrap.pebLoaderLists.get());
+    bootstrap.moduleManager = nullptr;
     if (bootstrap.headerSize != 0U && bootstrap.image.imageBase != 0U) {
         if (!memory.unmap(bootstrap.image.imageBase, bootstrap.headerSize)) {
             return false;
