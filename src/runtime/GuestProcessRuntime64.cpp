@@ -26,7 +26,7 @@ GuestProcessRuntime64::~GuestProcessRuntime64() {
     // shutdown() while it can still observe and handle a failure result.
 }
 
-bool GuestProcessRuntime64::fail(std::string message) noexcept {
+bool GuestProcessRuntime64::fail(std::string message) {
     error_ = std::move(message);
     state_ = GuestProcessRuntimeState64::failed;
     return false;

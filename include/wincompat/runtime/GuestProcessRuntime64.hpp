@@ -90,7 +90,7 @@ public:
     [[nodiscard]] const GuestProcessStartupResult64& startup() const noexcept;
 
 private:
-    [[nodiscard]] bool fail(std::string message) noexcept;
+    bool fail(std::string message);
 
     GuestProcessRuntimeOptions64 options_;
     cpu::Memory64* memory_{nullptr};
