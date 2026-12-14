@@ -88,6 +88,18 @@ int main() {
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
     ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count,
                  "reports the installed core x64 API count");
+    {
+        cpu::Memory64 apiOnlyMemory(0x10000U);
+        runtime::VirtualFileSystem apiOnlyFs(1024U);
+        runtime::GuestProcessRuntime64 apiOnly(apiOnlyMemory, apiOnlyFs);
+        const bool initialized = apiOnly.initialize();
+        const auto released = apiOnly.shutdown();
+        ok &= expect(initialized && released.success &&
+                         apiOnly.state() == runtime::GuestProcessRuntimeState64::released &&
+                         apiOnlyMemory.mappedBytes() == 0U,
+                     "releases an initialized API-only runtime without requiring a guest process");
+    }
+
     const auto image = makeExe();
     const auto loaded = process.loadProcess(image, "C:/app/sample.exe");
     ok &= expect(loaded.success &&

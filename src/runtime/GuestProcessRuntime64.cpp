@@ -98,10 +98,14 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
     startup_ = std::move(startup);
 
     const auto metadata = pe::loadMetadata(executableFile);
-    const auto tls = pe::loadTlsDirectory64(executableFile,
-                                             metadata.image);
-    if (!metadata.valid || !tls.valid) {
-        result.error = !metadata.valid ? metadata.error : tls.error;
+    if (!metadata.valid) {
+        result.error = metadata.error;
+        fail(result.error);
+        return result;
+    }
+    const auto tls = pe::loadTlsDirectory64(executableFile, metadata.image);
+    if (!tls.valid) {
+        result.error = tls.error;
         fail(result.error);
         return result;
     }
@@ -229,6 +233,22 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
     if (state_ == GuestProcessRuntimeState64::released) {
         result.success = true;
         result.state = GuestProcessLifecycleState64::released;
+        return result;
+    }
+    // API-only runtimes and failed image loads have no guest startup callbacks
+    // to execute. Their process-owned thunk mappings can be safely released.
+    if (!bootstrap_.valid && !startup_.success && coordinator_ == nullptr) {
+        std::string apiError;
+        if (!releaseApiSurface(apiError)) {
+            result.error = apiError;
+            result.state = GuestProcessLifecycleState64::active;
+            error_ = apiError;
+            state_ = GuestProcessRuntimeState64::shuttingDown;
+            return result;
+        }
+        result.success = true;
+        result.state = GuestProcessLifecycleState64::released;
+        state_ = GuestProcessRuntimeState64::released;
         return result;
     }
     if (coordinator_ == nullptr || threadTls_ == nullptr ||
