@@ -93,6 +93,24 @@ int main() {
                      reg(state, cpu::Register64::rsp) == kRsp + 8U,
                  "dispatches SetLastError and writes the TEB LastErrorValue");
 
+    constexpr std::uint64_t kSecondTebBase = 0x0000000073000000ULL;
+    ok &= expect(memory.map(kSecondTebBase, 0x1000U,
+                            cpu::MemoryPermissions64{true, true, false}) &&
+                     environment.bindThreadLastErrorSlot(
+                         99U, memory, kSecondTebBase + 0x68U),
+                 "binds an independent LastErrorValue slot for another thread");
+    environment.setThreadId(99U);
+    environment.setLastError(789U);
+    ok &= expect(environment.lastError() == 789U,
+                 "reads the second thread's independent LastError value");
+    environment.setThreadId(7U);
+    ok &= expect(environment.lastError() == 123U,
+                 "restores the first thread's LastError without cross-thread leakage");
+    environment.setThreadId(99U);
+    ok &= expect(environment.lastError() == 789U,
+                 "preserves the second thread's LastError after switching back");
+    environment.setThreadId(7U);
+
     state = {};
     ok &= expect(memory.write64(kRsp, kExitAddress),
                  "restores the API return sentinel");
