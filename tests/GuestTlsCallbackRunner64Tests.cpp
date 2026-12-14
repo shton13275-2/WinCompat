@@ -42,19 +42,24 @@ int main() {
 
     std::vector<std::uint64_t> observedImages;
     bool argumentsValid = true;
+    bool stackAbiValid = true;
     runtime::GuestApiDispatcher64 dispatcher;
     ok &= expect(dispatcher.registerHandler(
                      apiThunk,
-                     [&observedImages, &argumentsValid, tebBase](
-                         cpu::CpuState64& state, cpu::Memory64&) {
+                     [&observedImages, &argumentsValid, &stackAbiValid, tebBase](
+                         cpu::CpuState64& state, cpu::Memory64& memory) {
                          const auto rcx = state.registers[
                              cpu::registerIndex(cpu::Register64::rcx)];
                          const auto rdx = state.registers[
                              cpu::registerIndex(cpu::Register64::rdx)];
                          const auto r8 = state.registers[
                              cpu::registerIndex(cpu::Register64::r8)];
+                         const auto rsp = state.registers[
+                             cpu::registerIndex(cpu::Register64::rsp)];
                          argumentsValid = argumentsValid && rdx == 1U &&
                              r8 == 0U && state.gsBase == tebBase;
+                         stackAbiValid = stackAbiValid && (rsp & 0xFULL) == 0U &&
+                             memory.canWrite(rsp + 8U, 32U);
                          observedImages.push_back(rcx);
                          return true;
                      }),
@@ -76,6 +81,8 @@ int main() {
                      observedImages[0U] == firstImage &&
                      observedImages[1U] == secondImage,
                  "passes image base, process-attach reason, null reserved, and TEB GS base");
+    ok &= expect(stackAbiValid,
+                 "provides aligned entry RSP and 32-byte x64 shadow space");
     ok &= expect(!memory.canRead(stackBase, 1U),
                  "releases the temporary callback stack after execution");
 
