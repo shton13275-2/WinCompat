@@ -49,40 +49,67 @@ Win32ApiEnvironment64::Win32ApiEnvironment64(
       startTime_(std::chrono::steady_clock::now()) {}
 
 std::uint32_t Win32ApiEnvironment64::lastError() const noexcept {
-    if (threadMemory_ != nullptr && lastErrorAddress_ != 0U) {
+    const auto it = threadLastErrorSlots_.find(threadId_);
+    if (it == threadLastErrorSlots_.end()) return 0U;
+    const auto& slot = it->second;
+    if (slot.memory != nullptr && slot.guestAddress != 0U) {
         std::array<std::uint8_t, 4U> bytes{};
-        if (threadMemory_->readBytes(lastErrorAddress_, bytes)) {
+        if (slot.memory->readBytes(slot.guestAddress, bytes)) {
             return static_cast<std::uint32_t>(bytes[0U]) |
                 (static_cast<std::uint32_t>(bytes[1U]) << 8U) |
                 (static_cast<std::uint32_t>(bytes[2U]) << 16U) |
                 (static_cast<std::uint32_t>(bytes[3U]) << 24U);
         }
     }
-    return lastError_;
+    return slot.fallbackValue;
 }
 
 void Win32ApiEnvironment64::setLastError(std::uint32_t value) noexcept {
-    lastError_ = value;
-    if (threadMemory_ != nullptr && lastErrorAddress_ != 0U) {
+    auto it = threadLastErrorSlots_.find(threadId_);
+    if (it == threadLastErrorSlots_.end()) {
+        try {
+            it = threadLastErrorSlots_.try_emplace(threadId_).first;
+        } catch (...) {
+            return;
+        }
+    }
+    auto& slot = it->second;
+    slot.fallbackValue = value;
+    if (slot.memory != nullptr && slot.guestAddress != 0U) {
         const std::array<std::uint8_t, 4U> bytes{
             static_cast<std::uint8_t>(value),
             static_cast<std::uint8_t>(value >> 8U),
             static_cast<std::uint8_t>(value >> 16U),
             static_cast<std::uint8_t>(value >> 24U)
         };
-        static_cast<void>(threadMemory_->writeBytes(lastErrorAddress_, bytes));
+        static_cast<void>(slot.memory->writeBytes(slot.guestAddress, bytes));
     }
 }
 
 bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
     cpu::Memory64& memory, std::uint64_t guestAddress) noexcept {
-    if (guestAddress == 0U || !memory.canWrite(guestAddress, 4U)) {
+    return bindThreadLastErrorSlot(threadId_, memory, guestAddress);
+}
+
+bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
+    std::uint32_t threadId, cpu::Memory64& memory,
+    std::uint64_t guestAddress) noexcept {
+    if (threadId == 0U || guestAddress == 0U ||
+        !memory.canWrite(guestAddress, 4U)) return false;
+    try {
+        auto& slot = threadLastErrorSlots_[threadId];
+        slot.memory = &memory;
+        slot.guestAddress = guestAddress;
+        const std::array<std::uint8_t, 4U> bytes{
+            static_cast<std::uint8_t>(slot.fallbackValue),
+            static_cast<std::uint8_t>(slot.fallbackValue >> 8U),
+            static_cast<std::uint8_t>(slot.fallbackValue >> 16U),
+            static_cast<std::uint8_t>(slot.fallbackValue >> 24U)
+        };
+        return memory.writeBytes(guestAddress, bytes);
+    } catch (...) {
         return false;
     }
-    threadMemory_ = &memory;
-    lastErrorAddress_ = guestAddress;
-    setLastError(lastError_);
-    return true;
 }
 
 std::uint32_t Win32ApiEnvironment64::processId() const noexcept {
