@@ -286,3 +286,7 @@ Tests cover independent LastError values across thread-ID switches and verify th
 Thread API installation now treats dispatcher handlers, `kernel32.dll`/`kernelbase.dll` export entries, and the executable thunk mapping as one registration transaction. If a registration step fails, only entries added by that attempt are removed; pre-existing exports/modules are preserved, and newly-created modules are removed only when empty. Dispatcher rollback removes normal, yield, and thread-exit handler state for the target thunk. The scheduler's thread-context callback is installed only after all API registrations succeed.
 
 Focused tests cover address-checked function/ordinal removal, empty-module cleanup, and removal of each dispatcher handler kind. The allocation-failure rollback path is guarded in the registrar, although deterministic allocator-failure injection is not yet available in this test suite.
+
+### Process coordinator virtual-clock bridge
+
+`GuestProcessThreadCoordinator64` now exposes `advanceVirtualTime(elapsedMilliseconds)` and `virtualTimeMilliseconds()`. The production host loop can feed monotonic elapsed time through the coordinator rather than reaching into the worker scheduler directly. Due primary/worker waits are still resolved by scheduler state and observed on the next coordinator quantum. The finite-primary-wait integration test now advances time through the coordinator API. This is the first runner-facing clock seam; a top-level x64 process runtime/host loop still needs to own the monotonic clock and drive it.
