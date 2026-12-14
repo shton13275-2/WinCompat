@@ -119,7 +119,7 @@ GuestDllInitialization64::initializeProcessAttach(
 }
 
 GuestDllInitializationState64
-GuestDllInitialization64::state() const noexcept {
+GuestDllInitialization64::state() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return state_;
 }
