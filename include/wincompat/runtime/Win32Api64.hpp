@@ -67,6 +67,7 @@ struct Win32ApiInstallResult64 {
     GuestApiDispatcher64& dispatcher,
     cpu::Memory64& memory,
     Win32ApiEnvironment64& environment,
-    std::uint64_t thunkBase);
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting = static_cast<std::size_t>(-1));
 
 } // namespace wincompat::runtime
