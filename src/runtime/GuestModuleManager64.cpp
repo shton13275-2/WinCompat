@@ -455,7 +455,7 @@ std::size_t GuestModuleManager64::loadedModuleCount() const noexcept {
     return modules_.size();
 }
 
-bool GuestModuleManager64::unloadAllModules(std::string& error) noexcept {
+bool GuestModuleManager64::unloadAllModules(std::string& error) {
     error.clear();
     // Do not tear down an in-progress dependency transaction. The manager is
     // single-threaded, so this preflight keeps the operation all-or-nothing
