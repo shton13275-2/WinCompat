@@ -21,15 +21,15 @@ int main() {
     ok &= expect(memory.mapFirstAvailable(
                      0x1000U, 0x1000U, highBase, highBase + 0x5000U,
                      MemoryPermissions64{true, true, false}, allocatedBase) &&
-                     allocatedBase == highBase + 0x1000U,
+                     allocatedBase == highBase,
                  "finds and atomically maps the first aligned free range");
     ok &= expect(memory.mapFirstAvailable(
                      0x1000U, 0x1000U, highBase, highBase + 0x5000U,
                      MemoryPermissions64{}, allocatedBase) &&
-                     allocatedBase == highBase + 0x2000U,
+                     allocatedBase == highBase + 0x1000U,
                  "skips previously allocated guest ranges");
-    ok &= expect(memory.unmap(highBase + 0x1000U, 0x1000U) &&
-                     memory.unmap(highBase + 0x2000U, 0x1000U),
+    ok &= expect(memory.unmap(highBase, 0x1000U) &&
+                     memory.unmap(highBase + 0x1000U, 0x1000U),
                  "releases ranges allocated by the first-fit mapper");
     ok &= expect(!memory.mapFirstAvailable(
                      0x1000U, 3U, highBase, highBase + 0x5000U,
