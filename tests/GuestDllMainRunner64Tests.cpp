@@ -66,6 +66,7 @@ int main() {
     runtime::GuestLoadedModuleInfo64 module{};
     module.baseName = "sample.dll";
     module.imageBase = imageBase;
+    module.imageSize = 0x1000U;
     module.entryPoint = codeBase;
 
     const auto success = runtime::executeGuestDllMain64(
