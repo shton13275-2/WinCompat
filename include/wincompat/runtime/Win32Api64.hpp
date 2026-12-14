@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace wincompat::runtime {
@@ -23,6 +24,9 @@ public:
     void setLastError(std::uint32_t value) noexcept;
     [[nodiscard]] bool bindThreadLastErrorSlot(
         cpu::Memory64& memory, std::uint64_t guestAddress) noexcept;
+    [[nodiscard]] bool bindThreadLastErrorSlot(
+        std::uint32_t threadId, cpu::Memory64& memory,
+        std::uint64_t guestAddress) noexcept;
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
     void setThreadId(std::uint32_t value) noexcept;
@@ -31,11 +35,14 @@ public:
     [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
 
 private:
-    std::uint32_t lastError_{0U};
+    struct ThreadLastErrorSlot {
+        cpu::Memory64* memory{nullptr};
+        std::uint64_t guestAddress{0U};
+        std::uint32_t fallbackValue{0U};
+    };
+    std::map<std::uint32_t, ThreadLastErrorSlot> threadLastErrorSlots_;
     std::uint32_t processId_{1U};
     std::uint32_t threadId_{1U};
-    cpu::Memory64* threadMemory_{nullptr};
-    std::uint64_t lastErrorAddress_{0U};
     std::chrono::steady_clock::time_point startTime_;
 };
 
