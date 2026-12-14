@@ -44,6 +44,7 @@ public:
                                          std::uint64_t expectedAddress);
     [[nodiscard]] bool hasModule(std::string_view moduleName) const;
     [[nodiscard]] bool unregisterModule(std::string_view moduleName);
+    [[nodiscard]] bool unregisterModuleIfEmpty(std::string_view moduleName);
     [[nodiscard]] std::size_t moduleCount() const noexcept;
 
 private:
