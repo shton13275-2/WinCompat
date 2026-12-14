@@ -49,12 +49,12 @@ public:
     // load a module and never return an address for an unknown handle.
     [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
                                        std::uint64_t& moduleHandle,
-                                       std::uint32_t& error) const noexcept;
+                                       std::uint32_t& error) const;
     [[nodiscard]] bool getProcAddress(
         std::uint64_t moduleHandle,
         const pe::ImportedSymbol& symbol,
         std::uint64_t& procedureAddress,
-        std::uint32_t& error) const noexcept;
+        std::uint32_t& error) const;
     [[nodiscard]] bool loadDependenciesForImage(
         std::string_view importerPath,
         std::span<const std::uint8_t> file,
