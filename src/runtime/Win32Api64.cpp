@@ -295,18 +295,72 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         }}
     }};
 
-    for (std::size_t index = 0U; index < definitions.size(); ++index) {
-        const auto address = thunkBase +
-            static_cast<std::uint64_t>(index) * kThunkStride;
-        const auto& definition = definitions[index];
-        if (!dispatcher.registerHandler(address, definition.handler) ||
-            !registry.registerFunction("kernel32.dll", definition.name, address) ||
-            !registry.registerFunction("kernelbase.dll", definition.name, address)) {
-            result.error = "Could not register an x64 core Win32 API handler";
-            return result;
+    struct ThunkMappingGuard {
+        Memory64& memory;
+        std::uint64_t base;
+        std::size_t size;
+        bool active{true};
+        ~ThunkMappingGuard() {
+            if (active) static_cast<void>(memory.unmap(base, size));
         }
+    } mappingGuard{memory, thunkBase, static_cast<std::size_t>(kThunkBytes)};
+
+    const bool hadKernel32 = registry.hasModule("kernel32.dll");
+    const bool hadKernelbase = registry.hasModule("kernelbase.dll");
+    std::array<bool, kCoreWin32Api64Count> dispatcherAdded{};
+    std::array<bool, kCoreWin32Api64Count> kernel32Added{};
+    std::array<bool, kCoreWin32Api64Count> kernelbaseAdded{};
+    const auto rollback = [&]() {
+        for (std::size_t index = 0U; index < definitions.size(); ++index) {
+            const auto address = thunkBase +
+                static_cast<std::uint64_t>(index) * kThunkStride;
+            const auto& definition = definitions[index];
+            if (dispatcherAdded[index]) {
+                static_cast<void>(dispatcher.unregisterHandler(address));
+            }
+            if (kernel32Added[index]) {
+                static_cast<void>(registry.unregisterFunction(
+                    "kernel32.dll", definition.name, address));
+            }
+            if (kernelbaseAdded[index]) {
+                static_cast<void>(registry.unregisterFunction(
+                    "kernelbase.dll", definition.name, address));
+            }
+        }
+        if (!hadKernel32) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("kernel32.dll"));
+        }
+        if (!hadKernelbase) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("kernelbase.dll"));
+        }
+        static_cast<void>(memory.unmap(
+            thunkBase, static_cast<std::size_t>(kThunkBytes)));
+        mappingGuard.active = false;
+    };
+
+    try {
+        for (std::size_t index = 0U; index < definitions.size(); ++index) {
+            const auto address = thunkBase +
+                static_cast<std::uint64_t>(index) * kThunkStride;
+            const auto& definition = definitions[index];
+            dispatcherAdded[index] =
+                dispatcher.registerHandler(address, definition.handler);
+            if (!dispatcherAdded[index]) throw 0;
+            kernel32Added[index] =
+                registry.registerFunction("kernel32.dll", definition.name, address);
+            if (!kernel32Added[index]) throw 0;
+            kernelbaseAdded[index] =
+                registry.registerFunction("kernelbase.dll", definition.name, address);
+            if (!kernelbaseAdded[index]) throw 0;
+        }
+    } catch (...) {
+        rollback();
+        result.error =
+            "Could not register x64 core Win32 API handlers; partial registrations were rolled back";
+        return result;
     }
 
+    mappingGuard.active = false;
     result.success = true;
     result.apiCount = definitions.size();
     return result;
