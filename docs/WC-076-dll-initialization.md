@@ -127,3 +127,11 @@ retains ownership of successful TLS mappings and must release them at thread
 teardown. Failed
 initialization clears the TEB TLS-vector pointer and releases the automatic
 TLS mappings; guest side effects from callbacks or DllMain cannot be undone.
+
+
+The process host can hand the returned state to `executeGuestProcess64`.
+That bounded execution wrapper uses the combined executable-region list,
+dispatches registered x64 API thunks, enforces a global instruction budget,
+and reports success only when guest control flow reaches the process exit
+sentinel. The host remains responsible for interpreting the returned exit code
+and releasing process/thread resources.
