@@ -1,0 +1,32 @@
+#pragma once
+
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
+#include "wincompat/runtime/GuestTlsThread64.hpp"
+
+#include <cstdint>
+#include <span>
+#include <string>
+
+namespace wincompat::runtime {
+
+struct GuestTlsCallbackExecutionResult64 {
+    bool success{false};
+    std::size_t callbacksExecuted{0U};
+    std::string failedModule;
+    std::string error;
+};
+
+// Executes process-attach TLS callbacks in the supplied order. Each callback
+// receives (DLL image base, DLL_PROCESS_ATTACH, nullptr) using the Windows x64
+// ABI, a 32-byte shadow space, and a temporary bounded guest stack. GS is set
+// to the guest TEB so callbacks can access the published TLS vector.
+[[nodiscard]] GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
+    cpu::Memory64& memory, std::uint64_t tebBase,
+    std::span<const GuestTlsCallback64> callbacks,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t stackBase, std::uint64_t stackSize,
+    std::uint64_t exitAddress,
+    std::uint64_t instructionLimit = 100000U);
+
+} // namespace wincompat::runtime
