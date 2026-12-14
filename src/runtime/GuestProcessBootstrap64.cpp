@@ -242,6 +242,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
 
     GuestProcessBootstrapResult64 result{};
     result.valid = true;
+    result.headerSize = metadata.image.sizeOfHeaders;
     result.image = std::move(loaded);
     result.codeRegions = std::move(codeRegions);
     result.stackBase = options.stackBase;
