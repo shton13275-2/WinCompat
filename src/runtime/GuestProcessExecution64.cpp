@@ -137,8 +137,13 @@ GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
         if (workers_->primaryThreadBlocked()) {
             step.primaryBlocked = true;
             if (!step.ranWorker) {
-                step.deadlocked = true;
-                step.error = "Primary is blocked and no worker is runnable";
+                if (workers_->nextWaitDeadlineMilliseconds(
+                        step.nextWaitDeadlineMilliseconds)) {
+                    step.waitingForVirtualTime = true;
+                } else {
+                    step.deadlocked = true;
+                    step.error = "Primary is blocked and no worker is runnable";
+                }
             }
             return step;
         }
