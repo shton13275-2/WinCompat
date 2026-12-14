@@ -137,3 +137,10 @@ consumed by this runtime; it is not a full native Windows TEB implementation.
 ## Explicit scheduler shutdown
 
 The scheduler exposes an explicit `shutdown` operation. Owners must call it while the TLS adapter and its lifecycle callbacks are still alive. Shutdown invokes each remaining worker's termination callback while its guest stack is mapped, marks unfinished workers failed, releases worker stacks, and rejects subsequent creation or execution. The destructor remains a resource-only fallback and does not invoke callbacks, avoiding calls through callbacks whose owners may already have been destroyed.
+
+
+## Initial x64 Win32 thread API surface
+
+`registerThreadWin32Apis64` adds an x64 ABI-aware first slice: `CreateThread`, `GetExitCodeThread`, and `CloseHandle`. It reads the first four arguments from RCX/RDX/R8/R9 and the fifth/sixth arguments from the Windows x64 caller stack, creates scheduler workers, writes the optional thread ID, reports `STILL_ACTIVE`/exit codes, and closes worker handles. It also connects scheduler current-thread notifications to the x64 API environment so `GetCurrentThreadId` reflects the running worker. Security attributes and nonzero creation flags (including suspended creation) are deliberately rejected rather than silently mis-modeled.
+
+`ExitThread` and wait APIs are not yet included. The current dispatcher enforces that ordinary API handlers preserve RIP/RSP, so `ExitThread` needs an explicit control-transfer result rather than an unsafe handler-side RIP mutation. Wait APIs also need scheduler-aware blocking semantics that do not recursively corrupt the currently executing worker context.
