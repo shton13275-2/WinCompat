@@ -69,8 +69,9 @@ int main() {
     const auto executed = runtime::executeGuestProcess64(
         memory, startup, regions, dispatcher, exitAddress, 100U);
     ok &= expect(executed.success && executed.exitCode == 42U &&
-                 executed.execution.state.rip == exitAddress,
-                 "dispatches guest API calls and completes at the exit sentinel");
+                 executed.execution.state.rip == exitAddress &&
+                 executed.execution.state.gsBase == tebBase,
+                 "dispatches guest API calls, completes at the exit sentinel, and preserves the primary TEB GS base");
 
     const auto invalid = runtime::executeGuestProcess64(
         memory, runtime::GuestProcessStartupResult64{}, regions,
