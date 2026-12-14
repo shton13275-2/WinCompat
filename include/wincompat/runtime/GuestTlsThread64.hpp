@@ -19,6 +19,7 @@ struct GuestTlsModuleLayout64 {
 
 struct GuestTlsCallback64 {
     std::string moduleName;
+    std::uint64_t imageBase{0U};
     std::uint64_t address{0U};
 };
 
