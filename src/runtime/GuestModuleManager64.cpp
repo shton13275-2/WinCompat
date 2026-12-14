@@ -432,7 +432,7 @@ bool GuestModuleManager64::loadLibraryInternal(
 
 bool GuestModuleManager64::getModuleHandle(
     std::string_view moduleName, std::uint64_t& moduleHandle,
-    std::uint32_t& error) const noexcept {
+    std::uint32_t& error) const {
     moduleHandle = 0U;
     error = 0U;
     if (moduleName.empty() || moduleName.size() > 260U) {
@@ -454,7 +454,7 @@ bool GuestModuleManager64::getModuleHandle(
 
 bool GuestModuleManager64::getProcAddress(
     std::uint64_t moduleHandle, const pe::ImportedSymbol& symbol,
-    std::uint64_t& procedureAddress, std::uint32_t& error) const noexcept {
+    std::uint64_t& procedureAddress, std::uint32_t& error) const {
     procedureAddress = 0U;
     error = 0U;
     if (moduleHandle == 0U ||
