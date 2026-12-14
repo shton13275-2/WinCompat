@@ -118,6 +118,23 @@ bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
     }
 }
 
+bool Win32ApiEnvironment64::bindThreadTebLastErrorSlot(
+    cpu::Memory64& memory, std::uint64_t tebBase) noexcept {
+    return bindThreadTebLastErrorSlot(threadId_, memory, tebBase);
+}
+
+bool Win32ApiEnvironment64::bindThreadTebLastErrorSlot(
+    std::uint32_t threadId, cpu::Memory64& memory,
+    std::uint64_t tebBase) noexcept {
+    if (tebBase == 0U ||
+        tebBase > std::numeric_limits<std::uint64_t>::max() -
+            kGuestTeb64LastErrorValueOffset) {
+        return false;
+    }
+    return bindThreadLastErrorSlot(
+        threadId, memory, tebBase + kGuestTeb64LastErrorValueOffset);
+}
+
 std::uint32_t Win32ApiEnvironment64::processId() const noexcept {
     return processId_;
 }
