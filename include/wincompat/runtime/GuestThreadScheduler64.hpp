@@ -71,6 +71,11 @@ public:
     // until the target exits. Guest API dispatch performs the yield boundary.
     [[nodiscard]] GuestThreadWaitResult64 blockThreadOn(
         std::uint32_t waiterId, std::uint32_t targetId) noexcept;
+    // Records a primary-thread wait without pretending the primary CPU context
+    // is a scheduler worker. The process coordinator owns its actual suspension.
+    [[nodiscard]] GuestThreadWaitResult64 blockPrimaryThreadOn(
+        std::uint32_t targetId) noexcept;
+    [[nodiscard]] bool primaryThreadBlocked() const noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
@@ -118,6 +123,7 @@ private:
     std::uint32_t nextThreadId_{2U};
     std::uint32_t primaryThreadId_{1U};
     std::uint32_t currentThreadId_{1U};
+    std::uint32_t primaryWaitingOnThreadId_{0U};
     std::uint64_t exitAddress_{0U};
     std::uint64_t defaultStackSize_{64U * 1024U};
     std::uint64_t nextStackBase_{0x0000000074000000ULL};
