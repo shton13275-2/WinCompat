@@ -143,6 +143,7 @@ int main() {
     ok &= expect(runtime::releaseGuestProcessTls64(memory, teardown) &&
                  memory.read64(tebBase + 0x58U, publishedTlsVector) &&
                  publishedTlsVector == 0U &&
+                 !teardown.success &&
                  teardown.tlsVectorBase == 0U &&
                  teardown.tlsBlockBases.empty() &&
                  teardown.tlsBlockSizes.empty() &&
