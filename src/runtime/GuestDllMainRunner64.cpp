@@ -28,9 +28,14 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
         return result;
     }
     if (module.baseName.empty() || module.imageBase == 0U ||
+        module.imageSize == 0U ||
+        module.imageSize > std::numeric_limits<std::uint64_t>::max() - module.imageBase ||
+        module.entryPoint < module.imageBase ||
+        module.entryPoint - module.imageBase >= module.imageSize ||
         !memory.canRead(module.imageBase, 1U) ||
         !memory.canExecute(module.entryPoint, 1U) ||
-        tebBase == 0U || stackBase == 0U || stackSize < 0x1000U ||
+        tebBase == 0U || !memory.canRead(tebBase, 0x60U) ||
+        stackBase == 0U || stackSize < 0x1000U ||
         (stackBase & 0xFULL) != 0U || (stackSize & 0xFULL) != 0U ||
         stackSize > static_cast<std::uint64_t>(
             std::numeric_limits<std::size_t>::max()) ||
