@@ -3,6 +3,7 @@
 #include "wincompat/runtime/GuestModuleManager64.hpp"
 #include "wincompat/runtime/Win32Api64.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -172,25 +173,30 @@ int main() {
         std::uint64_t parametersPointer = 0U;
         std::uint64_t imagePathBuffer = 0U;
         std::uint64_t commandLineBuffer = 0U;
-        std::uint16_t imagePathLength = 0U;
-        std::uint16_t commandLineLength = 0U;
+        std::array<std::uint8_t, 2U> imagePathLength{};
+        std::array<std::uint8_t, 2U> commandLineLength{};
         ok &= expect(result.processParametersBase != 0U &&
                          memory.read64(result.pebBase +
                              runtime::kGuestPeb64ProcessParametersOffset,
                              parametersPointer) &&
                          parametersPointer == result.processParametersBase &&
+                         memory.readBytes(parametersPointer +
+                             runtime::kGuestProcessParameters64ImagePathOffset,
+                             imagePathLength) &&
+                         memory.readBytes(parametersPointer +
+                             runtime::kGuestProcessParameters64CommandLineOffset,
+                             commandLineLength) &&
                          memory.read64(parametersPointer +
                              runtime::kGuestProcessParameters64ImagePathOffset + 8U,
                              imagePathBuffer) &&
                          memory.read64(parametersPointer +
                              runtime::kGuestProcessParameters64CommandLineOffset + 8U,
                              commandLineBuffer) &&
-                         memory.readBytes(parametersPointer +
-                             runtime::kGuestProcessParameters64ImagePathOffset,
-                             std::span<std::uint8_t>(
-                                 reinterpret_cast<std::uint8_t*>(&imagePathLength), 0U)) == false &&
-                         imagePathBuffer != 0U && commandLineBuffer != 0U,
-                     "publishes process parameters and UTF-16 path buffers through the PEB");
+                         imagePathBuffer != 0U && commandLineBuffer != 0U &&
+                         imagePathLength[0U] == 28U && imagePathLength[1U] == 0U &&
+                         commandLineLength[0U] == 28U &&
+                         commandLineLength[1U] == 0U,
+                     "publishes UTF-16 image path and command line through PEB process parameters");
         std::uint64_t pebImageBase = 0U;
         std::uint64_t tebSelf = 0U;
         std::uint64_t tebPeb = 0U;
