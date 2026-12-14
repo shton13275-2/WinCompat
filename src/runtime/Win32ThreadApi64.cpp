@@ -15,7 +15,6 @@ constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint32_t kErrorNoAccess = 998U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
 constexpr std::uint32_t kErrorInvalidHandle = 6U;
-constexpr std::uint32_t kErrorNotSupported = 50U;
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kWaitObject0 = 0U;
 constexpr std::uint32_t kWaitTimeout = 258U;
