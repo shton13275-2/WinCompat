@@ -12,6 +12,135 @@ bool expect(bool value, const char* message) {
 }
 }
 
+
+bool runTlsIsolationFixture() {
+    using namespace wincompat;
+    bool ok = true;
+    cpu::Memory64 memory(4U * 1024U * 1024U);
+    constexpr std::uint64_t imageBase = 0x140100000ULL;
+    constexpr std::uint64_t apiThunk = 0x141000000ULL;
+    constexpr std::uint64_t exitAddress = 0x71000000ULL;
+    constexpr std::uint64_t workerStart = imageBase + 0x400U;
+
+    ok &= expect(memory.map(imageBase, 0x1000U, {true, true, true}) &&
+                     memory.map(apiThunk, 0x10U, {true, true, true}),
+                 "maps TLS-bearing DLL image and callback API thunk");
+
+    const auto callbackAddress = imageBase + 0x200U;
+    const auto displacement = static_cast<std::int32_t>(
+        static_cast<std::int64_t>(apiThunk) -
+        static_cast<std::int64_t>(callbackAddress + 5U));
+    const auto raw = static_cast<std::uint32_t>(displacement);
+    const std::vector<std::uint8_t> callbackCode{
+        0xE8U,
+        static_cast<std::uint8_t>(raw & 0xFFU),
+        static_cast<std::uint8_t>((raw >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((raw >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((raw >> 24U) & 0xFFU),
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0xC3U};
+    const std::vector<std::uint8_t> workerCode{0xEBU, 0xFEU};
+    ok &= expect(memory.writeBytes(callbackAddress, callbackCode) &&
+                     memory.writeBytes(workerStart, workerCode),
+                 "writes a real TLS callback and persistent worker entry");
+
+    pe::TlsDirectory64 tlsDirectory{};
+    tlsDirectory.addressOfIndexRva = 0x100U;
+    tlsDirectory.callbackRvas = {0x200U};
+
+    runtime::GuestLoadedModuleInfo64 executable{};
+    executable.baseName = "isolation.exe";
+    executable.imageBase = 0x140000000ULL;
+    executable.imageSize = 0x1000U;
+
+    runtime::GuestLoadedModuleInfo64 dll{};
+    dll.baseName = "threadtls.dll";
+    dll.imageBase = imageBase;
+    dll.imageSize = 0x1000U;
+    dll.hasTlsDirectory = true;
+    dll.tlsDirectory = tlsDirectory;
+
+    const std::vector<runtime::GuestTlsModuleLayout64> layouts{
+        {executable.baseName, executable.imageBase, false, {}},
+        {dll.baseName, dll.imageBase, true, tlsDirectory}};
+    const std::vector<runtime::GuestLoadedModuleInfo64> dlls{dll};
+    const std::vector<runtime::GuestCodeRegion64> regions{
+        {imageBase + 0x200U, 0x300U}};
+
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> notifications;
+    runtime::GuestApiDispatcher64 dispatcher;
+    ok &= expect(dispatcher.registerHandler(
+        apiThunk, [&notifications](cpu::CpuState64& state, cpu::Memory64&) {
+            notifications.emplace_back(
+                state.gsBase,
+                state.registers[cpu::registerIndex(cpu::Register64::rdx)]);
+            return true;
+        }), "registers an observer for actual DLL TLS notifications");
+
+    runtime::GuestThreadScheduler64 scheduler(
+        memory, dispatcher, regions, exitAddress, 11U, 0x4000U,
+        0x70000000ULL);
+    runtime::GuestThreadTlsSchedulerAdapter64 adapter(
+        memory, layouts, dlls, executable, regions, dispatcher,
+        exitAddress, 11U, 0x72000000ULL,
+        0x75000000ULL, 0x76000000ULL,
+        0x60000000ULL, 0x70000000ULL);
+    adapter.bind(scheduler);
+
+    std::uint32_t first = 0U, second = 0U, error = 0U;
+    ok &= expect(scheduler.createThread(workerStart, 0U, first, error) &&
+                     scheduler.createThread(workerStart, 0U, second, error),
+                 "creates two simultaneously live workers with TLS-bearing DLLs");
+    const auto firstTeb = adapter.tebForThread(first);
+    const auto secondTeb = adapter.tebForThread(second);
+    std::uint64_t firstVector = 0U, secondVector = 0U;
+    std::uint64_t firstBlock = 0U, secondBlock = 0U;
+    ok &= expect(firstTeb != 0U && secondTeb != 0U && firstTeb != secondTeb &&
+                     memory.read64(firstTeb + 0x58U, firstVector) &&
+                     memory.read64(secondTeb + 0x58U, secondVector) &&
+                     firstVector != 0U && secondVector != 0U &&
+                     firstVector != secondVector &&
+                     memory.read64(firstVector, firstBlock) &&
+                     memory.read64(secondVector, secondBlock) &&
+                     firstBlock != 0U && secondBlock != 0U &&
+                     firstBlock != secondBlock,
+                 "assigns independent TEBs, TLS vectors, and DLL TLS blocks");
+
+    const std::vector<std::uint8_t> firstValue{0x31U};
+    const std::vector<std::uint8_t> secondValue{0x72U};
+    std::vector<std::uint8_t> observedFirst(1U), observedSecond(1U);
+    ok &= expect(memory.writeBytes(firstBlock, firstValue) &&
+                     memory.writeBytes(secondBlock, secondValue) &&
+                     memory.readBytes(firstBlock, observedFirst) &&
+                     memory.readBytes(secondBlock, observedSecond) &&
+                     observedFirst == firstValue && observedSecond == secondValue,
+                 "keeps simultaneous workers' static TLS block contents isolated");
+
+    ok &= expect(notifications.size() == 2U &&
+                     notifications[0U].second == 2U &&
+                     notifications[1U].second == 2U &&
+                     notifications[0U].first != notifications[1U].first &&
+                     ((notifications[0U].first == firstTeb &&
+                       notifications[1U].first == secondTeb) ||
+                      (notifications[0U].first == secondTeb &&
+                       notifications[1U].first == firstTeb)),
+                 "executes DLL_THREAD_ATTACH callbacks under each worker's own GS/TEB");
+
+    std::string shutdownError;
+    ok &= expect(scheduler.shutdown(shutdownError) &&
+                     adapter.attachedThreadCount() == 0U &&
+                     !memory.canRead(firstTeb, 1U) &&
+                     !memory.canRead(secondTeb, 1U),
+                 "runs detach callbacks and releases both workers' TEB/TLS resources");
+    ok &= expect(notifications.size() == 4U &&
+                     notifications[2U].second == 3U &&
+                     notifications[3U].second == 3U &&
+                     notifications[2U].first != notifications[3U].first,
+                 "executes DLL_THREAD_DETACH once for each worker under its own TEB");
+    ok &= expect(adapter.shutdown(shutdownError),
+                 "finishes adapter shutdown after scheduler lifecycle cleanup");
+    return ok;
+}
+
 int main() {
     using namespace wincompat;
     bool ok = true;
@@ -84,5 +213,7 @@ int main() {
                  "rejects worker creation after scheduler shutdown");
     ok &= expect(adapter.shutdown(shutdownError),
                  "adapter shutdown succeeds after scheduler lifecycle cleanup");
+    ok &= expect(runTlsIsolationFixture(),
+                 "integrates two-worker TLS isolation and real DLL notifications");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
