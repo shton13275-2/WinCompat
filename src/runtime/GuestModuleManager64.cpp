@@ -99,6 +99,12 @@ bool GuestModuleManager64::loadLibraryInternal(
         return false;
     }
 
+    const auto tls = pe::loadTlsDirectory64(file, metadata.image);
+    if (!tls.valid) {
+        error = tls.error;
+        return false;
+    }
+
     LoadedModule module{};
     module.info.baseName = baseName;
     module.info.fullName = normalizedPath;
@@ -150,6 +156,8 @@ bool GuestModuleManager64::loadLibraryInternal(
     module.info.imageBase = module.image.imageBase;
     module.info.entryPoint = module.image.entryPoint;
     module.info.imageSize = module.metadata.sizeOfImage;
+    module.info.hasTlsDirectory = tls.present;
+    module.info.tlsDirectory = tls.tls;
 
     const auto exports = pe::loadExports(module.file, module.metadata);
     if (!exports.valid) {
