@@ -188,6 +188,19 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 ret(state, kWaitFailed);
                 return true;
             }
+            GuestThreadInfo64 targetInfo{};
+            std::uint32_t targetError = 0U;
+            if (!scheduler.getThreadInfo(static_cast<std::uint32_t>(rawHandle),
+                                         targetInfo, targetError)) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(state, kWaitFailed);
+                return true;
+            }
+            if (targetInfo.state == GuestThreadState64::terminated ||
+                targetInfo.state == GuestThreadState64::failed) {
+                ret(state, kWaitObject0);
+                return true;
+            }
             if (scheduler.currentThreadId() == scheduler.primaryThreadId()) {
                 environment.setLastError(kErrorNotSupported);
                 ret(state, kWaitFailed);
