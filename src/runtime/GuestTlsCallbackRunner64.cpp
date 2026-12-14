@@ -89,7 +89,14 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
                            "TLS callback is outside the registered executable regions");
         }
 
-        if (!memory.map(stackBase, stackSize,
+        // The scheduler may pass its already-mapped worker stack here.
+        // Borrow that mapping in this case: unmapping it would invalidate the
+        // worker's live CPU context. Standalone callers still get an owned
+        // temporary mapping that is released below.
+        const bool ownsStackMapping = !memory.canWrite(
+            stackBase, static_cast<std::size_t>(stackSize));
+        if (ownsStackMapping &&
+            !memory.map(stackBase, stackSize,
                         cpu::MemoryPermissions64{true, true, false})) {
             return failure(callback.moduleName,
                            "Could not reserve the temporary TLS callback stack");
@@ -97,7 +104,9 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
 
         const bool stackReady = memory.write64(initialRsp, exitAddress);
         if (!stackReady) {
-            static_cast<void>(memory.unmap(stackBase, stackSize));
+            if (ownsStackMapping) {
+                static_cast<void>(memory.unmap(stackBase, stackSize));
+            }
             return failure(callback.moduleName,
                            "Could not initialize the TLS callback return sentinel");
         }
@@ -115,8 +124,8 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
         const auto execution = run64WithApiDispatch(
             memory, codeRegions, initialState, dispatcher, exitAddress,
             instructionLimit);
-        const bool unmapped = memory.unmap(stackBase, stackSize);
-        if (!unmapped) {
+        if (ownsStackMapping &&
+            !memory.unmap(stackBase, stackSize)) {
             return failure(callback.moduleName,
                            "Could not release the temporary TLS callback stack");
         }
