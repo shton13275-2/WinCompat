@@ -109,10 +109,10 @@ int main() {
         memory.readBytes(dllBase + 0x200U, dllTlsIndex) &&
         memory.readBytes(exeBase + 0x200U, exeTlsIndex);
     ok &= expect(combinedTlsPublished &&
-                 tlsVectorDllBlock == result.tlsBlockBases[0U] &&
-                 tlsVectorExeBlock == result.tlsBlockBases[1U] &&
-                 dllTlsIndex[0U] == 0U && exeTlsIndex[0U] == 1U,
-                 "publishes one DLL+EXE TLS vector with dense module indices");
+                 tlsVectorExeBlock == result.tlsBlockBases[0U] &&
+                 tlsVectorDllBlock == result.tlsBlockBases[1U] &&
+                 exeTlsIndex[0U] == 0U && dllTlsIndex[0U] == 1U,
+                 "reserves static TLS index zero for the primary EXE");
     ok &= expect(result.success && result.dllsInitialized == 1U &&
                  result.callbacksExecuted == 1U,
                  "initializes DLL process attach then EXE TLS callback");
