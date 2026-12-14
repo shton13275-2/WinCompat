@@ -62,14 +62,20 @@ cycle. Document this bounded cycle policy and test it.
 - API calls made by DllMain can be dispatched through registered x64 thunks.
 - Instruction-budget exhaustion and invalid control flow fail closed.
 - Failure does not leave temporary invocation-stack mappings behind.
+- Per-thread TLS setup assigns dense indices, publishes the TEB vector only after all blocks are ready, and rolls back on failure.
+- TLS callbacks are returned in dependency-first module order and PE callback order; they are not yet executed.
 
 ## Follow-up boundaries
 
-The module manager now retains validated TLS directory metadata and
-callback RVAs, but it does not yet allocate per-module TLS blocks, publish the
-complete TLS vector, or execute callbacks. Therefore DllMain invocation must
-remain blocked until those operations and their ordering are implemented and
-tested. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
+The module manager retains validated TLS directory metadata and callback
+RVAs. `initializeGuestTlsForThread64` now creates one static TLS block per
+TLS-bearing module, assigns dense TLS indices in the supplied dependency-first
+order, publishes the module-indexed pointer vector through the TEB, and returns
+validated callback addresses in module/PE order. It rolls back blocks and
+index-slot writes if setup fails. The caller must reserve non-overlapping guest
+addresses for blocks and the vector. Callback execution is still not wired to
+the x64 executor, so DllMain invocation must remain blocked until TLS callbacks
+are actually executed first and their failure path is tested. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
 inside DllMain, loader-lock semantics, and complete PEB loader lists remain
 out of scope.
 
