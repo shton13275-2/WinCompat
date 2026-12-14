@@ -241,6 +241,9 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
         }
         if (thread.status == GuestThreadState64::terminated ||
             thread.status == GuestThreadState64::failed) {
+            if (primaryWaitingOnThreadId_ == thread.id) {
+                primaryWaitingOnThreadId_ = 0U;
+            }
             for (auto& waiter : threads_) {
                 if (waiter.status == GuestThreadState64::blocked &&
                     waiter.waitingOnThreadId == thread.id) {
@@ -295,6 +298,25 @@ GuestThreadWaitResult64 GuestThreadScheduler64::blockThreadOn(
     waiter->status = GuestThreadState64::blocked;
     waiter->waitingOnThreadId = targetId;
     return GuestThreadWaitResult64::blocked;
+}
+
+GuestThreadWaitResult64 GuestThreadScheduler64::blockPrimaryThreadOn(
+    std::uint32_t targetId) noexcept {
+    const auto* target = findThread(targetId);
+    if (target == nullptr || !target->handleOpen)
+        return GuestThreadWaitResult64::invalidHandle;
+    if (targetId == primaryThreadId_)
+        return GuestThreadWaitResult64::selfWait;
+    if (target->status == GuestThreadState64::terminated ||
+        target->status == GuestThreadState64::failed)
+        return GuestThreadWaitResult64::alreadyCompleted;
+    if (primaryWaitingOnThreadId_ != 0U)
+        return GuestThreadWaitResult64::invalidHandle;
+    primaryWaitingOnThreadId_ = targetId;
+    return GuestThreadWaitResult64::blocked;
+}
+bool GuestThreadScheduler64::primaryThreadBlocked() const noexcept {
+    return primaryWaitingOnThreadId_ != 0U;
 }
 
 bool GuestThreadScheduler64::closeThread(std::uint32_t handle, std::uint32_t& error) noexcept {
