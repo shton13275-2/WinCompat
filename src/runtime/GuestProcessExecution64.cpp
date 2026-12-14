@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace wincompat::runtime {
 
@@ -92,6 +93,62 @@ GuestProcessExecutionStep64 GuestProcessExecutionSession64::runQuantum(
         ? "Guest process execution failed"
         : step.execution.error;
     terminal_ = true;
+    return step;
+}
+
+
+GuestProcessThreadCoordinator64::GuestProcessThreadCoordinator64(
+    GuestProcessExecutionSession64& primary,
+    GuestThreadScheduler64& workers,
+    cpu::Memory64& memory,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t exitAddress)
+    : primary_(&primary), workers_(&workers), memory_(&memory),
+      dispatcher_(&dispatcher), exitAddress_(exitAddress) {
+    if (!primary.valid() || !workers.valid() || codeRegions.empty() ||
+        exitAddress == 0U) {
+        initializationError_ = "Primary/worker coordinator configuration is invalid";
+        return;
+    }
+    try {
+        codeRegions_.assign(codeRegions.begin(), codeRegions.end());
+    } catch (...) {
+        initializationError_ = "Could not copy coordinator executable regions";
+    }
+}
+
+GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
+    std::uint64_t instructionBudget) {
+    GuestProcessCoordinatorStep64 step{};
+    if (!initializationError_.empty() || primary_ == nullptr ||
+        workers_ == nullptr || memory_ == nullptr || dispatcher_ == nullptr ||
+        instructionBudget == 0U) {
+        step.primary.state = GuestProcessExecutionState64::failed;
+        step.primary.error = initializationError_.empty()
+            ? "Primary/worker coordinator cannot run"
+            : initializationError_;
+        return step;
+    }
+
+    if (workers_->primaryThreadBlocked()) {
+        step.worker = workers_->runNextQuantum(instructionBudget);
+        step.ranWorker = step.worker.ranThread;
+        if (workers_->primaryThreadBlocked()) {
+            step.primaryBlocked = true;
+            return step;
+        }
+    }
+
+    if (workers_->consumePrimaryThreadWake()) {
+        // WAIT_OBJECT_0 is zero. Apply it only after the worker dependency exits.
+        primary_->setReturnValue(0U);
+    }
+
+    step.ranPrimary = true;
+    step.primary = primary_->runQuantum(
+        *memory_, codeRegions_, *dispatcher_, exitAddress_, instructionBudget);
+    step.primaryBlocked = workers_->primaryThreadBlocked();
     return step;
 }
 
