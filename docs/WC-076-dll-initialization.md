@@ -72,12 +72,14 @@ cycle. Document this bounded cycle policy and test it.
 ## Follow-up boundaries
 
 The module manager retains validated TLS directory metadata and callback
-RVAs. `initializeGuestTlsForThread64` creates one static TLS block per
-TLS-bearing module, assigns dense TLS indices in the supplied dependency-first
-order, publishes the module-indexed pointer vector through the TEB, and returns
-validated callback addresses in module/PE order. It rolls back blocks and
-index-slot writes if setup fails. The caller must reserve non-overlapping guest
-addresses for blocks and the vector. `executeGuestTlsCallbacks64` now executes
+RVAs. `allocateGuestTlsStorage64` now reserves non-overlapping, aligned guest mappings
+for each TLS-bearing module and the module-indexed vector by searching a bounded
+user-address range through `Memory64::mapFirstAvailable`. It releases every
+reservation if a later reservation fails; successful mappings remain caller-owned.
+`initializeGuestTlsForThread64` consumes those block/vector addresses, assigns
+dense TLS indices in the supplied dependency-first order, publishes the vector
+through the TEB, and returns validated callback addresses in module/PE order.
+It rolls back blocks and index-slot writes if setup fails. `executeGuestTlsCallbacks64` now executes
 those callbacks in order through the bounded x64 dispatcher, with the Windows
 x64 callback arguments, shadow space, temporary stack, and TEB GS base. A callback failure stops the sequence and identifies the failing module.
 `executeGuestDllMain64` now invokes one module's process-attach entry point via
