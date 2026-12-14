@@ -147,3 +147,20 @@ The scheduler exposes an explicit `shutdown` operation. Owners must call it whil
 `registerThreadWin32Apis64` currently registers `CreateThread`, `GetExitCodeThread`, `CloseHandle`, and `ExitThread` for kernel32/kernelbase. It follows the Windows x64 argument convention (RCX/RDX/R8/R9 plus stack arguments), writes the optional thread ID, reports `STILL_ACTIVE`/exit codes, and closes worker handles. Security attributes and nonzero creation flags (including suspended creation) are deliberately rejected rather than silently mis-modeled. Scheduler current-thread notifications update the API environment so `GetCurrentThreadId` reflects the running worker.
 
 `ExitThread` uses a dedicated non-returning dispatcher control-transfer path to the scheduler's exit sentinel. The thread API test now executes guest x64 machine code that calls the ExitThread thunk and verifies that the resulting thread exit code is preserved. Scheduler-aware wait APIs remain pending: they require explicit blocked/wake states and a non-recursive yield/resume path, rather than calling the scheduler recursively from an API handler.
+
+
+## Scheduler wait primitive (2026-12-14)
+
+The scheduler now has an explicit `blocked` worker state and
+`blockThreadOn(waiterId, targetId)`. It rejects invalid handles and
+self-waits, reports an already-completed target without blocking, and records
+a wait dependency for a live target. When the target terminates or fails,
+matching waiters transition back to `ready` and can run on a later quantum.
+Scheduler shutdown also cleans up blocked workers.
+
+This is deliberately only the scheduler state primitive. Guest
+`WaitForSingleObject` is **not yet registered**: a correct guest API must
+suspend the currently executing guest context at the dispatch boundary and
+resume it only after the target exits, with timeout handling and correct
+wait-result semantics. Calling the scheduler recursively from an API handler
+is not acceptable.
