@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestThreadTls64.hpp"
 
 #include <limits>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -180,7 +181,7 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
         return fail({}, "Could not retain thread TLS ownership metadata");
     }
 
-    const auto tls = initializeGuestTlsForThread64(
+    auto tls = initializeGuestTlsForThread64(
         memory, tebBase, allocation.vectorBase, ownedLayout,
         allocation.blockBases, true);
     if (!tls.valid) {
@@ -202,7 +203,7 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
     ownedStorage.tebBase = tebBase;
     ownedStorage.tlsVectorBase = tls.vectorBase;
     ownedStorage.tlsVectorSize = tls.vectorSize;
-    ownedStorage.tlsBlockBases = tls.blockBases;
+    ownedStorage.tlsBlockBases = std::move(tls.blockBases);
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         storage_ = std::move(ownedStorage);
