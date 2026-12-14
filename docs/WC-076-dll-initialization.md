@@ -65,6 +65,8 @@ cycle. Document this bounded cycle policy and test it.
 - Failure does not leave temporary invocation-stack mappings behind.
 - Per-thread TLS setup assigns dense indices, publishes the TEB vector only after all blocks are ready, and rolls back on failure.
 - TLS callbacks execute in dependency-first module order and PE callback order with DLL_PROCESS_ATTACH arguments.
+- The coordinator prepares TLS once, executes each module's callbacks immediately before its DllMain, and rejects duplicate/re-entrant initialization.
+- A partial guest initialization failure is latched and cannot be retried as though guest side effects had been rolled back.
 - Callback execution uses the bounded multi-region executor and API dispatcher, and releases its temporary stack after each callback.
 
 ## Follow-up boundaries
@@ -81,8 +83,14 @@ x64 callback arguments, shadow space, temporary stack, and TEB GS base. A callba
 `executeGuestDllMain64` now invokes one module's process-attach entry point via
 the same bounded executor, supplies RCX/RDX/R8 and GS/stack ABI state, treats
 RAX==0 as failure, skips a zero entry point, and releases its temporary stack.
-It is a low-level runner only: dependency-ordered orchestration, duplicate /
-re-entrant initialization state, and process-startup integration remain pending. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
+`GuestDllInitialization64` now coordinates a dependency-first module snapshot:
+it prepares all static TLS before guest code, then runs each module's TLS
+callbacks followed by its DllMain. It is one-shot and synchronized: concurrent
+or re-entrant attempts are rejected, successful initialization cannot be
+repeated, and a partial failure latches the coordinator in Failed rather than
+retrying arbitrary guest side effects. The caller supplies reserved guest
+addresses and the already dependency-sorted module snapshot. Process-startup
+integration remains pending. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
 inside DllMain, loader-lock semantics, and complete PEB loader lists remain
 out of scope.
 
