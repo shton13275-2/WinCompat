@@ -31,7 +31,8 @@ int main() {
         0xE8U, 0xFBU, 0x07U, 0x00U, 0x00U,
         0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0xC3U
     };
-    const std::array<std::uint8_t, 6> falseCode{
+    const std::array<std::uint8_t, 11> falseCode{
+        0xE8U, 0xFBU, 0xF7U, 0xFFU, 0xFFU,
         0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC3U
     };
     ok &= expect(memory.writeBytes(codeBase, successCode) &&
@@ -39,16 +40,20 @@ int main() {
                  "installs TRUE and FALSE DllMain fixtures");
 
     bool abiValid = true;
+    std::uint32_t expectedReason = 1U;
+    std::uint32_t observedReason = 0U;
     runtime::GuestApiDispatcher64 dispatcher;
     ok &= expect(dispatcher.registerHandler(
-                     apiThunk, [&abiValid](
+                     apiThunk, [&abiValid, &expectedReason, &observedReason](
                          cpu::CpuState64& state, cpu::Memory64& guestMemory) {
                          const auto rsp = state.registers[
                              cpu::registerIndex(cpu::Register64::rsp)];
+                         observedReason = static_cast<std::uint32_t>(
+                             state.registers[cpu::registerIndex(cpu::Register64::rdx)]);
                          abiValid = abiValid &&
                              state.registers[cpu::registerIndex(cpu::Register64::rcx)] ==
                                  imageBase &&
-                             state.registers[cpu::registerIndex(cpu::Register64::rdx)] == 1U &&
+                             observedReason == expectedReason &&
                              state.registers[cpu::registerIndex(cpu::Register64::r8)] == 0U &&
                              state.gsBase == tebBase && (rsp & 0xFULL) == 0U &&
                              guestMemory.canWrite(rsp + 16U, 32U);
@@ -78,6 +83,16 @@ int main() {
                      failed.error.find("FALSE") != std::string::npos &&
                      !memory.canRead(stackBase, 1U),
                  "treats a FALSE DllMain result as failure and releases its stack");
+
+    module.entryPoint = 0U;
+    expectedReason = 0U;
+    module.entryPoint = falseEntry;
+    const auto detached = runtime::executeGuestDllMain64(
+        memory, tebBase, module, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress, 100000U, 0U);
+    ok &= expect(detached.success && detached.invoked && abiValid &&
+                     observedReason == 0U && !memory.canRead(stackBase, 1U),
+                 "runs process-detach DllMain and ignores its return value");
 
     module.entryPoint = 0U;
     const auto skipped = runtime::executeGuestDllMain64(
