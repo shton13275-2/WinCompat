@@ -41,7 +41,7 @@ int main() {
     bool abiValid = true;
     runtime::GuestApiDispatcher64 dispatcher;
     ok &= expect(dispatcher.registerHandler(
-                     apiThunk, [&abiValid, tebBase](
+                     apiThunk, [&abiValid](
                          cpu::CpuState64& state, cpu::Memory64& guestMemory) {
                          const auto rsp = state.registers[
                              cpu::registerIndex(cpu::Register64::rsp)];
