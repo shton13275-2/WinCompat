@@ -618,7 +618,7 @@ bool GuestModuleManager64::unloadAllModules(std::string& error) {
             if (removedFromPeb) {
                 GuestPebLoaderModule64 entry{}; std::string restoreError;
                 if (makePebModule(module.info, entry))
-                    static_cast<void>(pebLoaderLists_->insert(entry, restoreError));
+                    static_cast<void>(pebLists->insert(entry, restoreError));
             }
             error = "Could not release every mapped range of PE32+ module: " +
                 module.info.baseName;
