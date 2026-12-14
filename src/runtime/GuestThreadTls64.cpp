@@ -44,22 +44,6 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
     }
 
     GuestThreadTlsResult64 result{};
-    const auto fail = [this, &result](
-        std::string module, std::string message) {
-        if (storage_.success) {
-            static_cast<void>(releaseGuestProcessTls64(
-                *static_cast<cpu::Memory64*>(nullptr), storage_));
-        }
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            state_ = GuestThreadTlsState64::failed;
-        }
-        result.success = false;
-        result.failedModule = std::move(module);
-        result.error = std::move(message);
-        return result;
-    };
-
     if (tebBase == 0U || processModuleLayout.empty() ||
         executable.baseName.empty() || executable.imageBase == 0U ||
         codeRegions.empty() || invocationStackBase == 0U ||
@@ -116,23 +100,47 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
         return result;
     }
 
+    std::vector<GuestTlsModuleLayout64> ownedLayout;
+    try {
+        ownedLayout.assign(processModuleLayout.begin(), processModuleLayout.end());
+        storage_.tlsBlockSizes.reserve(allocation.blockBases.size());
+        for (const auto& module : processModuleLayout) {
+            if (!module.hasTlsDirectory) continue;
+            const auto size = static_cast<std::uint64_t>(
+                module.tlsDirectory.rawDataSize) +
+                module.tlsDirectory.zeroFillSize;
+            storage_.tlsBlockSizes.push_back(size == 0U ? 1U : size);
+        }
+    } catch (...) {
+        std::size_t index = 0U;
+        for (const auto& module : processModuleLayout) {
+            if (!module.hasTlsDirectory || index >= allocation.blockBases.size()) continue;
+            static_cast<void>(memory.unmap(
+                allocation.blockBases[index], storage_.tlsBlockSizes.size() > index
+                    ? storage_.tlsBlockSizes[index] : 1U));
+            ++index;
+        }
+        if (allocation.vectorBase != 0U) {
+            static_cast<void>(memory.unmap(
+                allocation.vectorBase,
+                allocation.blockBases.size() * sizeof(std::uint64_t)));
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        state_ = GuestThreadTlsState64::failed;
+        result.error = "Could not retain thread TLS allocation metadata";
+        return result;
+    }
+
     auto tls = initializeGuestTlsForThread64(
         memory, tebBase, allocation.vectorBase, processModuleLayout,
         allocation.blockBases, true);
     if (!tls.valid) {
-        for (const auto base : allocation.blockBases) {
-            // Block sizes are known from the validated module layout.
-            for (const auto& module : processModuleLayout) {
-                if (module.hasTlsDirectory) {
-                    const auto size = static_cast<std::uint64_t>(
-                        module.tlsDirectory.rawDataSize) +
-                        module.tlsDirectory.zeroFillSize;
-                    if (base == allocation.blockBases.front()) {
-                        static_cast<void>(memory.unmap(base, size == 0U ? 1U : size));
-                        break;
-                    }
-                }
-            }
+        std::size_t index = 0U;
+        for (const auto& module : processModuleLayout) {
+            if (!module.hasTlsDirectory || index >= allocation.blockBases.size()) continue;
+            static_cast<void>(memory.unmap(
+                allocation.blockBases[index], storage_.tlsBlockSizes[index]));
+            ++index;
         }
         if (allocation.vectorBase != 0U) {
             static_cast<void>(memory.unmap(
@@ -145,93 +153,6 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
         return result;
     }
 
-    const auto rollback = [&]() {
-        std::uint64_t published = 0U;
-        if (memory.read64(tebBase + 0x58U, published) &&
-            published == allocation.vectorBase) {
-            static_cast<void>(memory.write64(tebBase + 0x58U, 0U));
-        }
-        std::size_t blockIndex = 0U;
-        for (const auto& module : processModuleLayout) {
-            if (!module.hasTlsDirectory) continue;
-            const auto size = static_cast<std::uint64_t>(
-                module.tlsDirectory.rawDataSize) +
-                module.tlsDirectory.zeroFillSize;
-            if (blockIndex < allocation.blockBases.size()) {
-                static_cast<void>(memory.unmap(
-                    allocation.blockBases[blockIndex], size == 0U ? 1U : size));
-            }
-            ++blockIndex;
-        }
-        if (allocation.vectorBase != 0U) {
-            static_cast<void>(memory.unmap(
-                allocation.vectorBase,
-                allocation.blockBases.size() * sizeof(std::uint64_t)));
-        }
-    };
-
-    for (const auto& dll : dependencyFirstDlls) {
-        const auto callbacks = callbacksForModule(tls.callbacks, dll);
-        if (!callbacks.empty()) {
-            const auto invoked = executeGuestTlsCallbacks64(
-                memory, tebBase, callbacks, codeRegions, dispatcher,
-                invocationStackBase, invocationStackSize,
-                invocationExitAddress, instructionLimit, 2U);
-            result.callbacksExecuted += invoked.callbacksExecuted;
-            if (!invoked.success) {
-                rollback();
-                std::lock_guard<std::mutex> lock(mutex_);
-                state_ = GuestThreadTlsState64::failed;
-                result.failedModule = invoked.failedModule;
-                result.error = invoked.error;
-                return result;
-            }
-        }
-        const auto entry = executeGuestDllMain64(
-            memory, tebBase, dll, codeRegions, dispatcher,
-            invocationStackBase, invocationStackSize,
-            invocationExitAddress, instructionLimit, 2U, 0U);
-        if (!entry.success) {
-            rollback();
-            std::lock_guard<std::mutex> lock(mutex_);
-            state_ = GuestThreadTlsState64::failed;
-            result.failedModule = entry.failedModule;
-            result.error = entry.error;
-            return result;
-        }
-        ++result.dllsNotified;
-    }
-
-    const auto exeCallbacks = callbacksForModule(tls.callbacks, executable);
-    if (!exeCallbacks.empty()) {
-        const auto invoked = executeGuestTlsCallbacks64(
-            memory, tebBase, exeCallbacks, codeRegions, dispatcher,
-            invocationStackBase, invocationStackSize,
-            invocationExitAddress, instructionLimit, 2U);
-        result.callbacksExecuted += invoked.callbacksExecuted;
-        if (!invoked.success) {
-            rollback();
-            std::lock_guard<std::mutex> lock(mutex_);
-            state_ = GuestThreadTlsState64::failed;
-            result.failedModule = invoked.failedModule;
-            result.error = invoked.error;
-            return result;
-        }
-    }
-
-    storage_.success = true;
-    storage_.tebBase = tebBase;
-    storage_.tlsVectorBase = tls.vectorBase;
-    storage_.tlsVectorSize = tls.vectorSize;
-    storage_.tlsBlockBases = tls.blockBases;
-    std::size_t blockIndex = 0U;
-    for (const auto& module : processModuleLayout) {
-        if (!module.hasTlsDirectory) continue;
-        const auto size = static_cast<std::uint64_t>(
-            module.tlsDirectory.rawDataSize) + module.tlsDirectory.zeroFillSize;
-        storage_.tlsBlockSizes.push_back(size == 0U ? 1U : size);
-        ++blockIndex;
-    }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         state_ = GuestThreadTlsState64::attached;
