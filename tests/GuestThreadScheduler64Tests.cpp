@@ -94,5 +94,17 @@ int main() {
     ok &= expect(!scheduler.closeThread(first, error) &&
                      error == runtime::kGuestThreadErrorInvalidHandle64,
                  "rejects duplicate handle close");
+    std::uint32_t closedWhileRunning = 0U;
+    ok &= expect(scheduler.createThread(0x140000000ULL, 0U,
+                                        closedWhileRunning, error),
+                 "creates a worker whose handle will be closed before exit");
+    const auto mappedWithThird = memory.mappedBytes();
+    ok &= expect(scheduler.closeThread(closedWhileRunning, error),
+                 "closes a live worker handle without terminating the worker");
+    step = scheduler.runNextQuantum(16U);
+    ok &= expect(step.ranThread && step.threadId == closedWhileRunning &&
+                     step.state == runtime::GuestThreadState64::terminated &&
+                     memory.mappedBytes() < mappedWithThird,
+                 "continues a closed-handle worker and releases its stack on exit");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
