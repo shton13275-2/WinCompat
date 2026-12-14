@@ -27,7 +27,7 @@ int main() {
         0x190000000ULL, 0x190001000ULL, 0x3000U};
     ok = ok && lists.insert(second, error) && lists.size() == 3U;
     ok = ok && memory.read64(last, next) && next != head &&
-        memory.read64(next, back) && back == last;
+        memory.read64(next + 8U, back) && back == last;
     ok = ok && lists.remove(0x180000000ULL, error) && lists.size() == 2U;
     ok = ok && lists.remove(0x190000000ULL, error) && lists.size() == 1U;
     ok = ok && !lists.remove(0x190000000ULL, error);

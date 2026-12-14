@@ -95,6 +95,11 @@ bool GuestPebLoaderLists64::writeEntry(
     const auto entry = entryAddress(slot);
     const auto names = base_ + kNamesStart +
         static_cast<std::uint64_t>(slot) * kNameSlotSize;
+    const std::array<std::uint8_t, 4U> imageSize{
+        static_cast<std::uint8_t>(module.imageSize & 0xFFU),
+        static_cast<std::uint8_t>((module.imageSize >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((module.imageSize >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((module.imageSize >> 24U) & 0xFFU)};
     return writeUnicode(*memory_, entry + kGuestLdrEntry64FullDllNameOffset,
                         names, module.fullName) &&
         writeUnicode(*memory_, entry + kGuestLdrEntry64BaseDllNameOffset,
@@ -104,11 +109,7 @@ bool GuestPebLoaderLists64::writeEntry(
         memory_->write64(entry + kGuestLdrEntry64EntryPointOffset,
                          module.entryPoint) &&
         memory_->writeBytes(entry + kGuestLdrEntry64SizeOfImageOffset,
-            std::array<std::uint8_t, 4U>{
-                static_cast<std::uint8_t>(module.imageSize & 0xFFU),
-                static_cast<std::uint8_t>((module.imageSize >> 8U) & 0xFFU),
-                static_cast<std::uint8_t>((module.imageSize >> 16U) & 0xFFU),
-                static_cast<std::uint8_t>((module.imageSize >> 24U) & 0xFFU)});
+                            imageSize);
 }
 
 bool GuestPebLoaderLists64::rebuildLists() {
