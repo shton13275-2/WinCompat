@@ -303,16 +303,6 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         }}
     }};
 
-    struct ThunkMappingGuard {
-        Memory64& memory;
-        std::uint64_t base;
-        std::size_t size;
-        bool active{true};
-        ~ThunkMappingGuard() {
-            if (active) static_cast<void>(memory.unmap(base, size));
-        }
-    } mappingGuard{memory, thunkBase, static_cast<std::size_t>(kThunkBytes)};
-
     const bool hadKernel32 = registry.hasModule("kernel32.dll");
     const bool hadKernelbase = registry.hasModule("kernelbase.dll");
     std::array<bool, kCoreWin32Api64Count> dispatcherAdded{};
