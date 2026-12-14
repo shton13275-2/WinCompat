@@ -47,16 +47,6 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
         return fail("Could not allocate guest TLS initialization metadata");
     }
 
-    const auto rollback = [&]() {
-        for (const auto base : result.blockBases) {
-            const auto size = memory.regionCount();
-            static_cast<void>(size);
-            // Every TLS block is mapped as a single exact region. Its size is
-            // recorded separately below in the local allocation list.
-        }
-    };
-    (void)rollback;
-
     struct Allocation { std::uint64_t base; std::uint64_t size; };
     std::vector<Allocation> allocations;
     try { allocations.reserve(tlsModuleCount); }
