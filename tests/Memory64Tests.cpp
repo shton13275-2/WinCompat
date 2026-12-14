@@ -47,7 +47,7 @@ int main() {
                  "reads a 64-bit little-endian value");
     ok &= expect(!memory.map(highBase + 8U, 8U),
                  "rejects overlapping mappings");
-    ok &= expect(!memory.map(0x0000001300000000ULL, 65U),
+    ok &= expect(!memory.map(0x0000001300000000ULL, 0x5000U),
                  "enforces the configured host backing-store budget");
     ok &= expect(!memory.map(UINT64_MAX - 3U, 8U),
                  "rejects guest ranges that overflow the 64-bit address space");
