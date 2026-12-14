@@ -255,8 +255,10 @@ int main() {
                  "registers a data export inside a mapped non-executable section");
     const auto snapshot = manager.snapshotLoadedModules();
     ok &= expect(snapshot.size() == 1U && snapshot[0U].baseName == "sample.dll" &&
-                     snapshot[0U].entryPoint == 0U,
-                 "reports the loaded DLL metadata");
+                     snapshot[0U].entryPoint == 0U &&
+                     !snapshot[0U].hasTlsDirectory &&
+                     snapshot[0U].tlsDirectory.callbackRvas.empty(),
+                 "reports loaded DLL metadata and its absent TLS directory");
 
     std::uint64_t repeated = 0U;
     ok &= expect(manager.loadLibrary("C:/app/sample.dll", repeated, error) &&
