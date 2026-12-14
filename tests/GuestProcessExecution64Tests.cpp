@@ -73,6 +73,26 @@ int main() {
                  executed.execution.state.gsBase == tebBase,
                  "dispatches guest API calls, completes at the exit sentinel, and preserves the primary TEB GS base");
 
+
+    // A resumable session must preserve the post-quantum RIP and registers.
+    runtime::GuestProcessExecutionSession64 session(startup);
+    ok &= expect(session.valid(), "creates a resumable primary execution session");
+    const auto firstQuantum = session.runQuantum(
+        memory, regions, dispatcher, exitAddress, 1U);
+    ok &= expect(firstQuantum.state ==
+                     runtime::GuestProcessExecutionState64::yielded &&
+                 firstQuantum.execution.reason == cpu::StopReason64::instructionLimit &&
+                 session.instructionsExecuted() == 1U,
+                 "yields after one instruction while retaining progress");
+    const auto secondQuantum = session.runQuantum(
+        memory, regions, dispatcher, exitAddress, 1U);
+    ok &= expect(secondQuantum.state ==
+                     runtime::GuestProcessExecutionState64::completed &&
+                 secondQuantum.exitCode == 42U &&
+                 session.cpuState().gsBase == tebBase &&
+                 session.instructionsExecuted() == 2U,
+                 "resumes the primary context and completes with its GS base intact");
+
     const auto invalid = runtime::executeGuestProcess64(
         memory, runtime::GuestProcessStartupResult64{}, regions,
         dispatcher, exitAddress, 100U);
