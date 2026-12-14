@@ -73,17 +73,20 @@ int main() {
 
     const runtime::GuestLoadedModuleInfo64 dependency{
         "dependency.dll", "dependency.dll", dependencyBase,
-        codeBase, 0x1000U, true,
-        pe::TlsDirectory64{0U, 0U, 0U, 0U, 0U, 0U, {0x200U}}
+        codeBase, 0x400000U, true,
+        pe::TlsDirectory64{0U, 0U, 0U, 0U, 0U, 0U,
+            {codeBase - dependencyBase}}
     };
     const runtime::GuestLoadedModuleInfo64 importer{
         "importer.dll", "importer.dll", importerBase,
-        codeBase, 0x1000U, true,
-        pe::TlsDirectory64{0U, 0U, 0U, 0U, 0U, 0U, {0x200U}}
+        codeBase, 0x400000U, true,
+        pe::TlsDirectory64{0U, 0U, 0U, 0U, 0U, 0U,
+            {codeBase - importerBase}}
     };
     const runtime::GuestLoadedModuleInfo64 executable{
-        "main.exe", "main.exe", exeBase, 0U, 0x1000U, true,
-        pe::TlsDirectory64{0U, 0U, 0U, 0U, 0U, 0U, {0x200U}}
+        "main.exe", "main.exe", exeBase, 0U, 0x400000U, true,
+        pe::TlsDirectory64{0U, 0U, 0U, 0U, 0U, 0U,
+            {codeBase - exeBase}}
     };
     const std::array<runtime::GuestLoadedModuleInfo64, 2U> dlls{
         dependency, importer
