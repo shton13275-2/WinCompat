@@ -206,17 +206,29 @@ int main() {
     // If all workers are blocked in a dependency cycle while primary waits,
     // the coordinator must report deadlock instead of silently spinning.
     {
-        // Keep this fixture's worker stacks small: the process fixture above
-        // already owns several mappings in this Memory64 address space.
+        // Isolate this fixture from the process execution test's mappings and
+        // finite guest-memory budget so stack allocation is deterministic.
+        cpu::Memory64 deadlockMemory(0x10000U);
+        constexpr std::uint64_t deadlockCode = 0x0000000187000000ULL;
+        constexpr std::uint64_t deadlockExit = 0x000000007E500000ULL;
+        constexpr std::array<std::uint8_t, 1U> deadlockReturn{0xC3U};
+        ok &= expect(deadlockMemory.map(deadlockCode, 0x1000U, {true, true, false}) &&
+                         deadlockMemory.writeBytes(deadlockCode, deadlockReturn) &&
+                         deadlockMemory.protect(deadlockCode, 0x1000U, {true, false, true}),
+                     "maps isolated code for coordinator deadlock detection");
+        const std::array<runtime::GuestCodeRegion64, 1U> deadlockRegions{{
+            {deadlockCode, deadlockReturn.size()}
+        }};
+        runtime::GuestApiDispatcher64 deadlockDispatcher;
         runtime::GuestThreadScheduler64 deadlockScheduler(
-            memory, dispatcher, regions, exitAddress, 1U, 0x1000U,
-            0x70050000ULL);
+            deadlockMemory, deadlockDispatcher, deadlockRegions, deadlockExit,
+            1U, 0x1000U, 0x70050000ULL);
         std::uint32_t firstBlocked = 0U, secondBlocked = 0U;
         std::uint32_t createError = 0U;
         const bool firstCreated = deadlockScheduler.createThread(
-            codeBase, 0U, firstBlocked, createError);
+            deadlockCode, 0U, firstBlocked, createError);
         const bool secondCreated = firstCreated && deadlockScheduler.createThread(
-            codeBase, 0U, secondBlocked, createError);
+            deadlockCode, 0U, secondBlocked, createError);
         ok &= expect(firstCreated && secondCreated,
                      "creates workers for coordinator deadlock detection");
         ok &= expect(deadlockScheduler.blockThreadOn(firstBlocked, secondBlocked) ==
@@ -228,8 +240,8 @@ int main() {
                      "creates primary and worker wait cycle with no runnable worker");
         runtime::GuestProcessExecutionSession64 blockedPrimarySession(startup);
         runtime::GuestProcessThreadCoordinator64 blockedCoordinator(
-            blockedPrimarySession, deadlockScheduler, memory, regions,
-            dispatcher, exitAddress);
+            blockedPrimarySession, deadlockScheduler, deadlockMemory, deadlockRegions,
+            deadlockDispatcher, deadlockExit);
         const auto deadlockStep = blockedCoordinator.runNextQuantum(1U);
         ok &= expect(deadlockStep.primaryBlocked && deadlockStep.deadlocked &&
                          !deadlockStep.ranWorker && !deadlockStep.ranPrimary &&
