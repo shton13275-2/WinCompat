@@ -28,6 +28,20 @@ bool GuestApiDispatcher64::registerHandler(
     return handlers_.emplace(guestAddress, std::move(handler)).second;
 }
 
+bool GuestApiDispatcher64::registerYieldHandler(
+    std::uint64_t guestAddress, GuestApiYieldHandler64 handler) {
+    if (guestAddress == 0U || !handler || handlers_.contains(guestAddress) ||
+        threadExitHandlers_.contains(guestAddress) ||
+        yieldHandlers_.contains(guestAddress)) {
+        return false;
+    }
+    try {
+        return yieldHandlers_.emplace(guestAddress, std::move(handler)).second;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool GuestApiDispatcher64::registerThreadExitHandler(
     std::uint64_t guestAddress, GuestApiHandler64 handler) {
     if (!registerHandler(guestAddress, std::move(handler))) return false;
@@ -42,7 +56,8 @@ bool GuestApiDispatcher64::registerThreadExitHandler(
 
 bool GuestApiDispatcher64::hasHandler(
     std::uint64_t guestAddress) const noexcept {
-    return handlers_.find(guestAddress) != handlers_.end();
+    return handlers_.find(guestAddress) != handlers_.end() ||
+           yieldHandlers_.find(guestAddress) != yieldHandlers_.end();
 }
 
 ApiDispatchResult64 GuestApiDispatcher64::dispatch(
@@ -51,7 +66,8 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
     cpu::Memory64& memory,
     std::uint64_t exitAddress) const {
     const auto found = handlers_.find(guestAddress);
-    if (found == handlers_.end()) {
+    const auto yieldFound = yieldHandlers_.find(guestAddress);
+    if (found == handlers_.end() && yieldFound == yieldHandlers_.end()) {
         return {false, "No x64 guest API handler is registered"};
     }
     if (!memory.canExecute(guestAddress, 1U)) {
@@ -71,8 +87,11 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
 
     const auto originalRip = state.rip;
     bool succeeded = false;
+    bool shouldYield = false;
     try {
-        succeeded = found->second(state, memory);
+        succeeded = yieldFound != yieldHandlers_.end()
+            ? yieldFound->second(state, memory, shouldYield)
+            : found->second(state, memory);
     } catch (...) {
         return {false, "x64 guest API handler raised an exception"};
     }
@@ -83,6 +102,15 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
         state.registers[cpu::registerIndex(cpu::Register64::rsp)] !=
             stackPointer) {
         return {false, "x64 API handler changed RIP or RSP unexpectedly"};
+    }
+    if (yieldFound != yieldHandlers_.end() && shouldYield) {
+        if (stackPointer > std::numeric_limits<std::uint64_t>::max() - 8U) {
+            return {false, "x64 API yield stack pointer overflows"};
+        }
+        state.registers[cpu::registerIndex(cpu::Register64::rsp)] =
+            stackPointer + 8U;
+        state.rip = returnAddress;
+        return {true, {}, true};
     }
     if (exitsThread) {
         if (exitAddress == 0U) {
