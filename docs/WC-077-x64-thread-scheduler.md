@@ -132,3 +132,8 @@ Still pending: a complete Windows TEB layout (including stack bounds and PEB
 pointer), primary-thread context/GS switching, and x64 Win32 thread API
 integration. The current adapter initializes only the TEB fields currently
 consumed by this runtime; it is not a full native Windows TEB implementation.
+
+
+## Explicit scheduler shutdown
+
+The scheduler exposes an explicit `shutdown` operation. Owners must call it while the TLS adapter and its lifecycle callbacks are still alive. Shutdown invokes each remaining worker's termination callback while its guest stack is mapped, marks unfinished workers failed, releases worker stacks, and rejects subsequent creation or execution. The destructor remains a resource-only fallback and does not invoke callbacks, avoiding calls through callbacks whose owners may already have been destroyed.
