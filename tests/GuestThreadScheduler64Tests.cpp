@@ -39,7 +39,12 @@ int main() {
     std::vector<std::uint32_t> switches;
     std::vector<std::uint32_t> attached;
     std::vector<std::uint32_t> detached;
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> threadContexts;
     scheduler.setCurrentThreadChangedCallback([&](std::uint32_t id) { switches.push_back(id); });
+    scheduler.setCurrentThreadContextChangedCallback(
+        [&](std::uint32_t id, std::uint64_t gsBase) {
+            threadContexts.emplace_back(id, gsBase);
+        });
     scheduler.setThreadCreatedCallback(
         [&](std::uint32_t id, std::uint64_t, std::uint64_t,
             cpu::CpuState64& state, std::uint32_t& callbackError) {
@@ -87,6 +92,13 @@ int main() {
                  "preserves second worker state and captures its exit code");
     ok &= expect(scheduler.currentThreadId() == 77U && switches.size() >= 8U,
                  "restores primary thread after each worker quantum");
+    ok &= expect(!threadContexts.empty() &&
+                     threadContexts.front().first == first &&
+                     threadContexts.front().second ==
+                         0x72000000ULL + static_cast<std::uint64_t>(first) * 0x1000ULL &&
+                     threadContexts.back().first == 77U &&
+                     threadContexts.back().second == 0U,
+                 "publishes each worker GS base and clears it when restoring the primary thread");
     ok &= expect(detached.size() == 2U && detached[0] == first &&
                      detached[1] == second,
                  "runs each thread detach hook once before stack release");
