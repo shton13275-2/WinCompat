@@ -156,3 +156,15 @@ mapping sizes. If an unmap fails, remaining ownership metadata is preserved
 for a retry. This helper does not issue TLS thread-detach callbacks or
 DLL_PROCESS_DETACH; those notification sequences remain separate follow-up
 work and must happen before storage is released.
+
+
+## Detach notification primitives
+
+The TLS callback and DllMain runners accept an explicit loader notification
+reason. This allows the process host to issue `DLL_PROCESS_DETACH` (reason 0)
+before calling `releaseGuestProcessTls64`. DllMain's FALSE return is treated
+as a failure only for `DLL_PROCESS_ATTACH`; return values for detach
+notifications are ignored. The runners do not yet choose module detach order
+or coordinate notifications across the complete process. The host must provide
+the correct reverse initialization order; a dedicated process-detach
+coordinator remains follow-up work.
