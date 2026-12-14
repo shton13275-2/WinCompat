@@ -30,6 +30,12 @@ std::uint64_t GuestProcessExecutionSession64::instructionsExecuted() const noexc
     return instructionsExecuted_;
 }
 
+void GuestProcessExecutionSession64::setReturnValue(std::uint64_t value) noexcept {
+    if (!terminal_) {
+        state_.registers[cpu::registerIndex(cpu::Register64::rax)] = value;
+    }
+}
+
 GuestProcessExecutionStep64 GuestProcessExecutionSession64::runQuantum(
     cpu::Memory64& memory,
     std::span<const GuestCodeRegion64> codeRegions,
