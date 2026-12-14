@@ -1,0 +1,108 @@
+#pragma once
+
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace wincompat::runtime {
+
+inline constexpr std::uint32_t kGuestThreadErrorInvalidHandle64 = 6U;
+inline constexpr std::uint32_t kGuestThreadErrorInvalidParameter64 = 87U;
+inline constexpr std::uint32_t kGuestThreadErrorNotEnoughMemory64 = 8U;
+inline constexpr std::uint32_t kGuestThreadStillActive64 = 259U;
+
+enum class GuestThreadState64 { ready, running, terminated, failed };
+
+struct GuestThreadInfo64 {
+    std::uint32_t threadId{0U};
+    GuestThreadState64 state{GuestThreadState64::ready};
+    std::uint32_t exitCode{kGuestThreadStillActive64};
+    std::uint64_t instructionsExecuted{0U};
+    std::string error;
+};
+
+struct GuestThreadStep64 {
+    bool ranThread{false};
+    std::uint32_t threadId{0U};
+    std::uint64_t instructionsExecuted{0U};
+    GuestThreadState64 state{GuestThreadState64::ready};
+    std::string error;
+};
+
+// Deterministic cooperative x64 scheduler. Each worker has a private stack
+// and complete architectural state. A quantum ends at the instruction budget
+// or the process exit sentinel; no host thread or preemption is involved.
+class GuestThreadScheduler64 {
+public:
+    GuestThreadScheduler64(
+        cpu::Memory64& memory,
+        const GuestApiDispatcher64& dispatcher,
+        std::span<const GuestCodeRegion64> codeRegions,
+        std::uint64_t exitAddress,
+        std::uint32_t primaryThreadId = 1U,
+        std::uint64_t defaultStackSize = 64U * 1024U,
+        std::uint64_t firstStackBase = 0x0000000074000000ULL);
+
+    ~GuestThreadScheduler64();
+    GuestThreadScheduler64(const GuestThreadScheduler64&) = delete;
+    GuestThreadScheduler64& operator=(const GuestThreadScheduler64&) = delete;
+
+    [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] const std::string& initializationError() const noexcept;
+    [[nodiscard]] bool createThread(
+        std::uint64_t startAddress, std::uint64_t parameter,
+        std::uint32_t& threadHandle, std::uint32_t& error,
+        std::uint64_t stackSize = 0U);
+    [[nodiscard]] GuestThreadStep64 runNextQuantum(
+        std::uint64_t instructionBudget = 1000U);
+    [[nodiscard]] bool getThreadInfo(
+        std::uint32_t threadHandle, GuestThreadInfo64& info,
+        std::uint32_t& error) const noexcept;
+    [[nodiscard]] bool closeThread(
+        std::uint32_t threadHandle, std::uint32_t& error) noexcept;
+    [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
+    [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
+    [[nodiscard]] std::size_t threadCount() const noexcept;
+    void setCurrentThreadChangedCallback(
+        std::function<void(std::uint32_t)> callback);
+
+private:
+    struct Thread {
+        std::uint32_t id{0U};
+        std::uint64_t stackBase{0U};
+        std::uint64_t stackSize{0U};
+        cpu::CpuState64 state{};
+        GuestThreadState64 status{GuestThreadState64::ready};
+        std::uint32_t exitCode{kGuestThreadStillActive64};
+        std::uint64_t instructionsExecuted{0U};
+        bool handleOpen{true};
+        std::string error;
+    };
+    [[nodiscard]] Thread* findThread(std::uint32_t id) noexcept;
+    [[nodiscard]] const Thread* findThread(std::uint32_t id) const noexcept;
+    [[nodiscard]] bool isExecutableAddress(std::uint64_t address) const noexcept;
+    void releaseStack(Thread& thread) noexcept;
+    void notifyCurrentThreadChanged() noexcept;
+
+    cpu::Memory64* memory_{nullptr};
+    const GuestApiDispatcher64* dispatcher_{nullptr};
+    std::vector<GuestCodeRegion64> codeRegions_;
+    std::deque<Thread> threads_;
+    std::size_t nextThreadIndex_{0U};
+    std::uint32_t nextThreadId_{2U};
+    std::uint32_t primaryThreadId_{1U};
+    std::uint32_t currentThreadId_{1U};
+    std::uint64_t exitAddress_{0U};
+    std::uint64_t defaultStackSize_{64U * 1024U};
+    std::uint64_t nextStackBase_{0x0000000074000000ULL};
+    std::function<void(std::uint32_t)> currentThreadChangedCallback_;
+    std::string initializationError_;
+    bool valid_{false};
+};
+
+} // namespace wincompat::runtime
