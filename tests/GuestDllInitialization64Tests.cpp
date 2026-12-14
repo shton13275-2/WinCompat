@@ -108,5 +108,29 @@ int main() {
                      repeated.error.find("already completed") != std::string::npos,
                  "prevents duplicate process-attach notifications");
 
+    const std::array<std::uint8_t, 6> falseCode{
+        0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC3U
+    };
+    ok &= expect(memory.protect(secondEntry, 0x100U, {true, true, true}) &&
+                     memory.writeBytes(secondEntry, falseCode) &&
+                     memory.protect(secondEntry, 0x100U, {true, false, true}),
+                 "installs a FALSE-returning importer DllMain fixture");
+    runtime::GuestDllInitialization64 failedCoordinator;
+    initializedImages.clear();
+    const auto failed = failedCoordinator.initializeProcessAttach(
+        memory, modules, tebBase, 0U, {}, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress);
+    ok &= expect(!failed.success && failed.modulesInitialized == 1U &&
+                     failed.failedModule == "importer.dll" &&
+                     failedCoordinator.state() ==
+                         runtime::GuestDllInitializationState64::failed,
+                 "latches partial initialization failure and reports prior progress");
+    const auto failedRetry = failedCoordinator.initializeProcessAttach(
+        memory, modules, tebBase, 0U, {}, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress);
+    ok &= expect(!failedRetry.success && initializedImages.size() == 2U &&
+                     failedRetry.error.find("previously failed") != std::string::npos,
+                 "does not retry guest initialization after partial failure");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
