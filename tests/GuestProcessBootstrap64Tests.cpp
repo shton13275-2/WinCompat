@@ -316,21 +316,28 @@ int main() {
         std::uint64_t tailLink = 0U;
         std::uint64_t firstDllBase = 0U;
         std::uint64_t secondDllBase = 0U;
-        ok &= expect(memory.read64(result.pebBase + runtime::kGuestPeb64LdrOffset,
-                                   loaderBase) &&
-                         memory.read64(loaderBase + runtime::kGuestPebLdrData64InLoadOrderOffset,
-                                       loadHead) &&
-                         memory.read64(loadHead, firstLink) &&
-                         memory.read64(firstLink, secondLink) &&
-                         memory.read64(loadHead + 8U, tailLink) &&
-                         secondLink == tailLink &&
-                         memory.read64(firstLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
-                                       runtime::kGuestLdrEntry64DllBaseOffset, firstDllBase) &&
-                         memory.read64(secondLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
-                                       runtime::kGuestLdrEntry64DllBaseOffset, secondDllBase) &&
-                         firstDllBase == result.image.imageBase &&
-                         secondDllBase == 0x0000000180000000ULL,
-                     "publishes both the EXE and imported DLL in load order");
+        const bool readLoaderBase = memory.read64(
+            result.pebBase + runtime::kGuestPeb64LdrOffset, loaderBase);
+        const bool readLoadHead = readLoaderBase && memory.read64(
+            loaderBase + runtime::kGuestPebLdrData64InLoadOrderOffset, loadHead);
+        const bool readFirst = readLoadHead && memory.read64(loadHead, firstLink);
+        const bool readSecond = readFirst && memory.read64(firstLink, secondLink);
+        const bool readTail = readLoadHead && memory.read64(loadHead + 8U, tailLink);
+        const bool readFirstBase = readFirst && memory.read64(
+            firstLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
+                runtime::kGuestLdrEntry64DllBaseOffset, firstDllBase);
+        const bool readSecondBase = readSecond && memory.read64(
+            secondLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
+                runtime::kGuestLdrEntry64DllBaseOffset, secondDllBase);
+        ok &= expect(readLoaderBase && readLoadHead && readFirst && readSecond &&
+                         readTail && readFirstBase && readSecondBase,
+                     "reads PEB loader data and both load-order entries");
+        ok &= expect(secondLink == tailLink,
+                     "links the imported DLL as the final load-order entry");
+        ok &= expect(firstDllBase == result.image.imageBase,
+                     "publishes the EXE as the first load-order entry");
+        ok &= expect(secondDllBase == 0x0000000180000000ULL,
+                     "publishes the imported DLL image base in load order");
     }
 
     {
