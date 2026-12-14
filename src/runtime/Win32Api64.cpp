@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <ratio>
 #include <vector>
 
@@ -339,7 +340,7 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
 
     std::size_t registrationStep = 0U;
     const auto injectFailure = [&]() {
-        if (registrationStep++ == failAfterRegistrationForTesting) throw 0;
+        if (registrationStep++ == failAfterRegistrationForTesting) throw std::bad_alloc{};
     };
     try {
         for (std::size_t index = 0U; index < definitions.size(); ++index) {
