@@ -13,8 +13,8 @@ dependencies, and binds imports. The bounded x64 executor routes guest calls to
 registered API thunks. A dedicated DllMain runner now executes one process-attach
 entry point with a temporary ABI-correct guest stack. Dependency-first
 initialization ordering, per-module TLS setup, callback/DllMain sequencing, and
-one-shot initialization state are implemented. Full process-startup integration
-with the primary EXE's TLS and entry-point handoff remains pending.
+one-shot initialization state are implemented. Primary EXE TLS integration and the bounded entry-point execution handoff are
+implemented. The process host still owns final process policy and teardown.
 
 ## Required behavior
 
@@ -123,9 +123,11 @@ EXE's TLS callbacks. The EXE is deliberately excluded from DllMain. On success,
 the result carries the bootstrap CPU state with RIP at the EXE entry point for
 the caller to transfer into its execution loop. The `initializeFromImage` overload derives the EXE TLS directory from the
 original PE file, obtains dependency-first DLL order and executable regions
-from `GuestModuleManager64`, and invokes the same coordinator. The caller
-retains ownership of successful TLS mappings and must release them at thread
-teardown. Failed
+from `GuestModuleManager64`, and invokes the same coordinator. The startup result retains each TLS block's exact mapping size, the TLS
+vector size, and the TEB address. `releaseGuestProcessTls64` clears the TEB
+TLS pointer when it still refers to this process's vector, unmaps the owned
+blocks/vector, and retains metadata for any mapping whose unmap failed so
+cleanup can be retried. A completed cleanup is idempotent. Failed
 initialization clears the TEB TLS-vector pointer and releases the automatic
 TLS mappings; guest side effects from callbacks or DllMain cannot be undone.
 
@@ -141,3 +143,16 @@ dispatches registered x64 API thunks, enforces a global instruction budget,
 and reports success only when guest control flow reaches the process exit
 sentinel. The host remains responsible for interpreting the returned exit code
 and releasing process/thread resources.
+
+
+## Process TLS teardown
+
+A successful startup result records ownership metadata for every automatically
+reserved TLS block and the module-indexed vector. The process host calls
+`releaseGuestProcessTls64` after guest execution and any required detach
+notifications. Teardown first clears the TEB TLS pointer if it still points to
+the owned vector, then unmaps each TLS block and the vector using their exact
+mapping sizes. If an unmap fails, remaining ownership metadata is preserved
+for a retry. This helper does not issue TLS thread-detach callbacks or
+DLL_PROCESS_DETACH; those notification sequences remain separate follow-up
+work and must happen before storage is released.
