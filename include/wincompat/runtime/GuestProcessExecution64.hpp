@@ -80,6 +80,8 @@ struct GuestProcessCoordinatorStep64 {
     bool ranWorker{false};
     bool primaryBlocked{false};
     bool deadlocked{false};
+    bool waitingForVirtualTime{false};
+    std::uint64_t nextWaitDeadlineMilliseconds{0U};
     std::string error;
     GuestProcessExecutionStep64 primary;
     GuestThreadStep64 worker;
