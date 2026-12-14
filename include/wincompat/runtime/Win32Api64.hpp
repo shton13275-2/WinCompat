@@ -13,6 +13,7 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
+inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
 inline constexpr std::size_t kCoreWin32Api64Count = 9U;
 
 class Win32ApiEnvironment64 {
@@ -27,6 +28,12 @@ public:
     [[nodiscard]] bool bindThreadLastErrorSlot(
         std::uint32_t threadId, cpu::Memory64& memory,
         std::uint64_t guestAddress) noexcept;
+    // Binds LastErrorValue using a TEB base, avoiding duplicated layout offsets.
+    [[nodiscard]] bool bindThreadTebLastErrorSlot(
+        cpu::Memory64& memory, std::uint64_t tebBase) noexcept;
+    [[nodiscard]] bool bindThreadTebLastErrorSlot(
+        std::uint32_t threadId, cpu::Memory64& memory,
+        std::uint64_t tebBase) noexcept;
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
     void setThreadId(std::uint32_t value) noexcept;
