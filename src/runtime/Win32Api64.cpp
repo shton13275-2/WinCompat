@@ -226,6 +226,16 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         return result;
     }
 
+    struct ThunkMappingGuard {
+        Memory64& memory;
+        std::uint64_t base;
+        std::size_t size;
+        bool active{true};
+        ~ThunkMappingGuard() {
+            if (active) static_cast<void>(memory.unmap(base, size));
+        }
+    } mappingGuard{memory, thunkBase, static_cast<std::size_t>(kThunkBytes)};
+
     std::vector<std::uint8_t> bytes(
         static_cast<std::size_t>(kThunkBytes), 0x90U);
     for (std::size_t index = 0U; index < kNames.size(); ++index) {
