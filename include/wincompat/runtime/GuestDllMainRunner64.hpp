@@ -16,9 +16,10 @@ struct GuestDllMainExecutionResult64 {
     std::string error;
 };
 
-// Executes one DLL_PROCESS_ATTACH entry point through the bounded x64
-// executor. A zero entry point is a successful no-op; FALSE (RAX == 0)
-// is reported as initialization failure.
+// Executes one DLL notification entry point through the bounded x64 executor.
+// A zero entry point is a successful no-op; FALSE (RAX == 0) is treated as
+// failure only for DLL_PROCESS_ATTACH. Other notification return values are
+// ignored, matching the loader's process-detach behavior.
 [[nodiscard]] GuestDllMainExecutionResult64 executeGuestDllMain64(
     cpu::Memory64& memory, std::uint64_t tebBase,
     const GuestLoadedModuleInfo64& module,
