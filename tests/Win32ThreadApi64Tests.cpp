@@ -105,6 +105,16 @@ int main() {
                      exitCode == kGuestThreadStillActive64,
                  "GetExitCodeThread reports STILL_ACTIVE before execution");
 
+    state = {};
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, 0x3456U);
+    const auto exitThread = dispatcher.dispatch(
+        resolve(registry, "ExitThread"), state, memory, exitAddress);
+    ok &= expect(exitThread.success && state.rip == exitAddress &&
+                     get(state, cpu::Register64::rsp) == rsp &&
+                     get(state, cpu::Register64::rax) == 0x3456U,
+                 "ExitThread transfers to the scheduler exit sentinel without returning");
+
     const auto step = scheduler.runNextQuantum(100U);
     ok &= expect(step.ranThread && step.threadId == handle &&
                      step.state == GuestThreadState64::terminated,
