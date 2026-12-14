@@ -63,23 +63,23 @@ int main() {
                  "assigns independent worker IDs and attaches each worker before scheduling");
     auto step = scheduler.runNextQuantum(1U);
     ok &= expect(step.ranThread && step.threadId == first &&
-                     step.state == runtime::runtime::GuestThreadState64::ready,
+                     step.state == runtime::GuestThreadState64::ready,
                  "runs one bounded instruction from first worker");
     step = scheduler.runNextQuantum(1U);
     ok &= expect(step.ranThread && step.threadId == second &&
-                     step.state == runtime::runtime::GuestThreadState64::ready,
+                     step.state == runtime::GuestThreadState64::ready,
                  "round-robins to second worker");
     step = scheduler.runNextQuantum(16U);
     runtime::GuestThreadInfo64 info{};
     ok &= expect(step.ranThread && step.threadId == first &&
                      scheduler.getThreadInfo(first, info, error) &&
-                     info.state == runtime::runtime::GuestThreadState64::terminated &&
+                     info.state == runtime::GuestThreadState64::terminated &&
                      info.exitCode == 17U,
                  "preserves first worker state and captures its exit code");
     step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == second &&
                      scheduler.getThreadInfo(second, info, error) &&
-                     info.state == runtime::runtime::GuestThreadState64::terminated &&
+                     info.state == runtime::GuestThreadState64::terminated &&
                      info.exitCode == 34U,
                  "preserves second worker state and captures its exit code");
     ok &= expect(scheduler.currentThreadId() == 77U && switches.size() >= 8U,
@@ -103,7 +103,7 @@ int main() {
                  "closes a live worker handle without terminating the worker");
     step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == closedWhileRunning &&
-                     step.state == runtime::runtime::GuestThreadState64::terminated &&
+                     step.state == runtime::GuestThreadState64::terminated &&
                      memory.mappedBytes() < mappedWithThird,
                  "continues a closed-handle worker and releases its stack on exit");
     std::uint32_t waiter = 0U, target = 0U;
