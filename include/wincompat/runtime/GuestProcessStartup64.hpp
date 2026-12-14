@@ -1,0 +1,60 @@
+#pragma once
+
+#include "wincompat/runtime/GuestProcessBootstrap64.hpp"
+#include "wincompat/runtime/GuestDllMainRunner64.hpp"
+#include "wincompat/runtime/GuestTlsCallbackRunner64.hpp"
+#include "wincompat/runtime/GuestTlsStorage64.hpp"
+
+#include <cstdint>
+#include <mutex>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace wincompat::runtime {
+
+enum class GuestProcessStartupState64 {
+    uninitialized,
+    initializing,
+    ready,
+    failed
+};
+
+struct GuestProcessStartupResult64 {
+    bool success{false};
+    std::size_t dllsInitialized{0U};
+    std::size_t callbacksExecuted{0U};
+    std::uint64_t tlsVectorBase{0U};
+    std::vector<std::uint64_t> tlsBlockBases;
+    cpu::CpuState64 initialState;
+    std::string failedModule;
+    std::string error;
+};
+
+// Runs DLL process attach in dependency-first order, then primary EXE TLS
+// callbacks. The EXE is included in the same static TLS index/vector layout
+// but never receives DllMain. On success initialState is ready for EXE entry.
+class GuestProcessStartup64 {
+public:
+    [[nodiscard]] GuestProcessStartupResult64 initialize(
+        cpu::Memory64& memory,
+        const GuestProcessBootstrapResult64& bootstrap,
+        std::span<const GuestLoadedModuleInfo64> dependencyFirstDlls,
+        const GuestLoadedModuleInfo64& executable,
+        std::uint64_t tlsMinimumAddress,
+        std::uint64_t tlsMaximumAddressExclusive,
+        std::span<const GuestCodeRegion64> codeRegions,
+        const GuestApiDispatcher64& dispatcher,
+        std::uint64_t invocationStackBase,
+        std::uint64_t invocationStackSize,
+        std::uint64_t invocationExitAddress,
+        std::uint64_t instructionLimit = 100000U);
+
+    [[nodiscard]] GuestProcessStartupState64 state() const;
+
+private:
+    mutable std::mutex mutex_;
+    GuestProcessStartupState64 state_{GuestProcessStartupState64::uninitialized};
+};
+
+} // namespace wincompat::runtime
