@@ -48,7 +48,7 @@ int main() {
     runtime::GuestApiDispatcher64 dispatcher;
     ok &= expect(dispatcher.registerHandler(
                      apiThunk,
-                     [&observedImages, &argumentsValid, &stackAbiValid, tebBase](
+                     [&observedImages, &argumentsValid, &stackAbiValid](
                          cpu::CpuState64& state, cpu::Memory64& memory) {
                          const auto rcx = state.registers[
                              cpu::registerIndex(cpu::Register64::rcx)];
