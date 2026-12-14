@@ -69,10 +69,19 @@ int main() {
                      adapter.tebForThread(handle) == 0U &&
                      !memory.canRead(teb, 1U),
                  "releases per-thread TEB after detach");
+    std::uint32_t pendingHandle = 0U;
+    ok &= expect(scheduler.createThread(codeBase, 0U, pendingHandle, error),
+                 "creates a worker that remains live during scheduler shutdown");
+    const auto pendingTeb = adapter.tebForThread(pendingHandle);
+    ok &= expect(pendingTeb != 0U && adapter.attachedThreadCount() == 1U,
+                 "attaches TEB/TLS for the pending worker");
     std::string shutdownError;
     ok &= expect(scheduler.shutdown(shutdownError) &&
-                     adapter.attachedThreadCount() == 0U,
+                     adapter.attachedThreadCount() == 0U &&
+                     !memory.canRead(pendingTeb, 1U),
                  "scheduler shutdown detaches live workers before releasing stacks");
+    ok &= expect(!scheduler.createThread(codeBase, 0U, pendingHandle, error),
+                 "rejects worker creation after scheduler shutdown");
     ok &= expect(adapter.shutdown(shutdownError),
                  "adapter shutdown succeeds after scheduler lifecycle cleanup");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
