@@ -493,21 +493,37 @@ int main() {
         const bool dynamicLoaded = dynamicManager.loadLibrary(
             "C:/dynamic/root.dll", dynamicHandle, dynamicError);
         const auto dynamicModules = dynamicManager.snapshotLoadedModules();
+        if (!dynamicLoaded) {
+            std::cerr << "Dynamic DLL load error: " << dynamicError << '\\n';
+        }
         ok &= expect(dynamicLoaded && dynamicModules.size() == 2U,
                      "loads a dynamic DLL and records its dependency");
-        ok &= expect(!dynamicManager.unloadLibrary(
-                         "child.dll", dynamicError) &&
+        const bool childUnloadBlocked =
+            !dynamicManager.unloadLibrary("child.dll", dynamicError);
+        if (!childUnloadBlocked) {
+            std::cerr << "Unexpected child unload success; error: "
+                      << dynamicError << '\\n';
+        }
+        ok &= expect(childUnloadBlocked &&
                          dynamicManager.loadedModuleCount() == 2U &&
                          dynamicRegistry.hasModule("child.dll"),
                      "refuses to unload a DLL while another loaded module depends on it");
-        ok &= expect(dynamicManager.unloadLibrary(
-                         "root.dll", dynamicError) &&
+        const bool rootUnloaded = dynamicManager.unloadLibrary(
+            "root.dll", dynamicError);
+        if (!rootUnloaded) {
+            std::cerr << "Root DLL unload error: " << dynamicError << '\\n';
+        }
+        ok &= expect(rootUnloaded &&
                          dynamicManager.loadedModuleCount() == 1U &&
                          !dynamicRegistry.hasModule("root.dll") &&
                          !dynamicMemory.canRead(dynamicModules[0U].imageBase + 0x1000U, 1U),
                      "unloads an unreferenced importer and releases its image/export namespace");
-        ok &= expect(dynamicManager.unloadLibrary(
-                         "C:/dynamic/child.dll", dynamicError) &&
+        const bool childUnloaded = dynamicManager.unloadLibrary(
+            "C:/dynamic/child.dll", dynamicError);
+        if (!childUnloaded) {
+            std::cerr << "Child DLL unload error: " << dynamicError << '\\n';
+        }
+        ok &= expect(childUnloaded &&
                          dynamicManager.loadedModuleCount() == 0U &&
                          dynamicRegistry.moduleCount() == 0U &&
                          !dynamicMemory.canRead(dynamicModules[1U].imageBase + 0x1000U, 1U),
