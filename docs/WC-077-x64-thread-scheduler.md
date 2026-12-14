@@ -280,3 +280,9 @@ The Win32 API environment stores LastError state by guest thread ID rather than 
 The scheduler exposes a context-change callback containing the selected thread ID and that worker's saved GS base. Thread API registration uses it to select the thread ID and bind a worker TEB's GS:[0x68] slot. A zero GS base denotes the primary thread, whose bootstrap TEB slot must be bound by process startup before guest API calls. Repeated switches to an already-bound worker preserve guest writes instead of reinitializing LastErrorValue.
 
 Tests cover independent LastError values across thread-ID switches and verify that scheduler context notifications carry each worker's GS base and restore a zero worker GS base for the primary thread.
+
+### Transactional x64 thread API registration
+
+Thread API installation now treats dispatcher handlers, `kernel32.dll`/`kernelbase.dll` export entries, and the executable thunk mapping as one registration transaction. If a registration step fails, only entries added by that attempt are removed; pre-existing exports/modules are preserved, and newly-created modules are removed only when empty. Dispatcher rollback removes normal, yield, and thread-exit handler state for the target thunk. The scheduler's thread-context callback is installed only after all API registrations succeed.
+
+Focused tests cover address-checked function/ordinal removal, empty-module cleanup, and removal of each dispatcher handler kind. The allocation-failure rollback path is guarded in the registrar, although deterministic allocator-failure injection is not yet available in this test suite.
