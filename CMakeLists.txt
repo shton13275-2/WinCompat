@@ -60,6 +60,7 @@ add_library(wincompat_core
     src/runtime/Win32SyncObjects.cpp
     src/runtime/Win32Api.cpp
     src/runtime/Win32Api64.cpp
+    src/runtime/Win32ModuleApi64.cpp
     src/runtime/Win32MemoryApi.cpp
     src/runtime/Win32FileApi.cpp
     src/runtime/Win32ModuleApi.cpp
