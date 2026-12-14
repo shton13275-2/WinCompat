@@ -28,6 +28,18 @@ bool GuestApiDispatcher64::registerHandler(
     return handlers_.emplace(guestAddress, std::move(handler)).second;
 }
 
+bool GuestApiDispatcher64::registerThreadExitHandler(
+    std::uint64_t guestAddress, GuestApiHandler64 handler) {
+    if (!registerHandler(guestAddress, std::move(handler))) return false;
+    try {
+        threadExitHandlers_.insert(guestAddress);
+    } catch (...) {
+        handlers_.erase(guestAddress);
+        return false;
+    }
+    return true;
+}
+
 bool GuestApiDispatcher64::hasHandler(
     std::uint64_t guestAddress) const noexcept {
     return handlers_.find(guestAddress) != handlers_.end();
@@ -69,6 +81,13 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
         state.registers[cpu::registerIndex(cpu::Register64::rsp)] !=
             stackPointer) {
         return {false, "x64 API handler changed RIP or RSP unexpectedly"};
+    }
+    if (threadExitHandlers_.contains(guestAddress)) {
+        if (exitAddress == 0U) {
+            return {false, "Thread-exit API requires a scheduler exit address"};
+        }
+        state.rip = exitAddress;
+        return {true, {}};
     }
     if (stackPointer > std::numeric_limits<std::uint64_t>::max() - 8U) {
         return {false, "x64 API return stack pointer overflows"};
