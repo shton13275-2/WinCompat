@@ -109,7 +109,7 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
                     cleanup();
                     return fail("A TLS callback target is not executable in guest memory");
                 }
-                result.callbacks.push_back({module.baseName, callbackAddress});
+                result.callbacks.push_back({module.baseName, module.imageBase, callbackAddress});
             }
         } catch (...) {
             cleanup();
