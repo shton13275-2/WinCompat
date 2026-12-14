@@ -1,20 +1,6 @@
 #include "wincompat/runtime/GuestDllInitialization64.hpp"
 
-#include <algorithm>
-#include <utility>
-
 namespace wincompat::runtime {
-namespace {
-
-GuestDllInitializationResult64 failure(
-    const std::string& module, const std::string& message) {
-    GuestDllInitializationResult64 result{};
-    result.failedModule = module;
-    result.error = message;
-    return result;
-}
-
-} // namespace
 
 GuestDllInitializationResult64
 GuestDllInitialization64::initializeProcessAttach(
