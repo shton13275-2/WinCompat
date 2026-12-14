@@ -44,6 +44,10 @@ public:
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
     [[nodiscard]] std::vector<GuestLoadedModuleInfo64>
     snapshotLoadedModules() const;
+    // Returns a deterministic dependency-first order. Cycles are handled by
+    // visiting each module once; this does not execute module entry points.
+    [[nodiscard]] std::vector<GuestLoadedModuleInfo64>
+    snapshotInitializationOrder() const;
 
 private:
     struct LoadedModule {
@@ -51,6 +55,7 @@ private:
         pe::LoadedImage64 image;
         pe::ImageMetadata metadata;
         std::vector<std::uint8_t> file;
+        std::vector<std::string> dependencies;
         bool loading{true};
     };
 
