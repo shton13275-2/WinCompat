@@ -2,6 +2,7 @@
 
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 
+#include <algorithm>
 #include <array>
 #include <limits>
 
@@ -64,6 +65,7 @@ bool GuestPebLoaderLists64::initialize(
     memory_ = &memory;
     base_ = loaderDataBase;
     slots_.assign(kCapacity, Slot{});
+    loadOrder_.clear();
     for (const auto& module : modules) {
         if (module.imageBase == 0U ||
             !insert(module, error)) {
@@ -124,10 +126,10 @@ bool GuestPebLoaderLists64::rebuildLists() {
         kGuestLdrEntry64InInitializationOrderLinksOffset};
     for (std::size_t list = 0U; list < heads.size(); ++list) {
         std::vector<std::uint64_t> links;
-        for (std::size_t index = 0U; index < slots_.size(); ++index) {
-            if (slots_[index].active) {
-                links.push_back(entryAddress(index) + offsets[list]);
-            }
+        links.reserve(loadOrder_.size());
+        for (const auto index : loadOrder_) {
+            if (index >= slots_.size() || !slots_[index].active) return false;
+            links.push_back(entryAddress(index) + offsets[list]);
         }
         const auto first = links.empty() ? heads[list] : links.front();
         const auto last = links.empty() ? heads[list] : links.back();
@@ -165,9 +167,11 @@ bool GuestPebLoaderLists64::insert(
                 error = "Guest PEB loader module name or entry does not fit";
                 return false;
             }
+            loadOrder_.push_back(index);
             slots_[index] = Slot{true, module};
             if (!rebuildLists()) {
                 slots_[index] = Slot{};
+                loadOrder_.pop_back();
                 (void)rebuildLists();
                 error = "Could not link guest PEB loader entry";
                 return false;
@@ -189,9 +193,22 @@ bool GuestPebLoaderLists64::remove(
     for (auto& slot : slots_) {
         if (slot.active && slot.module.imageBase == imageBase) {
             const auto previous = slot;
+            const auto position = static_cast<std::size_t>(
+                std::distance(slots_.begin(), &slot));
+            const auto orderPosition = std::find(
+                loadOrder_.begin(), loadOrder_.end(), position);
+            if (orderPosition == loadOrder_.end()) {
+                error = "Guest PEB loader slot is missing from load order";
+                return false;
+            }
+            const auto savedOrderPosition = static_cast<std::size_t>(
+                std::distance(loadOrder_.begin(), orderPosition));
+            loadOrder_.erase(orderPosition);
             slot = Slot{};
             if (!rebuildLists()) {
                 slot = previous;
+                loadOrder_.insert(loadOrder_.begin() +
+                    static_cast<std::ptrdiff_t>(savedOrderPosition), position);
                 (void)rebuildLists();
                 error = "Could not unlink guest PEB loader entry";
                 return false;
@@ -204,9 +221,7 @@ bool GuestPebLoaderLists64::remove(
 }
 
 std::size_t GuestPebLoaderLists64::size() const noexcept {
-    std::size_t count = 0U;
-    for (const auto& slot : slots_) if (slot.active) ++count;
-    return count;
+    return loadOrder_.size();
 }
 
 } // namespace wincompat::runtime

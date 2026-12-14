@@ -49,6 +49,7 @@ private:
     cpu::Memory64* memory_{nullptr};
     std::uint64_t base_{0U};
     std::vector<Slot> slots_;
+    std::vector<std::size_t> loadOrder_;
 };
 
 } // namespace wincompat::runtime
