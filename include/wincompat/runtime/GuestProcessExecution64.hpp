@@ -79,6 +79,8 @@ struct GuestProcessCoordinatorStep64 {
     bool ranPrimary{false};
     bool ranWorker{false};
     bool primaryBlocked{false};
+    bool deadlocked{false};
+    std::string error;
     GuestProcessExecutionStep64 primary;
     GuestThreadStep64 worker;
 };
