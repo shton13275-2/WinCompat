@@ -16,26 +16,28 @@ registered API thunks.
 
 ## Required behavior
 
-1. Preserve a stable snapshot of loaded modules and their entry-point metadata.
+1. Preserve a stable snapshot of loaded modules, entry-point metadata, and validated PE32+ TLS directory/callback metadata.
 2. Initialize dependencies before importers. The current recursive loader
    inserts a parent before descending into dependencies, so initialization
    order must be derived explicitly rather than assuming vector order.
 3. Skip modules whose entry-point RVA is zero.
-4. Invoke each nonzero DLL entry point using the Windows x64 ABI:
+4. For each module with static TLS, initialize its thread TLS block and publish the complete TEB TLS vector before invoking any callback.
+5. Execute TLS callbacks in PE order with DLL_PROCESS_ATTACH before that module's DllMain; do not execute DllMain when TLS setup or a callback fails.
+6. Invoke each nonzero DLL entry point using the Windows x64 ABI:
    - RCX = DLL image base
    - RDX = DLL_PROCESS_ATTACH (1)
    - R8 = reserved pointer (0 for process attach)
    - guest stack has a return address and at least 32 bytes of shadow space
    - entry RSP obeys the Windows x64 16-byte alignment convention
-5. Route calls through the bounded multi-region executor and registered API
+7. Route calls through the bounded multi-region executor and registered API
    dispatcher; do not call guest addresses as host function pointers.
-6. Treat a FALSE return from DllMain as initialization failure.
-7. On failure, stop initialization and report the failing module. Do not claim
+8. Treat a FALSE return from DllMain as initialization failure.
+9. On failure, stop initialization and report the failing module. Do not claim
    that rolling back already-run guest side effects is possible. Keep mapped
    module cleanup and registry rollback behavior explicit.
-8. Track per-module initialization state to prevent duplicate
+10. Track per-module initialization state to prevent duplicate
    DLL_PROCESS_ATTACH notifications.
-9. Reject re-entrant or concurrent initialization until a defined loader-lock
+11. Reject re-entrant or concurrent initialization until a defined loader-lock
    model exists.
 
 ## Ordering and cycles
@@ -63,11 +65,13 @@ cycle. Document this bounded cycle policy and test it.
 
 ## Follow-up boundaries
 
-TLS callbacks must run before DLL entry points according to loader semantics;
-that ordering is deliberately a separate follow-up unless the PE32+ TLS
-initialization path is integrated in this milestone. Thread attach/detach,
-DLL_PROCESS_DETACH, dynamic LoadLibrary from inside DllMain, loader-lock
-semantics, and complete PEB loader lists are also out of scope.
+The module manager now retains validated TLS directory metadata and
+callback RVAs, but it does not yet allocate per-module TLS blocks, publish the
+complete TLS vector, or execute callbacks. Therefore DllMain invocation must
+remain blocked until those operations and their ordering are implemented and
+tested. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
+inside DllMain, loader-lock semantics, and complete PEB loader lists remain
+out of scope.
 
 ## Acceptance
 
