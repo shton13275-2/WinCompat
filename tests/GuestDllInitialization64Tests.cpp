@@ -73,7 +73,9 @@ int main() {
                          cpu::CpuState64& state, cpu::Memory64&) {
                          initializedImages.push_back(state.registers[
                              cpu::registerIndex(cpu::Register64::rcx)]);
-                         if (initializedImages.size() == 1U) {
+                         if (initializedImages.size() == 1U &&
+                             coordinator.state() ==
+                                 runtime::GuestDllInitializationState64::initializing) {
                              const auto nested = coordinator.initializeProcessAttach(
                                  memory, modules, tebBase, 0U, {},
                                  regions, dispatcher, stackBase, 0x1000U,
