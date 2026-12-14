@@ -14,7 +14,7 @@ int main() {
     runtime::GuestPebLoaderLists64 lists;
     std::string error;
     const std::vector<runtime::GuestPebLoaderModule64> initial{
-        {u"C:\\app\\main.exe", u"main.exe", 0x140000000ULL, 0x140001000ULL, 0x2000U},
+        {u"C:\\app\\main.exe", u"main.exe", 0x140000000ULL, 0x140001000ULL, 0x2000U, false},
         {u"C:\\app\\first.dll", u"first.dll", 0x180000000ULL, 0x180001000ULL, 0x2000U}};
     ok = ok && lists.initialize(memory, base, initial, error);
     const auto head = base + runtime::kGuestPebLdrData64InLoadOrderOffset;
@@ -22,6 +22,14 @@ int main() {
     ok = ok && memory.read64(head, first) && memory.read64(head + 8U, last) &&
         first != head && last != head && memory.read64(first, next) &&
         next == last && memory.read64(last + 8U, back) && back == first;
+    const auto initHead = base + runtime::kGuestPebLdrData64InInitializationOrderOffset;
+    std::uint64_t initFirst = 0U, initLast = 0U;
+    ok = ok && memory.read64(initHead, initFirst) &&
+        memory.read64(initHead + 8U, initLast) &&
+        initFirst == first + runtime::kGuestLdrEntry64MinimumSize +
+            runtime::kGuestLdrEntry64InInitializationOrderLinksOffset &&
+        initLast == initFirst &&
+        memory.read64(base + runtime::kGuestPebLdrData64LengthOffset, back) == false;
     const runtime::GuestPebLoaderModule64 second{
         u"C:\\app\\second.dll", u"second.dll",
         0x190000000ULL, 0x190001000ULL, 0x3000U};
