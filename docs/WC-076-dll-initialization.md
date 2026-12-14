@@ -164,7 +164,10 @@ The TLS callback and DllMain runners accept an explicit loader notification
 reason. This allows the process host to issue `DLL_PROCESS_DETACH` (reason 0)
 before calling `releaseGuestProcessTls64`. DllMain's FALSE return is treated
 as a failure only for `DLL_PROCESS_ATTACH`; return values for detach
-notifications are ignored. The runners do not yet choose module detach order
-or coordinate notifications across the complete process. The host must provide
-the correct reverse initialization order; a dedicated process-detach
-coordinator remains follow-up work.
+notifications are ignored. GuestProcessTeardown64 now coordinates these notifications: it runs the
+primary EXE's TLS callbacks first, then walks DLLs in reverse dependency
+initialization order, running each DLL's TLS callbacks before its DllMain.
+It releases process TLS storage only after all notifications succeed. A
+partial failure is latched to prevent repeating already-executed guest
+notifications; the host may still explicitly release the retained TLS
+mappings if it chooses not to continue teardown.
