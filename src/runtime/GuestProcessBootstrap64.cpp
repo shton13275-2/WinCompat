@@ -307,10 +307,10 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64MaximumLengthOffset,
                        static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
-        memory.write32(options.processParametersBase +
+        writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64LengthOffset,
                        static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
-        memory.write32(options.processParametersBase +
+        writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64FlagsOffset, 1U) &&
         writeUnicodeString64(memory, options.processParametersBase +
                                  kGuestProcessParameters64CurrentDirectoryOffset,
