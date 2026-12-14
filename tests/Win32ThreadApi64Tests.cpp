@@ -101,7 +101,7 @@ int main() {
         resolve(registry, "GetExitCodeThread"), state, memory, exitAddress);
     std::uint32_t exitCode = 0U;
     ok &= expect(query.success && get(state, cpu::Register64::rax) == 1U &&
-                     memory.read32(output, exitCode) &&
+                     read32(memory, output, exitCode) &&
                      exitCode == kGuestThreadStillActive64,
                  "GetExitCodeThread reports STILL_ACTIVE before execution");
 
@@ -119,7 +119,7 @@ int main() {
     const auto completed = dispatcher.dispatch(
         resolve(registry, "GetExitCodeThread"), state, memory, exitAddress);
     exitCode = 99U;
-    ok &= expect(completed.success && memory.read32(output, exitCode) &&
+    ok &= expect(completed.success && read32(memory, output, exitCode) &&
                      exitCode == 0U,
                  "GetExitCodeThread returns the completed worker exit code");
 
