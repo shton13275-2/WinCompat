@@ -1,0 +1,98 @@
+# WC-077: x64 guest thread scheduler integration
+
+## Goal
+
+Connect the WC-076 per-thread x64 TLS lifecycle to a bounded cooperative
+scheduler. The scheduler is responsible for guest CPU contexts and scheduling
+policy; it must not pretend to provide preemptive host-thread concurrency.
+
+## Existing foundations
+
+- `CpuState64` stores the 16 general-purpose registers, RIP/RFLAGS, and FS/GS
+  bases.
+- `Memory64` provides bounded guest mappings and permission-checked access.
+- `run64WithApiDispatch` executes across registered executable regions and
+  dispatches explicit API thunks.
+- `GuestProcessStartup64` produces the primary thread's initialized CPU state,
+  TEB address, TLS vector, and process-wide module layout.
+- `GuestThreadTls64` owns one thread's independent static TLS blocks/vector
+  and provides attach/detach notifications.
+
+The existing `GuestThreadScheduler32` is a behavioral reference only. Its
+32-bit CPU state, stack, TEB, and API types must not leak into the x64 design.
+
+## Phase 1: scheduler core
+
+Introduce `GuestThreadScheduler64` with:
+
+- A primary-thread registration path that adopts the CPU state and stack
+  produced by process startup without taking ownership of process-wide TLS.
+- Bounded child-thread creation with a private guest stack, initial RIP,
+  Windows x64 argument register (RCX), and a synthetic thread-return
+  continuation.
+- Per-thread CPU state, stack mapping ownership, ID, lifecycle state, exit
+  code, and instruction accounting.
+- Deterministic round-robin scheduling with a per-quantum instruction limit
+  and a process-wide instruction budget.
+- Explicit stop/failure reporting for unsupported instructions, invalid
+  control flow, API-dispatch failure, and budget exhaustion.
+- Safe cleanup of a child stack after termination; no release of process-owned
+  mappings.
+
+## Phase 2: TEB and TLS lifecycle integration
+
+The scheduler must accept a host-supplied thread lifecycle adapter rather than
+hard-code process layout policy. For each child thread:
+
+1. Allocate and initialize that thread's TEB, including stack bounds,
+   ClientId, self pointer, PEB pointer, and GS base.
+2. Construct one `GuestThreadTls64` using the process-wide module layout.
+3. Run TLS callbacks and DLL_THREAD_ATTACH before making the thread runnable.
+4. On exit, run EXE TLS callbacks and DLL_THREAD_DETACH/DllMain notifications
+   in the WC-076-defined reverse order before releasing TLS mappings and TEB.
+5. If guest notifications fail, latch the thread as failed and expose explicit
+   forced cleanup; never replay callbacks automatically.
+
+The primary thread remains owned by the process runner. Scheduler teardown
+must not issue duplicate process detach notifications or free its process TLS.
+
+## Phase 3: Win32 API integration
+
+Only after the scheduler lifecycle is stable, add x64 implementations for
+CreateThread, ExitThread, GetCurrentThreadId, GetExitCodeThread,
+WaitForSingleObject, and CloseHandle. Keep API semantics explicitly bounded:
+no suspended starts, security attributes, APC delivery, or preemptive
+concurrency unless separately implemented and tested.
+
+## Invariants
+
+- Every guest thread has a unique TEB, stack, CPU context, and TLS vector.
+- All threads share process-wide static TLS indices, but never share a
+  thread's TLS blocks or vector.
+- GS base always refers to the currently executing thread's TEB.
+- A thread is not runnable until TEB and TLS attach setup succeeds.
+- Thread detach notifications run at most once, even after partial failure.
+- A thread's mappings are released only by the owner that allocated them.
+- Guest code is executed only by the bounded interpreter and API dispatcher.
+- Every scheduling path consumes a bounded instruction budget.
+
+## Tests
+
+- Primary-thread registration preserves the startup RIP/RSP and GS base.
+- Child threads receive distinct stacks, CPU contexts, TEBs, and TLS vectors.
+- Round-robin order is deterministic and each quantum respects its budget.
+- API calls and cross-region control flow work from child contexts.
+- A child return/ExitThread terminates only that child.
+- Attach failure prevents the child from becoming runnable and cleans up
+  without replaying guest callbacks.
+- Detach failure is latched; forced cleanup releases only child-owned mappings.
+- Two simultaneously live threads cannot observe each other's static TLS.
+- Invalid start addresses, stack exhaustion, duplicate IDs, and instruction
+  budget exhaustion fail closed.
+- Full Ubuntu/macOS CI passes before the PR is marked ready.
+
+## Explicit non-goals
+
+This milestone does not implement Windows kernel scheduling, host threads,
+preemptive execution, loader-lock semantics, dynamic LoadLibrary re-entry from
+DllMain, APCs, fibers, or complete Windows thread-object semantics.
