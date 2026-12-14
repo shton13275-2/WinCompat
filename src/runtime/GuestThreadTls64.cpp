@@ -325,6 +325,18 @@ GuestThreadTlsResult64 GuestThreadTls64::detach(
     return result;
 }
 
+bool GuestThreadTls64::releaseAfterFailure(cpu::Memory64& memory) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ != GuestThreadTlsState64::failed || !storage_.success) {
+        return false;
+    }
+    if (!releaseGuestProcessTls64(memory, storage_)) {
+        return false;
+    }
+    state_ = GuestThreadTlsState64::detached;
+    return true;
+}
+
 GuestThreadTlsState64 GuestThreadTls64::state() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return state_;
