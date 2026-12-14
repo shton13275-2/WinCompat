@@ -8,7 +8,7 @@ namespace wincompat::runtime {
 GuestTlsBlockResult64 initializeGuestTlsBlock64(
     cpu::Memory64& memory, std::uint64_t imageBase,
     const pe::TlsDirectory64& tls, std::uint64_t blockBase,
-    std::uint32_t moduleTlsIndex) {
+    std::uint32_t moduleTlsIndex, bool storagePreReserved) {
     const auto fail=[](const char* message) {
         GuestTlsBlockResult64 result{}; result.error=message; return result;
     };
@@ -30,18 +30,20 @@ GuestTlsBlockResult64 initializeGuestTlsBlock64(
         !memory.canWrite(indexAddress,sizeof(std::uint32_t))) {
         return fail("The guest TLS template or index slot is not accessible");
     }
-    // The process-startup allocator may already have reserved this block.
-    // Reuse a fully writable reservation; otherwise create and own a mapping.
-    const bool ownsMapping = !memory.canWrite(blockBase,
-        static_cast<std::size_t>(allocationSize));
-    if (ownsMapping &&
-        !memory.map(blockBase,allocationSize,
-                    cpu::MemoryPermissions64{true,true,false})) {
+    if (storagePreReserved) {
+        if (!memory.canWrite(blockBase,
+                             static_cast<std::size_t>(allocationSize))) {
+            return fail("The pre-reserved guest TLS block is not writable");
+        }
+    } else if (!memory.map(
+                   blockBase, allocationSize,
+                   cpu::MemoryPermissions64{true, true, false})) {
         return fail("Could not reserve the guest thread TLS block");
     }
-    const auto rollback=[&memory,blockBase,allocationSize,ownsMapping]() {
-        if (ownsMapping) {
-            static_cast<void>(memory.unmap(blockBase,allocationSize));
+    const auto rollback = [&memory, blockBase, allocationSize,
+                           storagePreReserved]() {
+        if (!storagePreReserved) {
+            static_cast<void>(memory.unmap(blockBase, allocationSize));
         }
     };
     if (tls.rawDataSize!=0U) {
