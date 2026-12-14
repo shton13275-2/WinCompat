@@ -1,10 +1,10 @@
 #include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <span>
 #include <vector>
 
 int main() {
@@ -25,15 +25,16 @@ int main() {
         next == last && memory.read64(last + 8U, back) && back == first;
     const auto initHead = base + runtime::kGuestPebLdrData64InInitializationOrderOffset;
     std::uint64_t initFirst = 0U, initLast = 0U;
+    std::array<std::uint8_t, 4U> loaderLength{};
     ok = ok && memory.read64(initHead, initFirst) &&
         memory.read64(initHead + 8U, initLast) &&
         initFirst == first + runtime::kGuestLdrEntry64MinimumSize +
             runtime::kGuestLdrEntry64InInitializationOrderLinksOffset &&
         initLast == initFirst &&
         memory.readBytes(base + runtime::kGuestPebLdrData64LengthOffset,
-            std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(&back), 4U)) &&
-        static_cast<std::uint32_t>(back & 0xFFFFFFFFU) ==
-            runtime::kGuestPebLdrData64MinimumSize;
+                         loaderLength) &&
+        loaderLength[0U] == 0x58U && loaderLength[1U] == 0U &&
+        loaderLength[2U] == 0U && loaderLength[3U] == 0U;
     const runtime::GuestPebLoaderModule64 second{
         u"C:\\app\\second.dll", u"second.dll",
         0x190000000ULL, 0x190001000ULL, 0x3000U};
