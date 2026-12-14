@@ -237,6 +237,33 @@ int main() {
                      "shuts down scheduler after coordinator deadlock");
     }
 
+    // Process shutdown while primary is parked must terminate scheduler
+    // workers, clear the wait dependency, and make future quanta inert.
+    {
+        runtime::GuestThreadScheduler64 shutdownScheduler(
+            memory, dispatcher, regions, exitAddress, 1U, 0x4000U,
+            0x70070000ULL);
+        std::uint32_t target = 0U, createError = 0U;
+        ok &= expect(shutdownScheduler.createThread(
+                         codeBase, 0U, target, createError) &&
+                         shutdownScheduler.blockPrimaryThreadOn(target) ==
+                             runtime::GuestThreadWaitResult64::blocked,
+                     "parks primary on a live worker before coordinator shutdown");
+        runtime::GuestProcessExecutionSession64 shutdownPrimary(startup);
+        runtime::GuestProcessThreadCoordinator64 shutdownCoordinator(
+            shutdownPrimary, shutdownScheduler, memory, regions,
+            dispatcher, exitAddress);
+        std::string shutdownError;
+        ok &= expect(shutdownCoordinator.shutdown(shutdownError) &&
+                         !shutdownScheduler.primaryThreadBlocked(),
+                     "coordinator shutdown cancels primary wait and shuts workers down");
+        const auto afterShutdown = shutdownCoordinator.runNextQuantum(1U);
+        ok &= expect(!afterShutdown.ranPrimary && !afterShutdown.ranWorker &&
+                         afterShutdown.primary.state ==
+                             runtime::GuestProcessExecutionState64::failed,
+                     "coordinator refuses to resume guest execution after shutdown");
+    }
+
     const auto invalid = runtime::executeGuestProcess64(
         memory, runtime::GuestProcessStartupResult64{}, regions,
         dispatcher, exitAddress, 100U);
