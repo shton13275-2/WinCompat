@@ -40,13 +40,17 @@ GuestDllInitialization64::initializeProcessAttach(
         state_ = GuestDllInitializationState64::initializing;
     }
 
-    const auto failAndLatch = [this](const std::string& module,
-                                     const std::string& message) {
+    GuestDllInitializationResult64 result{};
+    const auto failAndLatch = [this, &result](const std::string& module,
+                                             const std::string& message) {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             state_ = GuestDllInitializationState64::failed;
         }
-        return failure(module, message);
+        result.success = false;
+        result.failedModule = module;
+        result.error = message;
+        return result;
     };
 
     if (dependencyFirstModules.empty()) {
@@ -73,7 +77,6 @@ GuestDllInitialization64::initializeProcessAttach(
             ? "Static TLS initialization failed" : tls.error);
     }
 
-    GuestDllInitializationResult64 result{};
     result.tlsBlockBases = tls.blockBases;
     result.tlsVectorBase = tls.vectorBase;
 
