@@ -85,6 +85,21 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
         try { oldIndices.emplace_back(indexAddress, previousIndex); }
         catch (...) { cleanup(); return fail("Could not record a module TLS index"); }
 
+        const auto rawSize = static_cast<std::uint64_t>(
+            module.tlsDirectory.rawDataSize);
+        const auto zeroFillSize = static_cast<std::uint64_t>(
+            module.tlsDirectory.zeroFillSize);
+        if (rawSize > std::numeric_limits<std::uint64_t>::max() -
+                          zeroFillSize) {
+            cleanup();
+            return fail("A module TLS block size overflows");
+        }
+        const auto blockSize = rawSize + zeroFillSize == 0U
+            ? 1U : rawSize + zeroFillSize;
+        const bool blockWasReserved = blockSize <=
+                std::numeric_limits<std::size_t>::max() &&
+            memory.canWrite(blockBases[tlsIndex],
+                            static_cast<std::size_t>(blockSize));
         const auto block = initializeGuestTlsBlock64(
             memory, module.imageBase, module.tlsDirectory,
             blockBases[tlsIndex], static_cast<std::uint32_t>(tlsIndex));
@@ -95,7 +110,9 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
             return failed;
         }
         try {
-            allocations.push_back({block.base, block.size});
+            if (!blockWasReserved) {
+                allocations.push_back({block.base, block.size});
+            }
             result.blockBases.push_back(block.base);
             vectorEntries.push_back(block.base);
             for (const auto callbackRva : module.tlsDirectory.callbackRvas) {
