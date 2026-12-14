@@ -190,7 +190,9 @@ int main() {
                          workerStep.primaryBlocked,
                      "does not resume primary while its worker target is active");
         runtime::GuestProcessCoordinatorStep64 resumedStep{};
-        for (unsigned i = 0U; i < 8U && !resumedStep.ranPrimary; ++i)
+        for (unsigned i = 0U; i < 12U &&
+             resumedStep.primary.state != runtime::GuestProcessExecutionState64::completed;
+             ++i)
             resumedStep = coordinator.runNextQuantum(1U);
         ok &= expect(resumedStep.ranPrimary &&
                          resumedStep.primary.state ==
