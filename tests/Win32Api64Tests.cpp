@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -44,7 +45,7 @@ int main() {
                  "maps a guest stack for API dispatch");
     ok &= expect(memory.map(kTebBase, 0x1000U,
                             cpu::MemoryPermissions64{true, true, false}) &&
-                     environment.bindThreadLastErrorSlot(memory, kTebBase + 0x68U),
+                     environment.bindThreadTebLastErrorSlot(memory, kTebBase),
                  "binds the API environment to the current thread's TEB LastErrorValue");
     const auto installed = runtime::registerCoreWin32Apis64(
         registry, dispatcher, memory, environment, kThunkBase);
@@ -96,9 +97,13 @@ int main() {
     constexpr std::uint64_t kSecondTebBase = 0x0000000073000000ULL;
     ok &= expect(memory.map(kSecondTebBase, 0x1000U,
                             cpu::MemoryPermissions64{true, true, false}) &&
-                     environment.bindThreadLastErrorSlot(
-                         99U, memory, kSecondTebBase + 0x68U),
+                     environment.bindThreadTebLastErrorSlot(
+                         99U, memory, kSecondTebBase),
                  "binds an independent LastErrorValue slot for another thread");
+    ok &= expect(!environment.bindThreadTebLastErrorSlot(
+                         100U, memory,
+                         std::numeric_limits<std::uint64_t>::max() - 0x20U),
+                 "rejects a TEB base whose LastErrorValue address would overflow");
     environment.setThreadId(99U);
     environment.setLastError(789U);
     ok &= expect(environment.lastError() == 789U,
