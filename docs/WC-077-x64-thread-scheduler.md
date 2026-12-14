@@ -272,3 +272,11 @@ Worker and primary waits now record absolute deadlines derived from the current 
 Target completion observed before a time-advance operation wins with `WAIT_OBJECT_0`; otherwise the deadline processor publishes `WAIT_TIMEOUT`. The process coordinator consumes the primary wait's stored result rather than assuming every wake means object completion.
 
 Timeout progression remains under explicit runner control. The scheduler exposes the earliest pending finite deadline through `nextWaitDeadlineMilliseconds`; when primary is parked and no worker is runnable, the coordinator reports `waitingForVirtualTime` and that deadline instead of misclassifying the state as deadlock. A genuine deadlock is reported only when no worker is runnable and no finite wait deadline can make progress. Until a production runner chooses and documents its guest-time advancement policy, finite waits are deterministic but do not pretend to measure elapsed host milliseconds.
+
+### Per-thread Win32 LastError integration
+
+The Win32 API environment stores LastError state by guest thread ID rather than in one process-wide slot. Each entry can bind to that thread's TEB LastErrorValue field at offset 0x68. The legacy bind overload associates the supplied slot with the environment's current thread; the thread-aware overload allows a worker slot to be registered explicitly.
+
+The scheduler exposes a context-change callback containing the selected thread ID and that worker's saved GS base. Thread API registration uses it to select the thread ID and bind a worker TEB's GS:[0x68] slot. A zero GS base denotes the primary thread, whose bootstrap TEB slot must be bound by process startup before guest API calls. Repeated switches to an already-bound worker preserve guest writes instead of reinitializing LastErrorValue.
+
+Tests cover independent LastError values across thread-ID switches and verify that scheduler context notifications carry each worker's GS base and restore a zero worker GS base for the primary thread.
