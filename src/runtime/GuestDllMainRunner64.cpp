@@ -22,7 +22,7 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
     const GuestApiDispatcher64& dispatcher,
     std::uint64_t stackBase, std::uint64_t stackSize,
     std::uint64_t exitAddress, std::uint64_t instructionLimit,
-    std::uint32_t reason) {
+    std::uint32_t reason, std::uint64_t reserved) {
     GuestDllMainExecutionResult64 result{};
     if (module.entryPoint == 0U) {
         result.success = true;
@@ -81,7 +81,7 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
     initialState.registers[cpu::registerIndex(cpu::Register64::rcx)] =
         module.imageBase;
     initialState.registers[cpu::registerIndex(cpu::Register64::rdx)] = reason;
-    initialState.registers[cpu::registerIndex(cpu::Register64::r8)] = 0U;
+    initialState.registers[cpu::registerIndex(cpu::Register64::r8)] = reserved;
     initialState.registers[cpu::registerIndex(cpu::Register64::rsp)] =
         initialRsp;
 
