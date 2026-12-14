@@ -170,6 +170,15 @@ int main() {
         ok &= expect(result.pebBase != 0U && result.tebBase != 0U &&
                          result.initialState.gsBase == result.tebBase,
                      "allocates PEB/TEB and sets GS base to the TEB");
+        std::uint64_t loaderPointer = 0U;
+        std::uint64_t loaderHead = 0U;
+        std::uint64_t loaderLink = 0U;
+        ok &= expect(result.loaderDataBase != 0U &&
+                         memory.read64(result.pebBase + runtime::kGuestPeb64LdrOffset, loaderPointer) &&
+                         loaderPointer == result.loaderDataBase &&
+                         memory.read64(loaderPointer + runtime::kGuestPebLdrData64InLoadOrderOffset, loaderHead) &&
+                         memory.read64(loaderHead, loaderLink) && loaderLink == loaderHead,
+                     "initializes PEB Ldr and a circular EXE load-order list");
         std::uint64_t parametersPointer = 0U;
         std::uint64_t imagePathBuffer = 0U;
         std::uint64_t commandLineBuffer = 0U;
@@ -238,6 +247,7 @@ int main() {
                          released.stackBase == 0U && released.stackSize == 0U &&
                          released.pebBase == 0U && released.tebBase == 0U &&
                          released.processParametersBase == 0U &&
+                         released.loaderDataBase == 0U &&
                          memory.mappedBytes() == 0U,
                      "releases the EXE image, stack, PEB, and TEB");
         ok &= expect(runtime::releaseGuestProcessBootstrap64(memory, released) &&
