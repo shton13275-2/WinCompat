@@ -2,12 +2,14 @@
 
 #include "wincompat/pe/PEImage.hpp"
 #include "wincompat/runtime/GuestModuleManager64.hpp"
+#include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 
 #include <algorithm>
 #include <array>
 #include <limits>
 #include <string>
+#include <stdexcept>
 #include <vector>
 #include <utility>
 
@@ -397,9 +399,6 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         rollback();
         return failure("Could not reserve x64 loader data");
     }
-    const auto loadHead = options.loaderDataBase + kGuestPebLdrData64InLoadOrderOffset;
-    const auto memoryHead = options.loaderDataBase + kGuestPebLdrData64InMemoryOrderOffset;
-    const auto initHead = options.loaderDataBase + kGuestPebLdrData64InInitializationOrderOffset;
     struct LoaderEntry {
         std::string fullName;
         std::string baseName;
@@ -408,8 +407,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         std::uint32_t imageSize{0U};
     };
     std::vector<LoaderEntry> loaderEntries;
+    std::shared_ptr<GuestPebLoaderLists64> pebLoaderLists;
     try {
-        const auto slash = effectiveImagePath.find_last_of("/\\");
+        const auto slash = effectiveImagePath.find_last_of("/\\\\");
         auto mainBaseName = slash == std::string::npos
             ? effectiveImagePath : effectiveImagePath.substr(slash + 1U);
         if (mainBaseName.empty()) mainBaseName = "program.exe";
@@ -423,6 +423,37 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                     module.entryPoint, module.imageSize});
             }
         }
+
+        std::vector<GuestPebLoaderModule64> guestModules;
+        guestModules.reserve(loaderEntries.size());
+        for (const auto& entry : loaderEntries) {
+            std::vector<std::uint8_t> fullBytes;
+            std::vector<std::uint8_t> baseBytes;
+            if (!appendUtf16(entry.fullName, fullBytes) ||
+                !appendUtf16(entry.baseName, baseBytes) ||
+                (fullBytes.size() & 1U) != 0U ||
+                (baseBytes.size() & 1U) != 0U) {
+                throw std::runtime_error("Invalid UTF-8 module name");
+            }
+            GuestPebLoaderModule64 guest{};
+            guest.fullName.reserve(fullBytes.size() / 2U);
+            guest.baseName.reserve(baseBytes.size() / 2U);
+            for (std::size_t i = 0U; i < fullBytes.size(); i += 2U) {
+                guest.fullName.push_back(static_cast<char16_t>(
+                    static_cast<std::uint16_t>(fullBytes[i]) |
+                    (static_cast<std::uint16_t>(fullBytes[i + 1U]) << 8U)));
+            }
+            for (std::size_t i = 0U; i < baseBytes.size(); i += 2U) {
+                guest.baseName.push_back(static_cast<char16_t>(
+                    static_cast<std::uint16_t>(baseBytes[i]) |
+                    (static_cast<std::uint16_t>(baseBytes[i + 1U]) << 8U)));
+            }
+            guest.imageBase = entry.imageBase;
+            guest.entryPoint = entry.entryPoint;
+            guest.imageSize = entry.imageSize;
+            guestModules.push_back(std::move(guest));
+        }
+        pebLoaderLists = std::make_shared<GuestPebLoaderLists64>();
     } catch (...) {
         static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
@@ -432,80 +463,46 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         rollback();
         return failure("Could not collect x64 loader entries");
     }
-    constexpr std::uint64_t loaderEntryStart = 0x100U;
-    const auto loaderEntryBytes =
-        static_cast<std::uint64_t>(loaderEntries.size()) *
-        kGuestLdrEntry64MinimumSize;
-    std::uint64_t loaderCursor = loaderEntryStart + loaderEntryBytes;
-    std::vector<std::array<std::uint64_t, 2U>> loaderNameBuffers;
+    std::vector<GuestPebLoaderModule64> guestModules;
     try {
-        loaderNameBuffers.reserve(loaderEntries.size());
+        guestModules.reserve(loaderEntries.size());
         for (const auto& entry : loaderEntries) {
-            std::vector<std::uint8_t> fullName;
-            std::vector<std::uint8_t> baseName;
-            if (!appendUtf16(entry.fullName, fullName) ||
-                !appendUtf16(entry.baseName, baseName) ||
-                fullName.size() > 0xFFFCU || baseName.size() > 0xFFFCU) {
-                loaderCursor = kEnvironmentPageSize + 1U;
-                break;
+            std::vector<std::uint8_t> fullBytes;
+            std::vector<std::uint8_t> baseBytes;
+            if (!appendUtf16(entry.fullName, fullBytes) ||
+                !appendUtf16(entry.baseName, baseBytes)) {
+                throw std::runtime_error("Invalid UTF-8 module name");
             }
-            loaderNameBuffers.push_back({loaderCursor, loaderCursor + fullName.size() + 2U});
-            loaderCursor += fullName.size() + baseName.size() + 4U;
+            GuestPebLoaderModule64 guest{};
+            for (std::size_t i = 0U; i + 1U < fullBytes.size(); i += 2U)
+                guest.fullName.push_back(static_cast<char16_t>(
+                    static_cast<std::uint16_t>(fullBytes[i]) |
+                    (static_cast<std::uint16_t>(fullBytes[i + 1U]) << 8U)));
+            for (std::size_t i = 0U; i + 1U < baseBytes.size(); i += 2U)
+                guest.baseName.push_back(static_cast<char16_t>(
+                    static_cast<std::uint16_t>(baseBytes[i]) |
+                    (static_cast<std::uint16_t>(baseBytes[i + 1U]) << 8U)));
+            guest.imageBase = entry.imageBase;
+            guest.entryPoint = entry.entryPoint;
+            guest.imageSize = entry.imageSize;
+            guestModules.push_back(std::move(guest));
         }
     } catch (...) {
-        loaderCursor = kEnvironmentPageSize + 1U;
+        static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not encode x64 loader module names");
     }
-    const std::uint8_t ldrInitialized = 1U;
-    bool loaderInitialized = loaderCursor <= kEnvironmentPageSize &&
-        writeMemory32(memory, options.loaderDataBase + kGuestPebLdrData64LengthOffset,
-                      static_cast<std::uint32_t>(kGuestPebLdrData64MinimumSize)) &&
-        memory.writeBytes(options.loaderDataBase + kGuestPebLdrData64InitializedOffset,
-                          std::span<const std::uint8_t>(&ldrInitialized, 1U));
-    const std::array<std::uint64_t, 3U> listHeads{loadHead, memoryHead, initHead};
-    const std::array<std::uint64_t, 3U> linkOffsets{
-        kGuestLdrEntry64InLoadOrderLinksOffset,
-        kGuestLdrEntry64InMemoryOrderLinksOffset,
-        kGuestLdrEntry64InInitializationOrderLinksOffset};
-    for (std::size_t list = 0U; loaderInitialized && list < listHeads.size(); ++list) {
-        const auto head = listHeads[list];
-        const auto first = loaderEntries.empty()
-            ? head : options.loaderDataBase + loaderEntryStart + linkOffsets[list];
-        const auto last = loaderEntries.empty()
-            ? head : options.loaderDataBase + loaderEntryStart +
-                (loaderEntries.size() - 1U) * kGuestLdrEntry64MinimumSize +
-                linkOffsets[list];
-        loaderInitialized = memory.write64(head, first) &&
-            memory.write64(head + 8U, last);
-        for (std::size_t index = 0U; loaderInitialized && index < loaderEntries.size(); ++index) {
-            const auto link = options.loaderDataBase + loaderEntryStart +
-                index * kGuestLdrEntry64MinimumSize + linkOffsets[list];
-            const auto next = index + 1U < loaderEntries.size()
-                ? link + kGuestLdrEntry64MinimumSize : head;
-            const auto previous = index > 0U
-                ? link - kGuestLdrEntry64MinimumSize : head;
-            loaderInitialized = memory.write64(link, next) &&
-                memory.write64(link + 8U, previous);
-        }
-    }
-    loaderCursor = loaderEntryStart + loaderEntryBytes;
-    for (std::size_t index = 0U; loaderInitialized && index < loaderEntries.size(); ++index) {
-        const auto& entryData = loaderEntries[index];
-        const auto entry = options.loaderDataBase + loaderEntryStart +
-            index * kGuestLdrEntry64MinimumSize;
-        const auto fullBuffer = options.loaderDataBase + loaderNameBuffers[index][0U];
-        const auto baseBuffer = options.loaderDataBase + loaderNameBuffers[index][1U];
-        loaderInitialized =
-            writeUnicodeString64(memory, entry + kGuestLdrEntry64FullDllNameOffset,
-                                 fullBuffer, entryData.fullName) &&
-            writeUnicodeString64(memory, entry + kGuestLdrEntry64BaseDllNameOffset,
-                                 baseBuffer, entryData.baseName) &&
-            memory.write64(entry + kGuestLdrEntry64DllBaseOffset, entryData.imageBase) &&
-            memory.write64(entry + kGuestLdrEntry64EntryPointOffset, entryData.entryPoint) &&
-            writeMemory32(memory, entry + kGuestLdrEntry64SizeOfImageOffset,
-                          entryData.imageSize);
-    }
-    loaderInitialized = loaderInitialized &&
-        memory.write64(options.pebBase + kGuestPeb64LdrOffset, options.loaderDataBase);
+    std::string loaderError;
+    const bool loaderInitialized =
+        pebLoaderLists != nullptr &&
+        pebLoaderLists->initialize(memory, options.loaderDataBase,
+                                   guestModules, loaderError) &&
+        memory.write64(options.pebBase + kGuestPeb64LdrOffset,
+                       options.loaderDataBase);
     if (!loaderInitialized) {
         static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
@@ -513,7 +510,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
         rollback();
-        return failure("Could not initialize x64 loader lists");
+        return failure(loaderError.empty()
+            ? "Could not initialize x64 loader lists" : loaderError);
     }
     GuestProcessBootstrapResult64 result{};
     result.valid = true;
@@ -527,6 +525,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     result.tebBase = options.tebBase;
     result.processParametersBase = options.processParametersBase;
     result.loaderDataBase = options.loaderDataBase;
+    result.pebLoaderLists = std::move(pebLoaderLists);
     result.initialState.rip = result.image.entryPoint;
     result.initialState.gsBase = options.tebBase;
     result.initialState.registers[
@@ -587,6 +586,7 @@ bool releaseGuestProcessBootstrap64(
     if (bootstrap.loaderDataBase != 0U) {
         if (!memory.unmap(bootstrap.loaderDataBase, environmentPageSize)) return false;
         bootstrap.loaderDataBase = 0U;
+        bootstrap.pebLoaderLists.reset();
     }
     if (bootstrap.processParametersBase != 0U) {
         if (!memory.unmap(bootstrap.processParametersBase, environmentPageSize)) {

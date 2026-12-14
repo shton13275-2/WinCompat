@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 namespace wincompat::runtime {
 
 class GuestModuleManager64;
+class GuestPebLoaderLists64;
 
 struct GuestProcessBootstrapOptions64 {
     std::uint64_t stackBase{0x0000000070000000ULL};
@@ -40,6 +42,7 @@ struct GuestProcessBootstrapResult64 {
     std::uint64_t tebBase{0U};
     std::uint64_t processParametersBase{0U};
     std::uint64_t loaderDataBase{0U};
+    std::shared_ptr<GuestPebLoaderLists64> pebLoaderLists;
     std::string error;
 };
 
