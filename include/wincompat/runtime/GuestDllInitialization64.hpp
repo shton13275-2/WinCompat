@@ -45,6 +45,20 @@ public:
         std::uint64_t exitAddress,
         std::uint64_t instructionLimit = 100000U);
 
+    // Convenience overload that reserves TLS blocks/vector from a bounded
+    // guest address range before starting DLL process attach.
+    [[nodiscard]] GuestDllInitializationResult64 initializeProcessAttach(
+        cpu::Memory64& memory,
+        std::span<const GuestLoadedModuleInfo64> dependencyFirstModules,
+        std::uint64_t tebBase,
+        std::span<const GuestCodeRegion64> codeRegions,
+        const GuestApiDispatcher64& dispatcher,
+        std::uint64_t stackBase, std::uint64_t stackSize,
+        std::uint64_t exitAddress,
+        std::uint64_t minimumTlsAddress = 0x0000000060000000ULL,
+        std::uint64_t maximumTlsAddressExclusive = 0x0000800000000000ULL,
+        std::uint64_t instructionLimit = 100000U);
+
     [[nodiscard]] GuestDllInitializationState64 state() const;
 
 private:
