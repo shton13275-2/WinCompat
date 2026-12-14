@@ -205,6 +205,10 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
         step.instructionsExecuted = execution.instructionsExecuted;
         if (execution.reason == cpu::StopReason64::instructionLimit) {
             thread.status = GuestThreadState64::ready;
+        } else if (execution.reason == cpu::StopReason64::apiYielded &&
+                   thread.status == GuestThreadState64::blocked) {
+            // The API handler blocked this running worker before yielding.
+            // Keep its post-call CPU state parked until its dependency exits.
         } else if (execution.completed()) {
             thread.status = GuestThreadState64::terminated;
             thread.exitCode = static_cast<std::uint32_t>(
@@ -283,7 +287,9 @@ GuestThreadWaitResult64 GuestThreadScheduler64::blockThreadOn(
     if (target->status == GuestThreadState64::terminated ||
         target->status == GuestThreadState64::failed)
         return GuestThreadWaitResult64::alreadyCompleted;
-    if (waiter->status != GuestThreadState64::ready)
+    if (waiter->status != GuestThreadState64::ready &&
+        !(waiter->status == GuestThreadState64::running &&
+          waiterId == currentThreadId_))
         return GuestThreadWaitResult64::invalidHandle;
     waiter->status = GuestThreadState64::blocked;
     waiter->waitingOnThreadId = targetId;
