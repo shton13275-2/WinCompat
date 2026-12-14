@@ -408,6 +408,25 @@ std::uint64_t GuestThreadScheduler64::virtualTimeMilliseconds() const noexcept {
     return virtualTimeMilliseconds_;
 }
 
+bool GuestThreadScheduler64::nextWaitDeadlineMilliseconds(
+    std::uint64_t& deadlineMilliseconds) const noexcept {
+    bool found = false;
+    deadlineMilliseconds = 0U;
+    const auto consider = [&](std::uint64_t candidate) {
+        if (candidate == 0U) return;
+        if (!found || candidate < deadlineMilliseconds) {
+            deadlineMilliseconds = candidate;
+            found = true;
+        }
+    };
+    consider(primaryWaitDeadlineMilliseconds_);
+    for (const auto& thread : threads_) {
+        if (thread.status == GuestThreadState64::blocked)
+            consider(thread.waitDeadlineMilliseconds);
+    }
+    return found;
+}
+
 bool GuestThreadScheduler64::closeThread(std::uint32_t handle, std::uint32_t& error) noexcept {
     auto* thread = findThread(handle);
     if (thread == nullptr || !thread->handleOpen) {
