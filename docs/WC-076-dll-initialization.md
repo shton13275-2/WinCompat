@@ -201,3 +201,31 @@ effects from notifications that already ran. Tests cover two simultaneously
 live guest threads with distinct TLS vectors, notification arguments and
 ordering, normal detach, duplicate detach rejection, and forced cleanup after
 a failed attach notification.
+
+
+## Per-thread x64 static TLS and notifications
+
+`GuestThreadTls64` owns one thread's independently allocated TLS blocks and
+module-indexed vector. It validates that the supplied module layout matches
+the process-wide order (primary EXE first, then dependency-first DLLs), uses
+the same static TLS indices already written into each image, allocates a
+separate zero-filled block for each TLS-bearing module, and publishes the
+vector through that thread's TEB at offset `0x58`.
+
+Thread attach sends `DLL_THREAD_ATTACH` (reason 2) to each DLL in
+dependency-first order, running that DLL's TLS callbacks before its DllMain.
+The primary EXE receives its TLS callbacks after the DLL notifications but
+does not receive DllMain. Thread detach sends `DLL_THREAD_DETACH` (reason 3)
+to the EXE TLS callbacks first, then sends DLL TLS callbacks and DllMain in
+reverse dependency order. DllMain return values are ignored for thread
+notifications. TLS mappings are released only after all detach notifications
+complete successfully.
+
+Each `GuestThreadTls64` instance is one-shot and synchronized. A failed
+notification latches the instance in Failed and retains its storage; the host
+can call `releaseAfterFailure` to clear the TEB pointer and free retained
+mappings without replaying guest callbacks. The helper is currently a
+standalone lifecycle primitive: the x64 process/thread host must create one
+instance per guest thread, call attach after its TEB is ready, and call detach
+before destroying the thread TEB. This does not yet implement a full x64
+scheduler or automatically hook Win32 thread creation/termination.
