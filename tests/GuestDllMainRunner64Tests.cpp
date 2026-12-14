@@ -28,7 +28,7 @@ int main() {
                  "maps DllMain code, image, TEB, and API thunk");
     // call apiThunk; mov eax, 1; ret
     const std::array<std::uint8_t, 11> successCode{
-        0xE8U, 0xFBU, 0x0FU, 0x00U, 0x00U,
+        0xE8U, 0xFBU, 0x07U, 0x00U, 0x00U,
         0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0xC3U
     };
     const std::array<std::uint8_t, 6> falseCode{
