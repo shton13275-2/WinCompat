@@ -309,6 +309,28 @@ int main() {
         ok &= expect(result.codeRegions.size() == 2U &&
                          result.codeRegions[1U].base == 0x0000000180001000ULL,
                      "adds the dependency DLL executable section to runtime regions");
+        std::uint64_t loaderBase = 0U;
+        std::uint64_t loadHead = 0U;
+        std::uint64_t firstLink = 0U;
+        std::uint64_t secondLink = 0U;
+        std::uint64_t tailLink = 0U;
+        std::uint64_t firstDllBase = 0U;
+        std::uint64_t secondDllBase = 0U;
+        ok &= expect(memory.read64(result.pebBase + runtime::kGuestPeb64LdrOffset,
+                                   loaderBase) &&
+                         memory.read64(loaderBase + runtime::kGuestPebLdrData64InLoadOrderOffset,
+                                       loadHead) &&
+                         memory.read64(loadHead, firstLink) &&
+                         memory.read64(firstLink, secondLink) &&
+                         memory.read64(loadHead + 8U, tailLink) &&
+                         secondLink == tailLink &&
+                         memory.read64(firstLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
+                                       runtime::kGuestLdrEntry64DllBaseOffset, firstDllBase) &&
+                         memory.read64(secondLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
+                                       runtime::kGuestLdrEntry64DllBaseOffset, secondDllBase) &&
+                         firstDllBase == result.image.imageBase &&
+                         secondDllBase == 0x0000000180000000ULL,
+                     "publishes both the EXE and imported DLL in load order");
     }
 
     {
