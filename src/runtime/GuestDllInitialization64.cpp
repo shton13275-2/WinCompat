@@ -1,5 +1,7 @@
 #include "wincompat/runtime/GuestDllInitialization64.hpp"
 
+#include "wincompat/runtime/GuestTlsStorage64.hpp"
+
 namespace wincompat::runtime {
 
 GuestDllInitializationResult64
@@ -106,6 +108,44 @@ GuestDllInitialization64::initializeProcessAttach(
     }
     result.success = true;
     return result;
+}
+
+GuestDllInitializationResult64
+GuestDllInitialization64::initializeProcessAttach(
+    cpu::Memory64& memory,
+    std::span<const GuestLoadedModuleInfo64> dependencyFirstModules,
+    std::uint64_t tebBase,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t stackBase, std::uint64_t stackSize,
+    std::uint64_t exitAddress, std::uint64_t minimumTlsAddress,
+    std::uint64_t maximumTlsAddressExclusive,
+    std::uint64_t instructionLimit) {
+    std::vector<GuestTlsModuleLayout64> layouts;
+    try {
+        layouts.reserve(dependencyFirstModules.size());
+        for (const auto& module : dependencyFirstModules) {
+            layouts.push_back(GuestTlsModuleLayout64{
+                module.baseName, module.imageBase, module.hasTlsDirectory,
+                module.tlsDirectory});
+        }
+    } catch (...) {
+        GuestDllInitializationResult64 result{};
+        result.error = "Could not prepare TLS module allocation metadata";
+        return result;
+    }
+
+    auto storage = allocateGuestTlsStorage64(
+        memory, layouts, minimumTlsAddress, maximumTlsAddressExclusive);
+    if (!storage.valid) {
+        GuestDllInitializationResult64 result{};
+        result.error = storage.error;
+        return result;
+    }
+    return initializeProcessAttach(
+        memory, dependencyFirstModules, tebBase, storage.vectorBase,
+        storage.blockBases, codeRegions, dispatcher, stackBase, stackSize,
+        exitAddress, instructionLimit);
 }
 
 GuestDllInitializationState64
