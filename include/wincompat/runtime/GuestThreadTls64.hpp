@@ -57,6 +57,10 @@ public:
         std::uint64_t invocationExitAddress,
         std::uint64_t instructionLimit = 100000U);
 
+    // Releases retained mappings after a detach notification failure when the
+    // host elects forced cleanup rather than retrying guest callbacks.
+    [[nodiscard]] bool releaseAfterFailure(cpu::Memory64& memory);
+
     [[nodiscard]] GuestThreadTlsState64 state() const;
     [[nodiscard]] std::uint64_t vectorBase() const;
 
