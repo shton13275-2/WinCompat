@@ -276,5 +276,49 @@ int main() {
                          waiterInfo.exitCode == 1U,
                      "continues guest instructions after the wait API returns");
     }
+
+    // Finite worker waits are driven only by explicit virtual-time advances.
+    {
+        cpu::Memory64 timeoutMemory(0x10000U);
+        constexpr std::uint64_t timeoutCode = 0x140002000ULL;
+        constexpr std::uint64_t timeoutExit = 0x71002000ULL;
+        const std::array<std::uint8_t, 1U> returnCode{0xC3U};
+        ok &= expect(timeoutMemory.map(timeoutCode, 0x1000U, {true, true, false}) &&
+                         timeoutMemory.writeBytes(timeoutCode, returnCode) &&
+                         timeoutMemory.protect(timeoutCode, 0x1000U, {true, false, true}),
+                     "maps isolated code for finite worker wait");
+        const runtime::GuestCodeRegion64 timeoutRegion{timeoutCode, returnCode.size()};
+        runtime::GuestApiDispatcher64 timeoutDispatcher;
+        runtime::GuestThreadScheduler64 timeoutScheduler(
+            timeoutMemory, timeoutDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&timeoutRegion, 1U),
+            timeoutExit, 1U, 0x1000U, 0x70020000ULL);
+        std::uint32_t waiter = 0U, target = 0U, createError = 0U;
+        ok &= expect(timeoutScheduler.createThread(timeoutCode, 0U, waiter, createError) &&
+                         timeoutScheduler.createThread(timeoutCode, 0U, target, createError),
+                     "creates waiter and target for finite worker wait");
+        ok &= expect(timeoutScheduler.waitThreadOn(waiter, target, 5U) ==
+                         runtime::GuestThreadWaitResult64::blocked,
+                     "blocks worker on a finite virtual-time deadline");
+        runtime::GuestThreadInfo64 info{};
+        ok &= expect(timeoutScheduler.advanceVirtualTime(4U) &&
+                         timeoutScheduler.getThreadInfo(waiter, info, createError) &&
+                         info.state == runtime::GuestThreadState64::blocked,
+                     "keeps worker blocked before its deadline");
+        ok &= expect(timeoutScheduler.advanceVirtualTime(1U) &&
+                         timeoutScheduler.getThreadInfo(waiter, info, createError) &&
+                         info.state == runtime::GuestThreadState64::ready,
+                     "wakes worker at its virtual-time deadline");
+        const auto timeoutStep = timeoutScheduler.runNextQuantum(8U);
+        ok &= expect(timeoutStep.ranThread && timeoutStep.threadId == waiter &&
+                         timeoutStep.state == runtime::GuestThreadState64::terminated &&
+                         timeoutScheduler.getThreadInfo(waiter, info, createError) &&
+                         info.exitCode == 258U,
+                     "returns WAIT_TIMEOUT in the resumed worker context");
+        std::string timeoutShutdownError;
+        ok &= expect(timeoutScheduler.shutdown(timeoutShutdownError),
+                     "shuts down finite-wait scheduler");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
