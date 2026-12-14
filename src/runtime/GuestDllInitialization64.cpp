@@ -142,10 +142,47 @@ GuestDllInitialization64::initializeProcessAttach(
         result.error = storage.error;
         return result;
     }
-    return initializeProcessAttach(
+    auto initialized = initializeProcessAttach(
         memory, dependencyFirstModules, tebBase, storage.vectorBase,
         storage.blockBases, codeRegions, dispatcher, stackBase, stackSize,
         exitAddress, instructionLimit);
+    if (!initialized.success) {
+        // The auto-allocation overload owns these reservations until success.
+        // Clear the published TEB pointer before releasing its backing storage.
+        std::uint64_t publishedVector = 0U;
+        if (storage.vectorBase != 0U &&
+            memory.read64(tebBase + 0x58U, publishedVector) &&
+            publishedVector == storage.vectorBase) {
+            static_cast<void>(memory.write64(tebBase + 0x58U, 0U));
+        }
+        for (std::size_t index = 0U;
+             index < storage.blockBases.size(); ++index) {
+            const auto& tls = dependencyFirstModules[
+                [&dependencyFirstModules, index]() {
+                    std::size_t current = 0U;
+                    for (std::size_t moduleIndex = 0U;
+                         moduleIndex < dependencyFirstModules.size();
+                         ++moduleIndex) {
+                        if (!dependencyFirstModules[moduleIndex].hasTlsDirectory) {
+                            continue;
+                        }
+                        if (current == index) return moduleIndex;
+                        ++current;
+                    }
+                    return dependencyFirstModules.size();
+                }()].tlsDirectory;
+            const auto size = static_cast<std::uint64_t>(tls.rawDataSize) +
+                static_cast<std::uint64_t>(tls.zeroFillSize);
+            static_cast<void>(memory.unmap(
+                storage.blockBases[index], size == 0U ? 1U : size));
+        }
+        const auto vectorSize = static_cast<std::uint64_t>(
+            storage.blockBases.size()) * sizeof(std::uint64_t);
+        if (storage.vectorBase != 0U && vectorSize != 0U) {
+            static_cast<void>(memory.unmap(storage.vectorBase, vectorSize));
+        }
+    }
+    return initialized;
 }
 
 GuestDllInitializationState64
