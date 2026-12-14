@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestProcessRuntime64.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -109,6 +110,29 @@ int main() {
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kThreadWin32Api64Count,
                  "installs thread APIs only after the scheduler and TLS adapter exist");
+    std::uint64_t pebImageBase = 0U;
+    std::uint64_t tebSelf = 0U;
+    std::uint64_t tebPeb = 0U;
+    std::uint64_t tebStackBase = 0U;
+    ok &= expect(
+        memory.read64(process.bootstrap().pebBase +
+                          runtime::kGuestPeb64ImageBaseAddressOffset,
+                      pebImageBase) &&
+            memory.read64(process.bootstrap().tebBase +
+                              runtime::kGuestTeb64SelfOffset,
+                          tebSelf) &&
+            memory.read64(process.bootstrap().tebBase +
+                              runtime::kGuestTeb64ProcessEnvironmentBlockOffset,
+                          tebPeb) &&
+            memory.read64(process.bootstrap().tebBase +
+                              runtime::kGuestTeb64StackBaseOffset,
+                          tebStackBase) &&
+            pebImageBase == process.bootstrap().image.imageBase &&
+            tebSelf == process.bootstrap().tebBase &&
+            tebPeb == process.bootstrap().pebBase &&
+            tebStackBase == process.bootstrap().stackBase +
+                                process.bootstrap().stackSize,
+        "keeps the existing x64 PEB/TEB bootstrap fields aligned with the shared guest ABI offsets");
     std::uint64_t importedThunk = 0U;
     pe::ImportedSymbol importedTickCount{};
     importedTickCount.name = "GetTickCount64";
