@@ -1,8 +1,93 @@
 #include "wincompat/runtime/GuestProcessExecution64.hpp"
 
+#include <limits>
 #include <utility>
 
 namespace wincompat::runtime {
+
+GuestProcessExecutionSession64::GuestProcessExecutionSession64(
+    const GuestProcessStartupResult64& startup)
+    : state_(startup.initialState) {
+    const auto rsp = state_.registers[
+        cpu::registerIndex(cpu::Register64::rsp)];
+    if (!startup.success || state_.rip == 0U || state_.gsBase == 0U ||
+        rsp == 0U) {
+        initializationError_ = "Guest process startup state is incomplete";
+        return;
+    }
+    valid_ = true;
+}
+
+bool GuestProcessExecutionSession64::valid() const noexcept {
+    return valid_;
+}
+
+const cpu::CpuState64& GuestProcessExecutionSession64::cpuState() const noexcept {
+    return state_;
+}
+
+std::uint64_t GuestProcessExecutionSession64::instructionsExecuted() const noexcept {
+    return instructionsExecuted_;
+}
+
+GuestProcessExecutionStep64 GuestProcessExecutionSession64::runQuantum(
+    cpu::Memory64& memory,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t exitAddress,
+    std::uint64_t instructionBudget) {
+    GuestProcessExecutionStep64 step{};
+    step.execution.state = state_;
+    if (!valid_ || terminal_ || exitAddress == 0U ||
+        codeRegions.empty() || instructionBudget == 0U) {
+        step.state = GuestProcessExecutionState64::failed;
+        step.error = initializationError_.empty()
+            ? "Guest process execution session cannot run"
+            : initializationError_;
+        step.execution.reason = cpu::StopReason64::invalidState;
+        step.execution.error = step.error;
+        terminal_ = true;
+        return step;
+    }
+
+    auto execution = run64WithApiDispatch(
+        memory, codeRegions, state_, dispatcher, exitAddress, instructionBudget);
+    if (execution.instructionsExecuted >
+        std::numeric_limits<std::uint64_t>::max() - instructionsExecuted_) {
+        step.state = GuestProcessExecutionState64::failed;
+        step.error = "Guest process instruction counter overflowed";
+        step.execution = std::move(execution);
+        step.execution.reason = cpu::StopReason64::invalidState;
+        step.execution.error = step.error;
+        terminal_ = true;
+        return step;
+    }
+
+    state_ = execution.state;
+    instructionsExecuted_ += execution.instructionsExecuted;
+    step.execution = std::move(execution);
+
+    if (step.execution.completed()) {
+        step.state = GuestProcessExecutionState64::completed;
+        step.exitCode = state_.registers[
+            cpu::registerIndex(cpu::Register64::rax)];
+        terminal_ = true;
+        return step;
+    }
+
+    if (step.execution.reason == cpu::StopReason64::instructionLimit ||
+        step.execution.reason == cpu::StopReason64::apiYielded) {
+        step.state = GuestProcessExecutionState64::yielded;
+        return step;
+    }
+
+    step.state = GuestProcessExecutionState64::failed;
+    step.error = step.execution.error.empty()
+        ? "Guest process execution failed"
+        : step.execution.error;
+    terminal_ = true;
+    return step;
+}
 
 GuestProcessExecutionResult64 executeGuestProcess64(
     cpu::Memory64& memory,
@@ -12,11 +97,8 @@ GuestProcessExecutionResult64 executeGuestProcess64(
     std::uint64_t exitAddress,
     std::uint64_t instructionLimit) {
     GuestProcessExecutionResult64 result{};
-    const auto rsp = startup.initialState.registers[
-        cpu::registerIndex(cpu::Register64::rsp)];
-    if (!startup.success || startup.initialState.rip == 0U ||
-        startup.initialState.gsBase == 0U || rsp == 0U ||
-        exitAddress == 0U || codeRegions.empty()) {
+    GuestProcessExecutionSession64 session(startup);
+    if (!session.valid()) {
         result.error = "Guest process startup state is incomplete";
         result.execution.state = startup.initialState;
         result.execution.reason = cpu::StopReason64::invalidState;
@@ -24,19 +106,18 @@ GuestProcessExecutionResult64 executeGuestProcess64(
         return result;
     }
 
-    result.execution = run64WithApiDispatch(
-        memory, codeRegions, startup.initialState, dispatcher,
-        exitAddress, instructionLimit);
-    if (!result.execution.completed()) {
-        result.error = result.execution.error.empty()
+    const auto step = session.runQuantum(
+        memory, codeRegions, dispatcher, exitAddress, instructionLimit);
+    result.execution = step.execution;
+    if (step.state != GuestProcessExecutionState64::completed) {
+        result.error = step.error.empty()
             ? "Guest process execution did not reach its exit sentinel"
-            : result.execution.error;
+            : step.error;
         return result;
     }
 
     result.success = true;
-    result.exitCode = result.execution.state.registers[
-        cpu::registerIndex(cpu::Register64::rax)];
+    result.exitCode = step.exitCode;
     return result;
 }
 
