@@ -151,6 +151,18 @@ int main() {
                      get(state, cpu::Register64::rax) == 0xFFFFFFFFU,
                  "yields the primary context when it waits on a live worker");
 
+    scheduler.cancelPrimaryWait();
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares zero-timeout wait return address");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    set(state, cpu::Register64::rdx, 0U);
+    const auto zeroWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
+    ok &= expect(zeroWait.success && !zeroWait.yielded &&
+                     get(state, cpu::Register64::rax) == 258U,
+                 "returns WAIT_TIMEOUT immediately for a live target and zero timeout");
+
     state = {};
     ok &= expect(memory.write64(rsp, returnAddress),
                  "prepares finite-timeout wait return address");
@@ -158,9 +170,18 @@ int main() {
     set(state, cpu::Register64::rcx, handle);
     set(state, cpu::Register64::rdx, 100U);
     const auto finiteWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
-    ok &= expect(finiteWait.success && get(state, cpu::Register64::rax) == 0xFFFFFFFFU &&
-                     environment.lastError() == 50U,
-                 "explicitly rejects unsupported finite wait timeouts");
+    ok &= expect(finiteWait.success && finiteWait.yielded &&
+                     get(state, cpu::Register64::rax) == 0xFFFFFFFFU &&
+                     scheduler.primaryThreadBlocked(),
+                 "parks the primary context for a finite virtual-time wait");
+    ok &= expect(scheduler.advanceVirtualTime(99U) &&
+                     scheduler.primaryThreadBlocked(),
+                 "does not expire a finite wait before its deadline");
+    ok &= expect(scheduler.advanceVirtualTime(1U) &&
+                     !scheduler.primaryThreadBlocked() &&
+                     scheduler.consumePrimaryThreadWake() &&
+                     scheduler.consumePrimaryThreadWakeResult() == 258U,
+                 "publishes WAIT_TIMEOUT when virtual time reaches the deadline");
 
 
     state = {};
