@@ -1,0 +1,86 @@
+#include "wincompat/runtime/GuestProcessRuntime64.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr std::size_t kPeOffset = 0x80U;
+constexpr std::size_t kOptionalOffset = 0x98U;
+constexpr std::size_t kSectionOffset = kOptionalOffset + 0xF0U;
+
+void write16(std::vector<std::uint8_t>& b, std::size_t o, std::uint16_t v) {
+    b[o] = static_cast<std::uint8_t>(v);
+    b[o + 1U] = static_cast<std::uint8_t>(v >> 8U);
+}
+void write32(std::vector<std::uint8_t>& b, std::size_t o, std::uint32_t v) {
+    for (unsigned i = 0; i < 4U; ++i) b[o + i] = static_cast<std::uint8_t>(v >> (i * 8U));
+}
+void write64(std::vector<std::uint8_t>& b, std::size_t o, std::uint64_t v) {
+    for (unsigned i = 0; i < 8U; ++i) b[o + i] = static_cast<std::uint8_t>(v >> (i * 8U));
+}
+std::vector<std::uint8_t> makeExe() {
+    std::vector<std::uint8_t> b(0x400U, 0U);
+    b[0] = 'M'; b[1] = 'Z';
+    write32(b, 0x3CU, static_cast<std::uint32_t>(kPeOffset));
+    b[kPeOffset] = 'P'; b[kPeOffset + 1U] = 'E';
+    write16(b, kPeOffset + 4U, 0x8664U);
+    write16(b, kPeOffset + 6U, 1U);
+    write16(b, kPeOffset + 20U, 0xF0U);
+    write16(b, kPeOffset + 22U, 0x0022U);
+    write16(b, kOptionalOffset, 0x020BU);
+    write32(b, kOptionalOffset + 16U, 0x1000U);
+    write64(b, kOptionalOffset + 24U, 0x0000000140000000ULL);
+    write32(b, kOptionalOffset + 32U, 0x1000U);
+    write32(b, kOptionalOffset + 36U, 0x0200U);
+    write32(b, kOptionalOffset + 56U, 0x2000U);
+    write32(b, kOptionalOffset + 60U, 0x0200U);
+    write32(b, kOptionalOffset + 108U, 16U);
+    const std::string name = ".text";
+    for (std::size_t i = 0; i < name.size(); ++i)
+        b[kSectionOffset + i] = static_cast<std::uint8_t>(name[i]);
+    write32(b, kSectionOffset + 8U, 0x0200U);
+    write32(b, kSectionOffset + 12U, 0x1000U);
+    write32(b, kSectionOffset + 16U, 0x0200U);
+    write32(b, kSectionOffset + 20U, 0x0200U);
+    write32(b, kSectionOffset + 36U, 0x60000020U);
+    b[0x200U] = 0xC3U;
+    return b;
+}
+bool expect(bool value, const char* message) {
+    if (!value) std::cerr << "FAILED: " << message << '\n';
+    return value;
+}
+}
+
+int main() {
+    using namespace wincompat;
+    bool ok = true;
+    cpu::Memory64 memory(0x800000U);
+    runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+    runtime::GuestProcessRuntime64 process(memory, fileSystem);
+    ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
+    ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count,
+                 "reports the installed core x64 API count");
+    const auto image = makeExe();
+    const auto loaded = process.loadProcess(image, "C:/app/sample.exe");
+    ok &= expect(loaded.success &&
+                     process.state() == runtime::GuestProcessRuntimeState64::running &&
+                     process.startup().success,
+                 "loads, resolves, initializes, and starts a PE32+ process");
+    ok &= expect(process.registeredApiCount() ==
+                     runtime::kCoreWin32Api64Count + runtime::kThreadWin32Api64Count,
+                 "installs thread APIs only after the scheduler and TLS adapter exist");
+    const auto step = process.runNextQuantum(32U);
+    ok &= expect(step.ranPrimary &&
+                     step.primary.state == runtime::GuestProcessExecutionState64::completed,
+                 "runs the primary EXE entry point through the process coordinator");
+    const auto shutdown = process.shutdown();
+    ok &= expect(shutdown.success &&
+                     process.state() == runtime::GuestProcessRuntimeState64::released &&
+                     memory.mappedBytes() == 0U,
+                 "detaches and releases the complete x64 process in lifecycle order");
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
