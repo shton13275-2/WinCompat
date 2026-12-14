@@ -213,13 +213,10 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 ret(state, kWaitObject0);
                 return true;
             }
-            if (scheduler.currentThreadId() == scheduler.primaryThreadId()) {
-                environment.setLastError(kErrorNotSupported);
-                ret(state, kWaitFailed);
-                return true;
-            }
-            const auto waitResult = scheduler.blockThreadOn(
-                scheduler.currentThreadId(), static_cast<std::uint32_t>(rawHandle));
+            const auto waitResult = scheduler.currentThreadId() == scheduler.primaryThreadId()
+                ? scheduler.blockPrimaryThreadOn(static_cast<std::uint32_t>(rawHandle))
+                : scheduler.blockThreadOn(
+                    scheduler.currentThreadId(), static_cast<std::uint32_t>(rawHandle));
             switch (waitResult) {
             case GuestThreadWaitResult64::blocked:
                 ret(state, kWaitFailed); // Replaced with WAIT_OBJECT_0 on wake.
