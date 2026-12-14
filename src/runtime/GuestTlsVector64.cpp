@@ -47,12 +47,19 @@ GuestTlsVectorResult64 initializeGuestTlsVector64(
         }
     }
 
-    if (!memory.map(vectorBase, vectorSize,
+    // Process startup may reserve the vector together with all TLS blocks.
+    // Reuse that mapping; otherwise this helper owns a new mapping.
+    const bool ownsMapping = !memory.canWrite(
+        vectorBase, static_cast<std::size_t>(vectorSize));
+    if (ownsMapping &&
+        !memory.map(vectorBase, vectorSize,
                     cpu::MemoryPermissions64{true, true, false})) {
         return fail("Could not reserve the guest thread TLS vector");
     }
-    const auto rollback = [&memory, vectorBase, vectorSize]() {
-        static_cast<void>(memory.unmap(vectorBase, vectorSize));
+    const auto rollback = [&memory, vectorBase, vectorSize, ownsMapping]() {
+        if (ownsMapping) {
+            static_cast<void>(memory.unmap(vectorBase, vectorSize));
+        }
     };
 
     std::vector<std::uint8_t> bytes;
