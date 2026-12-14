@@ -93,6 +93,113 @@ int main() {
                  session.instructionsExecuted() == 2U,
                  "resumes the primary context and completes with its GS base intact");
 
+
+    // End-to-end primary WaitForSingleObject coordination. The primary must
+    // stay parked across multiple worker quanta and resume only after exit.
+    {
+        cpu::Memory64 coordinatedMemory(0x20000U);
+        constexpr std::uint64_t coordinatedCode = 0x0000000186000000ULL;
+        constexpr std::uint64_t coordinatedWaitThunk = coordinatedCode + 0x100U;
+        constexpr std::uint64_t coordinatedExit = 0x000000007E400000ULL;
+        constexpr std::uint64_t coordinatedTeb = 0x000000007C400000ULL;
+        constexpr std::uint64_t coordinatedStack = 0x000000007D400000ULL;
+        constexpr std::uint64_t coordinatedStackSize = 0x2000U;
+        std::array<std::uint8_t, 0x40U> coordinatedBytes{};
+        const auto waitNext = coordinatedCode + 5U;
+        const auto waitDisp = static_cast<std::int32_t>(
+            static_cast<std::int64_t>(coordinatedWaitThunk) -
+            static_cast<std::int64_t>(waitNext));
+        const auto waitRaw = static_cast<std::uint32_t>(waitDisp);
+        coordinatedBytes[0] = 0xE8U;
+        for (unsigned i = 0U; i < 4U; ++i)
+            coordinatedBytes[1U + i] =
+                static_cast<std::uint8_t>(waitRaw >> (i * 8U));
+        coordinatedBytes[5] = 0xB8U;
+        coordinatedBytes[6] = 42U;
+        coordinatedBytes[10] = 0xC3U;
+        coordinatedBytes[0x20] = 0x90U;
+        coordinatedBytes[0x21] = 0x90U;
+        coordinatedBytes[0x22] = 0x90U;
+        coordinatedBytes[0x23] = 0xB8U;
+        coordinatedBytes[0x24] = 7U;
+        coordinatedBytes[0x28] = 0xC3U;
+        ok &= expect(coordinatedMemory.map(coordinatedCode, coordinatedBytes.size(),
+                                           {true, true, false}) &&
+                         coordinatedMemory.writeBytes(coordinatedCode, coordinatedBytes) &&
+                         coordinatedMemory.protect(coordinatedCode, coordinatedBytes.size(),
+                                                   {true, false, true}) &&
+                         coordinatedMemory.map(coordinatedWaitThunk, 0x10U,
+                                               {true, false, true}) &&
+                         coordinatedMemory.map(coordinatedTeb, 0x1000U,
+                                               {true, true, false}) &&
+                         coordinatedMemory.map(coordinatedStack, coordinatedStackSize,
+                                               {true, true, false}),
+                     "maps primary/worker coordinator guest state");
+        ok &= expect(coordinatedMemory.write64(
+                         coordinatedStack + coordinatedStackSize - 8U, coordinatedExit),
+                     "installs primary coordinator exit sentinel");
+        const runtime::GuestCodeRegion64 coordinatedRegion{
+            coordinatedCode, coordinatedBytes.size()};
+        runtime::GuestApiDispatcher64 coordinatedDispatcher;
+        runtime::GuestThreadScheduler64* coordinatedScheduler = nullptr;
+        std::uint32_t coordinatedTarget = 0U, coordinatedError = 0U;
+        runtime::GuestThreadScheduler64 workerScheduler(
+            coordinatedMemory, coordinatedDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&coordinatedRegion, 1U),
+            coordinatedExit, 1U, 0x4000U, 0x70030000ULL);
+        coordinatedScheduler = &workerScheduler;
+        ok &= expect(workerScheduler.createThread(
+                         coordinatedCode + 0x20U, 0U,
+                         coordinatedTarget, coordinatedError),
+                     "creates a worker target for the primary wait");
+        ok &= expect(coordinatedDispatcher.registerYieldHandler(
+                         coordinatedWaitThunk,
+                         [&](cpu::CpuState64& state, cpu::Memory64&, bool& shouldYield) {
+                             const auto waitResult =
+                                 coordinatedScheduler->blockPrimaryThreadOn(
+                                     coordinatedTarget);
+                             shouldYield = waitResult ==
+                                 runtime::GuestThreadWaitResult64::blocked;
+                             state.registers[cpu::registerIndex(cpu::Register64::rax)] =
+                                 shouldYield ? 0xFFFFFFFFU : 0U;
+                             return waitResult !=
+                                 runtime::GuestThreadWaitResult64::invalidHandle &&
+                                 waitResult != runtime::GuestThreadWaitResult64::selfWait;
+                         }),
+                     "registers primary wait yield handler");
+        runtime::GuestProcessStartupResult64 coordinatedStartup{};
+        coordinatedStartup.success = true;
+        coordinatedStartup.initialState.rip = coordinatedCode;
+        coordinatedStartup.initialState.gsBase = coordinatedTeb;
+        coordinatedStartup.initialState.registers[
+            cpu::registerIndex(cpu::Register64::rsp)] =
+                coordinatedStack + coordinatedStackSize - 8U;
+        runtime::GuestProcessExecutionSession64 coordinatedSession(coordinatedStartup);
+        runtime::GuestProcessThreadCoordinator64 coordinator(
+            coordinatedSession, workerScheduler, coordinatedMemory,
+            std::span<const runtime::GuestCodeRegion64>(&coordinatedRegion, 1U),
+            coordinatedDispatcher, coordinatedExit);
+        const auto primaryWaitStep = coordinator.runNextQuantum(16U);
+        ok &= expect(primaryWaitStep.ranPrimary &&
+                         primaryWaitStep.primary.state ==
+                             runtime::GuestProcessExecutionState64::yielded &&
+                         primaryWaitStep.primaryBlocked,
+                     "parks primary after its infinite wait API yields");
+        const auto workerStep = coordinator.runNextQuantum(1U);
+        ok &= expect(workerStep.ranWorker && !workerStep.ranPrimary &&
+                         workerStep.primaryBlocked,
+                     "does not resume primary while its worker target is active");
+        runtime::GuestProcessCoordinatorStep64 resumedStep{};
+        for (unsigned i = 0U; i < 8U && !resumedStep.ranPrimary; ++i)
+            resumedStep = coordinator.runNextQuantum(1U);
+        ok &= expect(resumedStep.ranPrimary &&
+                         resumedStep.primary.state ==
+                             runtime::GuestProcessExecutionState64::completed &&
+                         resumedStep.primary.exitCode == 42U &&
+                         !resumedStep.primaryBlocked,
+                     "resumes primary after worker exit and completes guest code");
+    }
+
     const auto invalid = runtime::executeGuestProcess64(
         memory, runtime::GuestProcessStartupResult64{}, regions,
         dispatcher, exitAddress, 100U);
