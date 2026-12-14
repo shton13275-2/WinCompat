@@ -108,3 +108,19 @@ out of scope.
 The implementation is complete only when the behavior above has focused
 automated tests and the full Ubuntu/macOS CI matrix passes. Keep the pull
 request draft until then.
+
+
+## Process startup integration
+
+`GuestProcessStartup64` accepts the successful PE32+ bootstrap result, a
+dependency-first DLL snapshot from `GuestModuleManager64`, and primary EXE
+metadata including its validated TLS directory. It reserves one combined TLS
+vector and one block per TLS-bearing module, assigning dense indices in
+DLL-then-EXE order. It publishes the vector before callbacks, executes DLL
+TLS callbacks and DllMain in dependency-first order, then executes the primary
+EXE's TLS callbacks. The EXE is deliberately excluded from DllMain. On success,
+the result carries the bootstrap CPU state with RIP at the EXE entry point for
+the caller to transfer into its execution loop. The caller retains ownership of
+successful TLS mappings and must release them at thread teardown. Failed
+initialization clears the TEB TLS-vector pointer and releases the automatic
+TLS mappings; guest side effects from callbacks or DllMain cannot be undone.
