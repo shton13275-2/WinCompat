@@ -91,6 +91,9 @@ bool runTlsIsolationFixture() {
     ok &= expect(scheduler.createThread(workerStart, 0U, first, error) &&
                      scheduler.createThread(workerStart, 0U, second, error),
                  "creates two simultaneously live workers with TLS-bearing DLLs");
+    ok &= expect(memory.canWrite(0x70000000ULL, 0x4000U) &&
+                     memory.canWrite(0x70005000ULL, 0x4000U),
+                 "keeps both scheduler-owned worker stacks mapped after TLS attach callbacks");
     const auto firstTeb = adapter.tebForThread(first);
     const auto secondTeb = adapter.tebForThread(second);
     std::uint64_t firstVector = 0U, secondVector = 0U;
