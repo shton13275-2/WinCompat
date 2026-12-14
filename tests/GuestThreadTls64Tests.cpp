@@ -27,6 +27,7 @@ int main() {
     constexpr std::uint64_t apiThunk = 0x0000000180300000ULL;
     constexpr std::uint64_t tebBase = 0x0000000070000000ULL;
     constexpr std::uint64_t secondTebBase = 0x0000000070001000ULL;
+    constexpr std::uint64_t failureTebBase = 0x0000000070002000ULL;
     constexpr std::uint64_t stackBase = 0x0000000071000000ULL;
     constexpr std::uint64_t exitAddress = 0x0000000072000000ULL;
     constexpr std::uint64_t tlsMin = 0x0000000073000000ULL;
@@ -38,7 +39,8 @@ int main() {
                  memory.map(importerBase, 0x4000U, {true, true, true}) &&
                  memory.map(apiThunk, 0x10U, {true, false, true}) &&
                  memory.map(tebBase, 0x1000U, {true, true, false}) &&
-                 memory.map(secondTebBase, 0x1000U, {true, true, false}),
+                 memory.map(secondTebBase, 0x1000U, {true, true, false}) &&
+                 memory.map(failureTebBase, 0x1000U, {true, true, false}),
                  "maps EXE, DLL, API, and TEB fixtures");
 
     const auto writeNotificationCode = [&](std::uint64_t imageBase,
@@ -186,6 +188,27 @@ int main() {
                  memory.read64(secondTebBase + 0x58U, secondPublished) &&
                  secondPublished == 0U,
                  "detaches the second thread and clears only its TEB TLS vector");
+
+    const std::array<runtime::GuestCodeRegion64, 1U> incompleteRegions{{
+        {exeBase + 0x200U, 0x200U}
+    }};
+    runtime::GuestThreadTls64 failedThreadTls;
+    const auto failedAttach = failedThreadTls.attach(
+        memory, failureTebBase, layouts, dlls, executable,
+        incompleteRegions, dispatcher, stackBase, 0x1000U,
+        exitAddress, tlsMin, tlsMax);
+    std::uint64_t failurePublished = 0U;
+    ok &= expect(!failedAttach.success &&
+                 failedThreadTls.state() == runtime::GuestThreadTlsState64::failed &&
+                 memory.read64(failureTebBase + 0x58U, failurePublished) &&
+                 failurePublished != 0U,
+                 "retains ownership after a partially failed thread attach");
+    ok &= expect(failedThreadTls.releaseAfterFailure(memory) &&
+                 failedThreadTls.state() == runtime::GuestThreadTlsState64::detached &&
+                 memory.read64(failureTebBase + 0x58U, failurePublished) &&
+                 failurePublished == 0U &&
+                 failedThreadTls.vectorBase() == 0U,
+                 "allows explicit forced cleanup after failed thread notifications");
 
     const auto duplicate = threadTls.detach(
         memory, dlls, executable, regions, dispatcher,
