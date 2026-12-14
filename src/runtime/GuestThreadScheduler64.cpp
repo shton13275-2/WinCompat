@@ -310,15 +310,20 @@ GuestThreadWaitResult64 GuestThreadScheduler64::waitThreadOn(
         waiter->state.registers[cpu::registerIndex(cpu::Register64::rax)] = 258U;
         return GuestThreadWaitResult64::timedOut;
     }
-    waiter->status = GuestThreadState64::blocked;
-    waiter->waitingOnThreadId = targetId;
-    waiter->waitResult = 0U;
-    waiter->waitDeadlineMilliseconds = timeoutMilliseconds == 0xFFFFFFFFU
+    const auto deadline = timeoutMilliseconds == 0xFFFFFFFFU
         ? 0U
         : (virtualTimeMilliseconds_ >
             std::numeric_limits<std::uint64_t>::max() - timeoutMilliseconds
             ? std::numeric_limits<std::uint64_t>::max()
             : virtualTimeMilliseconds_ + timeoutMilliseconds);
+    if (deadline != 0U && deadline <= virtualTimeMilliseconds_) {
+        waiter->state.registers[cpu::registerIndex(cpu::Register64::rax)] = 258U;
+        return GuestThreadWaitResult64::timedOut;
+    }
+    waiter->status = GuestThreadState64::blocked;
+    waiter->waitingOnThreadId = targetId;
+    waiter->waitResult = 0U;
+    waiter->waitDeadlineMilliseconds = deadline;
     return GuestThreadWaitResult64::blocked;
 }
 
@@ -343,13 +348,18 @@ GuestThreadWaitResult64 GuestThreadScheduler64::waitPrimaryThreadOn(
         primaryWakeResult_ = 258U;
         return GuestThreadWaitResult64::timedOut;
     }
-    primaryWaitingOnThreadId_ = targetId;
-    primaryWaitDeadlineMilliseconds_ = timeoutMilliseconds == 0xFFFFFFFFU
+    const auto deadline = timeoutMilliseconds == 0xFFFFFFFFU
         ? 0U
         : (virtualTimeMilliseconds_ >
             std::numeric_limits<std::uint64_t>::max() - timeoutMilliseconds
             ? std::numeric_limits<std::uint64_t>::max()
             : virtualTimeMilliseconds_ + timeoutMilliseconds);
+    if (deadline != 0U && deadline <= virtualTimeMilliseconds_) {
+        primaryWakeResult_ = 258U;
+        return GuestThreadWaitResult64::timedOut;
+    }
+    primaryWaitingOnThreadId_ = targetId;
+    primaryWaitDeadlineMilliseconds_ = deadline;
     primaryWakeResult_ = 0U;
     return GuestThreadWaitResult64::blocked;
 }
