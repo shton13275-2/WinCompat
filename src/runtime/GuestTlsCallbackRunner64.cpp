@@ -28,7 +28,8 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
     std::span<const GuestCodeRegion64> codeRegions,
     const GuestApiDispatcher64& dispatcher,
     std::uint64_t stackBase, std::uint64_t stackSize,
-    std::uint64_t exitAddress, std::uint64_t instructionLimit) {
+    std::uint64_t exitAddress, std::uint64_t instructionLimit,
+    std::uint32_t reason) {
     GuestTlsCallbackExecutionResult64 result{};
     if (callbacks.empty()) {
         result.success = true;
@@ -106,7 +107,7 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
         initialState.gsBase = tebBase;
         initialState.registers[cpu::registerIndex(cpu::Register64::rcx)] =
             callback.imageBase;
-        initialState.registers[cpu::registerIndex(cpu::Register64::rdx)] = 1U;
+        initialState.registers[cpu::registerIndex(cpu::Register64::rdx)] = reason;
         initialState.registers[cpu::registerIndex(cpu::Register64::r8)] = 0U;
         initialState.registers[cpu::registerIndex(cpu::Register64::rsp)] =
             initialRsp;
