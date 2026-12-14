@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <span>
 #include <vector>
 
 int main() {
@@ -29,7 +30,10 @@ int main() {
         initFirst == first + runtime::kGuestLdrEntry64MinimumSize +
             runtime::kGuestLdrEntry64InInitializationOrderLinksOffset &&
         initLast == initFirst &&
-        memory.read64(base + runtime::kGuestPebLdrData64LengthOffset, back) == false;
+        memory.readBytes(base + runtime::kGuestPebLdrData64LengthOffset,
+            std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(&back), 4U)) &&
+        static_cast<std::uint32_t>(back & 0xFFFFFFFFU) ==
+            runtime::kGuestPebLdrData64MinimumSize;
     const runtime::GuestPebLoaderModule64 second{
         u"C:\\app\\second.dll", u"second.dll",
         0x190000000ULL, 0x190001000ULL, 0x3000U};
