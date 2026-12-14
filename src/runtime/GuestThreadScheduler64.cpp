@@ -1,0 +1,243 @@
+#include "wincompat/runtime/GuestThreadScheduler64.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace wincompat::runtime {
+namespace {
+constexpr std::uint64_t kPageSize = 4096U;
+constexpr std::uint64_t kMinimumStackSize = 4096U;
+constexpr std::uint64_t kMaximumStackSize = 8U * 1024U * 1024U;
+constexpr std::size_t kMaximumThreads = 64U;
+constexpr std::size_t kMaximumCodeRegions = 4096U;
+
+std::uint64_t alignUp(std::uint64_t value, std::uint64_t alignment) noexcept {
+    if (value > std::numeric_limits<std::uint64_t>::max() - (alignment - 1U)) return 0U;
+    return ((value + alignment - 1U) / alignment) * alignment;
+}
+} // namespace
+
+GuestThreadScheduler64::GuestThreadScheduler64(
+    cpu::Memory64& memory, const GuestApiDispatcher64& dispatcher,
+    std::span<const GuestCodeRegion64> codeRegions, std::uint64_t exitAddress,
+    std::uint32_t primaryThreadId, std::uint64_t defaultStackSize,
+    std::uint64_t firstStackBase)
+    : memory_(&memory), dispatcher_(&dispatcher),
+      primaryThreadId_(primaryThreadId == 0U ? 1U : primaryThreadId),
+      currentThreadId_(primaryThreadId == 0U ? 1U : primaryThreadId),
+      exitAddress_(exitAddress), nextStackBase_(firstStackBase) {
+    if (codeRegions.empty() || codeRegions.size() > kMaximumCodeRegions ||
+        exitAddress_ == 0U) {
+        initializationError_ = "x64 scheduler requires code regions and an exit address";
+        return;
+    }
+    try { codeRegions_.assign(codeRegions.begin(), codeRegions.end()); }
+    catch (...) {
+        initializationError_ = "Could not copy x64 executable regions";
+        return;
+    }
+    for (std::size_t i = 0U; i < codeRegions_.size(); ++i) {
+        const auto& region = codeRegions_[i];
+        if (region.size == 0U ||
+            region.size > std::numeric_limits<std::uint64_t>::max() - region.base ||
+            region.size > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) ||
+            !memory.canExecute(region.base, static_cast<std::size_t>(region.size))) {
+            initializationError_ = "An x64 scheduler region is not executable memory";
+            return;
+        }
+        const auto end = region.base + region.size;
+        for (std::size_t j = 0U; j < i; ++j) {
+            const auto& previous = codeRegions_[j];
+            if (region.base < previous.base + previous.size &&
+                previous.base < end) {
+                initializationError_ = "x64 scheduler executable regions overlap";
+                return;
+            }
+        }
+    }
+    const auto aligned = alignUp(std::max(defaultStackSize, kMinimumStackSize), kPageSize);
+    if (aligned == 0U || aligned > kMaximumStackSize ||
+        (firstStackBase % kPageSize) != 0U) {
+        initializationError_ = "x64 scheduler stack configuration is invalid";
+        return;
+    }
+    defaultStackSize_ = aligned;
+    valid_ = true;
+}
+
+GuestThreadScheduler64::~GuestThreadScheduler64() {
+    for (auto& thread : threads_) releaseStack(thread);
+}
+bool GuestThreadScheduler64::valid() const noexcept { return valid_; }
+const std::string& GuestThreadScheduler64::initializationError() const noexcept { return initializationError_; }
+
+bool GuestThreadScheduler64::isExecutableAddress(std::uint64_t address) const noexcept {
+    for (const auto& region : codeRegions_)
+        if (address >= region.base && address - region.base < region.size) return true;
+    return false;
+}
+GuestThreadScheduler64::Thread* GuestThreadScheduler64::findThread(std::uint32_t id) noexcept {
+    const auto it = std::find_if(threads_.begin(), threads_.end(),
+        [id](const Thread& t) { return t.id == id; });
+    return it == threads_.end() ? nullptr : &*it;
+}
+const GuestThreadScheduler64::Thread* GuestThreadScheduler64::findThread(std::uint32_t id) const noexcept {
+    const auto it = std::find_if(threads_.begin(), threads_.end(),
+        [id](const Thread& t) { return t.id == id; });
+    return it == threads_.end() ? nullptr : &*it;
+}
+void GuestThreadScheduler64::releaseStack(Thread& thread) noexcept {
+    if (memory_ != nullptr && thread.stackBase != 0U && thread.stackSize != 0U) {
+        static_cast<void>(memory_->unmap(thread.stackBase, thread.stackSize));
+        thread.stackBase = 0U;
+        thread.stackSize = 0U;
+    }
+}
+void GuestThreadScheduler64::notifyCurrentThreadChanged() noexcept {
+    if (!currentThreadChangedCallback_) return;
+    try { currentThreadChangedCallback_(currentThreadId_); } catch (...) {}
+}
+
+bool GuestThreadScheduler64::createThread(
+    std::uint64_t startAddress, std::uint64_t parameter,
+    std::uint32_t& threadHandle, std::uint32_t& error, std::uint64_t stackSize) {
+    threadHandle = 0U;
+    error = 0U;
+    if (!valid_ || memory_ == nullptr || dispatcher_ == nullptr ||
+        !isExecutableAddress(startAddress)) {
+        error = kGuestThreadErrorInvalidParameter64;
+        return false;
+    }
+    std::size_t openCount = 0U;
+    for (const auto& thread : threads_) if (thread.handleOpen) ++openCount;
+    if (openCount >= kMaximumThreads) {
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+    const auto requested = stackSize == 0U ? defaultStackSize_ :
+        alignUp(std::max(stackSize, kMinimumStackSize), kPageSize);
+    if (requested == 0U || requested > kMaximumStackSize) {
+        error = kGuestThreadErrorInvalidParameter64;
+        return false;
+    }
+
+    std::uint64_t base = 0U;
+    for (std::size_t attempt = 0U; attempt < 64U; ++attempt) {
+        const auto candidate = alignUp(nextStackBase_, kPageSize);
+        if (candidate == 0U || candidate > std::numeric_limits<std::uint64_t>::max() - requested - kPageSize) break;
+        nextStackBase_ = candidate + requested + kPageSize;
+        if (memory_->map(candidate, requested, {true, true, false})) {
+            base = candidate;
+            break;
+        }
+    }
+    if (base == 0U) {
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+    const auto top = base + requested;
+    // Windows x64 entry invariant: RSP % 16 == 8 and 32 bytes of caller
+    // shadow space are available above the return address.
+    const auto rsp = top - 8U;
+    if (!memory_->write64(rsp, exitAddress_)) {
+        static_cast<void>(memory_->unmap(base, requested));
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+
+    auto id = nextThreadId_++;
+    while (id == 0U || id == primaryThreadId_ || findThread(id) != nullptr) {
+        id = nextThreadId_++;
+        if (nextThreadId_ == 0U) nextThreadId_ = 2U;
+    }
+    Thread thread{};
+    thread.id = id;
+    thread.stackBase = base;
+    thread.stackSize = requested;
+    thread.state.rip = startAddress;
+    thread.state.registers[cpu::registerIndex(cpu::Register64::rsp)] = rsp;
+    thread.state.registers[cpu::registerIndex(cpu::Register64::rcx)] = parameter;
+    try { threads_.push_back(std::move(thread)); }
+    catch (...) {
+        static_cast<void>(memory_->unmap(base, requested));
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+    threadHandle = id;
+    return true;
+}
+
+GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructionBudget) {
+    GuestThreadStep64 step{};
+    if (!valid_ || instructionBudget == 0U || threads_.empty()) return step;
+    const auto count = threads_.size();
+    for (std::size_t checked = 0U; checked < count; ++checked) {
+        const auto index = nextThreadIndex_++ % count;
+        auto& thread = threads_[index];
+        if (!thread.handleOpen || thread.status != GuestThreadState64::ready) continue;
+        step.ranThread = true;
+        step.threadId = thread.id;
+        thread.status = GuestThreadState64::running;
+        currentThreadId_ = thread.id;
+        notifyCurrentThreadChanged();
+        const auto execution = run64WithApiDispatch(
+            *memory_, codeRegions_, thread.state, *dispatcher_, exitAddress_, instructionBudget);
+        thread.state = execution.state;
+        thread.instructionsExecuted += execution.instructionsExecuted;
+        step.instructionsExecuted = execution.instructionsExecuted;
+        if (execution.reason == cpu::StopReason64::instructionLimit) {
+            thread.status = GuestThreadState64::ready;
+        } else if (execution.completed()) {
+            thread.status = GuestThreadState64::terminated;
+            thread.exitCode = static_cast<std::uint32_t>(
+                thread.state.registers[cpu::registerIndex(cpu::Register64::rax)]);
+        } else {
+            thread.status = GuestThreadState64::failed;
+            thread.error = execution.error.empty() ? "x64 guest thread execution failed" : execution.error;
+            thread.exitCode = 1U;
+        }
+        step.state = thread.status;
+        step.error = thread.error;
+        currentThreadId_ = primaryThreadId_;
+        notifyCurrentThreadChanged();
+        return step;
+    }
+    currentThreadId_ = primaryThreadId_;
+    return step;
+}
+
+bool GuestThreadScheduler64::getThreadInfo(
+    std::uint32_t handle, GuestThreadInfo64& info, std::uint32_t& error) const noexcept {
+    const auto* thread = findThread(handle);
+    if (thread == nullptr || !thread->handleOpen) {
+        error = kGuestThreadErrorInvalidHandle64;
+        return false;
+    }
+    info = {thread->id, thread->status, thread->exitCode,
+            thread->instructionsExecuted, thread->error};
+    error = 0U;
+    return true;
+}
+bool GuestThreadScheduler64::closeThread(std::uint32_t handle, std::uint32_t& error) noexcept {
+    auto* thread = findThread(handle);
+    if (thread == nullptr || !thread->handleOpen) {
+        error = kGuestThreadErrorInvalidHandle64;
+        return false;
+    }
+    thread->handleOpen = false;
+    if (thread->status == GuestThreadState64::terminated ||
+        thread->status == GuestThreadState64::failed) releaseStack(*thread);
+    error = 0U;
+    return true;
+}
+std::uint32_t GuestThreadScheduler64::currentThreadId() const noexcept { return currentThreadId_; }
+std::uint32_t GuestThreadScheduler64::primaryThreadId() const noexcept { return primaryThreadId_; }
+std::size_t GuestThreadScheduler64::threadCount() const noexcept {
+    return static_cast<std::size_t>(std::count_if(threads_.begin(), threads_.end(),
+        [](const Thread& t) { return t.handleOpen; }));
+}
+void GuestThreadScheduler64::setCurrentThreadChangedCallback(std::function<void(std::uint32_t)> callback) {
+    currentThreadChangedCallback_ = std::move(callback);
+}
+} // namespace wincompat::runtime
