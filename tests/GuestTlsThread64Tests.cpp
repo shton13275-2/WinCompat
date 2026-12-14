@@ -72,5 +72,47 @@ int main() {
                          sizeof(assignedIndex))) && assignedIndex == 0U,
                  "assigns the dense TLS module index into the image");
 
+    cpu::Memory64 rollbackMemory(0x20000U);
+    constexpr std::uint64_t rollbackImage = 0x0000000141000000ULL;
+    constexpr std::uint64_t rollbackTeb = 0x0000000074000000ULL;
+    constexpr std::uint64_t rollbackBlock = 0x0000000075000000ULL;
+    constexpr std::uint64_t occupiedVector = 0x0000000075100000ULL;
+    ok &= expect(rollbackMemory.map(rollbackImage, 0x3000U,
+                                    {true, true, true}) &&
+                     rollbackMemory.map(rollbackTeb, 0x1000U,
+                                        {true, true, false}) &&
+                     rollbackMemory.map(occupiedVector, 0x1000U,
+                                        {true, true, false}),
+                 "prepares a TLS setup whose vector address is occupied");
+    const std::uint32_t originalIndex = 0xAABBCCDDU;
+    ok &= expect(rollbackMemory.writeBytes(
+                     rollbackImage + 0x1300U,
+                     std::span<const std::uint8_t>(
+                         reinterpret_cast<const std::uint8_t*>(&originalIndex),
+                         sizeof(originalIndex))),
+                 "sets a previous TLS index value for rollback verification");
+    auto rollbackTls = tls;
+    rollbackTls.callbackRvas.clear();
+    const std::vector<runtime::GuestTlsModuleLayout64> rollbackModules{
+        {"rollback.dll", rollbackImage, true, rollbackTls}};
+    const std::array<std::uint64_t, 1> rollbackBlocks{rollbackBlock};
+    const auto rollback = runtime::initializeGuestTlsForThread64(
+        rollbackMemory, rollbackTeb, occupiedVector,
+        rollbackModules, rollbackBlocks);
+    std::uint32_t restoredIndex = 0U;
+    std::uint64_t unpublishedVector = 1U;
+    ok &= expect(!rollback.valid &&
+                     !rollbackMemory.canRead(rollbackBlock, 1U) &&
+                     rollbackMemory.readBytes(
+                         rollbackImage + 0x1300U,
+                         std::span<std::uint8_t>(
+                             reinterpret_cast<std::uint8_t*>(&restoredIndex),
+                             sizeof(restoredIndex))) &&
+                     restoredIndex == originalIndex &&
+                     rollbackMemory.read64(rollbackTeb + 0x58U,
+                                           unpublishedVector) &&
+                     unpublishedVector == 0U,
+                 "rolls back TLS blocks and index writes when vector publication fails");
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
