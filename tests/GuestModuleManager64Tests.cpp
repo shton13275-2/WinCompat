@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestModuleManager64.hpp"
+#include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -475,6 +476,131 @@ int main() {
         ok &= expect(unloadManager.unloadAllModules(unloadError) &&
                          unloadManager.loadedModuleCount() == 0U,
                      "treats repeated empty teardown as successful");
+    }
+
+    {
+        cpu::Memory64 dynamicMemory(0x30000U);
+        runtime::VirtualFileSystem dynamicFs(1024U * 1024U);
+        runtime::ApiRegistry dynamicRegistry;
+        runtime::GuestModuleManager64 dynamicManager(
+            dynamicMemory, dynamicFs, dynamicRegistry);
+        constexpr std::uint64_t loaderBase = 0x0000000070000000ULL;
+        ok &= expect(dynamicMemory.map(loaderBase, 0x1000U,
+                         cpu::MemoryPermissions64{true, true, false}),
+                     "maps guest loader storage for dynamic module synchronization");
+        auto dynamicPebLists = std::make_shared<runtime::GuestPebLoaderLists64>();
+        std::string pebError;
+        ok &= expect(dynamicPebLists->initialize(dynamicMemory, loaderBase, {}, pebError),
+                     "initializes an empty guest PEB loader list");
+        dynamicManager.attachPebLoaderLists(dynamicPebLists);
+        ok &= expect(
+            putFile(dynamicFs, "C:/dynamic/root.dll",
+                    makeDllWithImport("child.dll")) &&
+                putFile(dynamicFs, "C:/dynamic/child.dll", makeDll()),
+            "stores a dynamic DLL and its dependency");
+        std::uint64_t dynamicHandle = 0U;
+        std::string dynamicError;
+        const bool dynamicLoaded = dynamicManager.loadLibrary(
+            "C:/dynamic/root.dll", dynamicHandle, dynamicError);
+        const auto dynamicModules = dynamicManager.snapshotLoadedModules();
+        if (!dynamicLoaded) {
+            std::cerr << "Dynamic DLL load error: " << dynamicError << '\n';
+        }
+        ok &= expect(dynamicLoaded && dynamicModules.size() == 2U &&
+                         dynamicPebLists->size() == 2U,
+                     "loads a dynamic DLL and publishes it and its dependency in PEB lists");
+        const bool childUnloadBlocked =
+            !dynamicManager.unloadLibrary("child.dll", dynamicError);
+        if (!childUnloadBlocked) {
+            std::cerr << "Unexpected child unload success; error: "
+                      << dynamicError << '\n';
+        }
+        ok &= expect(childUnloadBlocked &&
+                         dynamicManager.loadedModuleCount() == 2U &&
+                         dynamicRegistry.hasModule("child.dll"),
+                     "refuses to unload a DLL while another loaded module depends on it");
+        const bool rootUnloaded = dynamicManager.unloadLibrary(
+            "root.dll", dynamicError);
+        if (!rootUnloaded) {
+            std::cerr << "Root DLL unload error: " << dynamicError << '\n';
+        }
+        ok &= expect(rootUnloaded &&
+                         dynamicManager.loadedModuleCount() == 1U &&
+                         dynamicPebLists->size() == 1U &&
+                         !dynamicRegistry.hasModule("root.dll") &&
+                         !dynamicMemory.canRead(dynamicModules[0U].imageBase + 0x1000U, 1U),
+                     "unloads an unreferenced importer and releases its image/export namespace");
+        const bool childUnloaded = dynamicManager.unloadLibrary(
+            "C:/dynamic/child.dll", dynamicError);
+        if (!childUnloaded) {
+            std::cerr << "Child DLL unload error: " << dynamicError << '\n';
+        }
+        ok &= expect(childUnloaded &&
+                         dynamicManager.loadedModuleCount() == 0U &&
+                         dynamicPebLists->size() == 0U &&
+                         dynamicRegistry.moduleCount() == 0U &&
+                         !dynamicMemory.canRead(dynamicModules[1U].imageBase + 0x1000U, 1U),
+                     "unloads the dependency after its importer is removed");
+        ok &= expect(!dynamicManager.unloadLibrary(
+                         "missing.dll", dynamicError) &&
+                         dynamicError.find("not loaded") != std::string::npos,
+                     "reports attempts to unload a module that is not loaded");
+    }
+
+
+    {
+        cpu::Memory64 capacityMemory(0x30000U);
+        runtime::VirtualFileSystem capacityFs(1024U * 1024U);
+        runtime::ApiRegistry capacityRegistry;
+        runtime::GuestModuleManager64 capacityManager(
+            capacityMemory, capacityFs, capacityRegistry);
+        constexpr std::uint64_t loaderBase = 0x0000000070000000ULL;
+        ok &= expect(capacityMemory.map(loaderBase, 0x1000U,
+                         cpu::MemoryPermissions64{true, true, false}),
+                     "maps guest loader storage for capacity rollback coverage");
+        std::vector<runtime::GuestPebLoaderModule64> existingModules;
+        for (std::size_t index = 0U;
+             index + 1U < runtime::GuestPebLoaderLists64::kCapacity; ++index) {
+            const auto suffix = std::to_string(index);
+            runtime::GuestPebLoaderModule64 module{};
+            module.fullName = u"C:\\existing";
+            for (const char character : suffix) {
+                module.fullName.push_back(static_cast<char16_t>(character));
+            }
+            module.fullName += u".dll";
+            module.baseName = u"existing";
+            for (const char character : suffix) {
+                module.baseName.push_back(static_cast<char16_t>(character));
+            }
+            module.baseName += u".dll";
+            module.imageBase = 0x0000000100000000ULL +
+                static_cast<std::uint64_t>(index) * 0x10000U;
+            module.imageSize = 0x4000U;
+            existingModules.push_back(module);
+        }
+        auto capacityPebLists = std::make_shared<runtime::GuestPebLoaderLists64>();
+        std::string capacityError;
+        ok &= expect(capacityPebLists->initialize(
+                         capacityMemory, loaderBase, existingModules, capacityError) &&
+                         capacityPebLists->size() ==
+                             runtime::GuestPebLoaderLists64::kCapacity - 1U,
+                     "fills all but one guest PEB loader slot");
+        capacityManager.attachPebLoaderLists(capacityPebLists);
+        ok &= expect(
+            putFile(capacityFs, "C:/capacity/root.dll",
+                    makeDllWithImport("child.dll")) &&
+                putFile(capacityFs, "C:/capacity/child.dll", makeDll()),
+            "stores a two-module dependency transaction for capacity rollback");
+        std::uint64_t capacityHandle = 0U;
+        const bool capacityLoadSucceeded = capacityManager.loadLibrary(
+            "C:/capacity/root.dll", capacityHandle, capacityError);
+        ok &= expect(!capacityLoadSucceeded &&
+                         capacityManager.loadedModuleCount() == 0U &&
+                         capacityRegistry.moduleCount() == 0U &&
+                         capacityPebLists->size() ==
+                             runtime::GuestPebLoaderLists64::kCapacity - 1U &&
+                         !capacityMemory.canRead(kBase + 0x1000U, 1U),
+                     "rolls back the entire DLL dependency transaction when PEB capacity is exhausted");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

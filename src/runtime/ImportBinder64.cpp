@@ -174,8 +174,10 @@ ImportBindResult64 bindPE32PlusImports(
             }
             if (resolution.guestAddress == 0U ||
                 resolution.guestAddress > kMaximumUserAddress ||
-                !memory.canExecute(resolution.guestAddress, 1U)) {
-                return failure("Registered PE32+ API address is not executable user guest memory");
+                (resolution.executable
+                    ? !memory.canExecute(resolution.guestAddress, 1U)
+                    : !memory.canRead(resolution.guestAddress, 1U))) {
+                return failure("Registered PE32+ import address does not have the required guest memory permissions");
             }
             writes.push_back(PendingWrite64{
                 slotAddress, resolution.guestAddress, 0U

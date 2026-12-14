@@ -8,12 +8,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <span>
 #include <vector>
 
 namespace wincompat::runtime {
+
+class GuestPebLoaderLists64;
 
 struct GuestLoadedModuleInfo64 {
     std::string baseName;
@@ -33,6 +36,8 @@ public:
                          VirtualFileSystem& fileSystem,
                          ApiRegistry& registry) noexcept;
 
+    void attachPebLoaderLists(
+        const std::shared_ptr<GuestPebLoaderLists64>& lists) noexcept;
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint64_t& moduleHandle,
                                    std::string& error);
@@ -46,6 +51,10 @@ public:
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
     // Releases every mapped DLL and its export namespace. The caller must
     // execute process/thread detach notifications before calling this method.
+    // Unloads one DLL only when no other loaded module depends on it.
+    // Process/thread detach notifications remain the caller's responsibility.
+    [[nodiscard]] bool unloadLibrary(std::string_view path,
+                                     std::string& error);
     [[nodiscard]] bool unloadAllModules(std::string& error);
     [[nodiscard]] std::vector<GuestLoadedModuleInfo64>
     snapshotLoadedModules() const;
@@ -79,6 +88,7 @@ private:
     cpu::Memory64* memory_{nullptr};
     VirtualFileSystem* fileSystem_{nullptr};
     ApiRegistry* registry_{nullptr};
+    std::weak_ptr<GuestPebLoaderLists64> pebLoaderLists_;
     std::vector<LoadedModule> modules_;
 };
 
