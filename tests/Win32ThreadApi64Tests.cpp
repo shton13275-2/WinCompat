@@ -44,6 +44,24 @@ int main() {
     using namespace wincompat::runtime;
     using namespace wincompat::cpu;
     bool ok = true;
+    {
+        ApiRegistry rollbackRegistry;
+        ok &= expect(rollbackRegistry.registerFunction("kernel32.dll", "Probe", 0x1234U),
+                     "registers API export for targeted rollback test");
+        ok &= expect(!rollbackRegistry.unregisterFunction("kernel32.dll", "Probe", 0x9999U),
+                     "refuses to remove an export whose address changed");
+        ok &= expect(rollbackRegistry.unregisterFunction("KERNEL32.DLL", "Probe", 0x1234U),
+                     "removes a function export by normalized module and expected address");
+        ok &= expect(rollbackRegistry.unregisterModuleIfEmpty("kernel32.dll") &&
+                         rollbackRegistry.moduleCount() == 0U,
+                     "removes a newly-created module after its last export is rolled back");
+        ok &= expect(rollbackRegistry.registerModule("kernelbase.dll") &&
+                         rollbackRegistry.registerOrdinal("kernelbase.dll", 7U, 0x5678U),
+                     "registers ordinal export for rollback test");
+        ok &= expect(rollbackRegistry.unregisterOrdinal("kernelbase.dll", 7U, 0x5678U) &&
+                         rollbackRegistry.unregisterModuleIfEmpty("kernelbase.dll"),
+                     "removes ordinal export and then its empty module");
+    }
     cpu::Memory64 memory(0x100000U);
     constexpr std::uint64_t code = 0x0000000140000000ULL;
     constexpr std::uint64_t thunk = 0x0000000050000000ULL;
