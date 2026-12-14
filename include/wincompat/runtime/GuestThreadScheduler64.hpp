@@ -70,6 +70,16 @@ public:
     [[nodiscard]] std::size_t threadCount() const noexcept;
     void setCurrentThreadChangedCallback(
         std::function<void(std::uint32_t)> callback);
+    // The creation hook runs before the thread becomes runnable and may set
+    // its GS base after constructing its TEB/TLS state. A failed hook must
+    // roll back any resources it allocated.
+    void setThreadCreatedCallback(std::function<bool(
+        std::uint32_t, std::uint64_t, std::uint64_t,
+        cpu::CpuState64&, std::uint32_t&)> callback);
+    // Called exactly once after execution ends, before the worker stack is
+    // released. The hook may run DLL_THREAD_DETACH/TLS callbacks.
+    void setThreadTerminatedCallback(std::function<bool(
+        std::uint32_t, cpu::CpuState64&, std::string&)> callback);
 
 private:
     struct Thread {
@@ -81,6 +91,7 @@ private:
         std::uint32_t exitCode{kGuestThreadStillActive64};
         std::uint64_t instructionsExecuted{0U};
         bool handleOpen{true};
+        bool lifecycleAttached{false};
         std::string error;
     };
     [[nodiscard]] Thread* findThread(std::uint32_t id) noexcept;
@@ -101,6 +112,10 @@ private:
     std::uint64_t defaultStackSize_{64U * 1024U};
     std::uint64_t nextStackBase_{0x0000000074000000ULL};
     std::function<void(std::uint32_t)> currentThreadChangedCallback_;
+    std::function<bool(std::uint32_t, std::uint64_t, std::uint64_t,
+                       cpu::CpuState64&, std::uint32_t&)> threadCreatedCallback_;
+    std::function<bool(std::uint32_t, cpu::CpuState64&, std::string&)>
+        threadTerminatedCallback_;
     std::string initializationError_;
     bool valid_{false};
 };
