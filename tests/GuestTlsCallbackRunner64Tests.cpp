@@ -30,6 +30,8 @@ int main() {
                      memory.map(apiThunk, 0x10U, {true, false, true}) &&
                      memory.map(tebBase, 0x1000U, {true, true, false}) &&
                      memory.map(tlsVectorBase, 0x1000U, {true, true, false}) &&
+                     memory.map(firstImage, 0x1000U, {true, true, false}) &&
+                     memory.map(secondImage, 0x1000U, {true, true, false}) &&
                      memory.write64(tebBase + 0x58U, tlsVectorBase),
                  "maps callback code, API thunk, TEB, and published TLS vector");
     // call apiThunk; ret. The thunk observes the Windows x64 callback ABI.
