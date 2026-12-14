@@ -509,6 +509,39 @@ int main() {
         ok &= expect(dynamicLoaded && dynamicModules.size() == 2U &&
                          dynamicPebLists->size() == 2U,
                      "loads a dynamic DLL and publishes it and its dependency in PEB lists");
+
+        std::uint64_t queriedHandle = 0U;
+        std::uint32_t queryError = 0U;
+        ok &= expect(dynamicManager.getModuleHandle(
+                         "C:/dynamic/ROOT.DLL", queriedHandle, queryError) &&
+                         queriedHandle == dynamicHandle && queryError == 0U,
+                     "finds a loaded PE32+ DLL by case-insensitive full path");
+        pe::ImportedSymbol queriedExport{};
+        queriedExport.name = "SampleData";
+        std::uint64_t queriedAddress = 0U;
+        ok &= expect(dynamicManager.getProcAddress(
+                         dynamicModules[1U].imageBase, queriedExport,
+                         queriedAddress, queryError) &&
+                         queriedAddress == dynamicModules[1U].imageBase + 0x2100U &&
+                         queryError == 0U,
+                     "resolves a named export from a loaded PE32+ DLL");
+        ok &= expect(!dynamicManager.getModuleHandle(
+                         "missing.dll", queriedHandle, queryError) &&
+                         queriedHandle == 0U &&
+                         queryError == runtime::kErrorModuleNotFound64,
+                     "returns ERROR_MOD_NOT_FOUND for an unknown loaded module");
+        pe::ImportedSymbol missingExport{};
+        missingExport.name = "MissingExport";
+        ok &= expect(!dynamicManager.getProcAddress(
+                         dynamicHandle, missingExport, queriedAddress, queryError) &&
+                         queriedAddress == 0U &&
+                         queryError == runtime::kErrorProcedureNotFound64,
+                     "returns ERROR_PROC_NOT_FOUND for an absent export");
+        ok &= expect(!dynamicManager.getProcAddress(
+                         0U, queriedExport, queriedAddress, queryError) &&
+                         queriedAddress == 0U &&
+                         queryError == runtime::kErrorInvalidParameter64,
+                     "rejects a null module handle for GetProcAddress");
         const bool childUnloadBlocked =
             !dynamicManager.unloadLibrary("child.dll", dynamicError);
         if (!childUnloadBlocked) {

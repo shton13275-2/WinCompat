@@ -429,6 +429,58 @@ bool GuestModuleManager64::loadLibraryInternal(
     return true;
 }
 
+
+bool GuestModuleManager64::getModuleHandle(
+    std::string_view moduleName, std::uint64_t& moduleHandle,
+    std::uint32_t& error) const {
+    moduleHandle = 0U;
+    error = 0U;
+    if (moduleName.empty() || moduleName.size() > 260U) {
+        error = kErrorInvalidParameter64;
+        return false;
+    }
+    const auto normalized = moduleNameFromPath(moduleName);
+    const auto found = std::find_if(modules_.begin(), modules_.end(),
+        [&normalized](const LoadedModule& module) {
+            return !module.loading && module.info.baseName == normalized;
+        });
+    if (found == modules_.end()) {
+        error = kErrorModuleNotFound64;
+        return false;
+    }
+    moduleHandle = found->info.imageBase;
+    return moduleHandle != 0U;
+}
+
+bool GuestModuleManager64::getProcAddress(
+    std::uint64_t moduleHandle, const pe::ImportedSymbol& symbol,
+    std::uint64_t& procedureAddress, std::uint32_t& error) const {
+    procedureAddress = 0U;
+    error = 0U;
+    if (moduleHandle == 0U ||
+        (symbol.byOrdinal ? symbol.ordinal == 0U :
+            (symbol.name.empty() || symbol.name.size() > 1024U))) {
+        error = kErrorInvalidParameter64;
+        return false;
+    }
+    const auto found = std::find_if(modules_.begin(), modules_.end(),
+        [moduleHandle](const LoadedModule& module) {
+            return !module.loading && module.info.imageBase == moduleHandle;
+        });
+    if (found == modules_.end()) {
+        error = kErrorModuleNotFound64;
+        return false;
+    }
+    const auto resolved = registry_->resolve(found->info.baseName, symbol);
+    if (resolved.status != ApiLookupStatus::found ||
+        resolved.guestAddress == 0U) {
+        error = kErrorProcedureNotFound64;
+        return false;
+    }
+    procedureAddress = resolved.guestAddress;
+    return true;
+}
+
 bool GuestModuleManager64::unmapModule(LoadedModule& module) noexcept {
     // Remove ownership records only after the corresponding exact mapping was
     // successfully released. A failed range remains available for a later retry.
