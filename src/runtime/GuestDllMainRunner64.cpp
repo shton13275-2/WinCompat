@@ -66,12 +66,19 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
         (exitAddress >= stackBase && exitAddress < stackTop)) {
         return fail(module, "DllMain stack alignment or return sentinel range is invalid");
     }
-    if (!memory.map(stackBase, stackSize,
+    // Scheduler lifecycle hooks can supply an already-mapped worker stack.
+    // Borrow it without unmapping the scheduler's backing region afterward.
+    const bool ownsStackMapping = !memory.canWrite(
+        stackBase, static_cast<std::size_t>(stackSize));
+    if (ownsStackMapping &&
+        !memory.map(stackBase, stackSize,
                     cpu::MemoryPermissions64{true, true, false})) {
         return fail(module, "Could not reserve the temporary DllMain stack");
     }
     if (!memory.write64(initialRsp, exitAddress)) {
-        static_cast<void>(memory.unmap(stackBase, stackSize));
+        if (ownsStackMapping) {
+            static_cast<void>(memory.unmap(stackBase, stackSize));
+        }
         return fail(module, "Could not initialize the DllMain return sentinel");
     }
 
@@ -88,8 +95,7 @@ GuestDllMainExecutionResult64 executeGuestDllMain64(
     const auto execution = run64WithApiDispatch(
         memory, codeRegions, initialState, dispatcher, exitAddress,
         instructionLimit);
-    const bool stackReleased = memory.unmap(stackBase, stackSize);
-    if (!stackReleased) {
+    if (ownsStackMapping && !memory.unmap(stackBase, stackSize)) {
         return fail(module, "Could not release the temporary DllMain stack");
     }
     if (!execution.completed()) {
