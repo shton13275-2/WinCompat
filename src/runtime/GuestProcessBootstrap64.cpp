@@ -41,6 +41,16 @@ void unmapImage(cpu::Memory64& memory,
 }
 
 
+bool writeMemory32(cpu::Memory64& memory, std::uint64_t address,
+                    std::uint32_t value) noexcept {
+    const std::array<std::uint8_t, 4U> bytes{
+        static_cast<std::uint8_t>(value & 0xFFU),
+        static_cast<std::uint8_t>((value >> 8U) & 0xFFU),
+        static_cast<std::uint8_t>((value >> 16U) & 0xFFU),
+        static_cast<std::uint8_t>((value >> 24U) & 0xFFU)};
+    return memory.writeBytes(address, bytes);
+}
+
 bool appendUtf16(std::string_view input, std::vector<std::uint8_t>& output) {
     output.clear();
     for (std::size_t index = 0U; index < input.size();) {
@@ -294,7 +304,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     const std::string currentDirectory = separator == std::string::npos
         ? std::string("C:\\") : effectiveImagePath.substr(0U, separator + 1U);
     const bool parametersInitialized =
-        memory.write32(options.processParametersBase +
+        writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64MaximumLengthOffset,
                        static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
         memory.write32(options.processParametersBase +
@@ -340,6 +350,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         memory.write64(options.tebBase + kTebPebOffset, options.pebBase) &&
         memory.write64(options.tebBase + kTebLastErrorOffset, 0U);
     if (!pebInitialized || !tebInitialized) {
+        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
