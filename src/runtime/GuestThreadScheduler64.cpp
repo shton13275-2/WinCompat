@@ -243,6 +243,7 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
             thread.status == GuestThreadState64::failed) {
             if (primaryWaitingOnThreadId_ == thread.id) {
                 primaryWaitingOnThreadId_ = 0U;
+                primaryThreadWakePending_ = true;
             }
             for (auto& waiter : threads_) {
                 if (waiter.status == GuestThreadState64::blocked &&
@@ -317,6 +318,11 @@ GuestThreadWaitResult64 GuestThreadScheduler64::blockPrimaryThreadOn(
 }
 bool GuestThreadScheduler64::primaryThreadBlocked() const noexcept {
     return primaryWaitingOnThreadId_ != 0U;
+}
+bool GuestThreadScheduler64::consumePrimaryThreadWake() noexcept {
+    const bool pending = primaryThreadWakePending_;
+    primaryThreadWakePending_ = false;
+    return pending;
 }
 
 bool GuestThreadScheduler64::closeThread(std::uint32_t handle, std::uint32_t& error) noexcept {
