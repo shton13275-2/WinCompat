@@ -14,6 +14,12 @@ constexpr std::uint64_t kThunkBytes =
 constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint32_t kErrorNoAccess = 998U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
+constexpr std::uint32_t kErrorInvalidHandle = 6U;
+constexpr std::uint32_t kErrorNotSupported = 50U;
+constexpr std::uint32_t kErrorInvalidParameter = 87U;
+constexpr std::uint32_t kWaitObject0 = 0U;
+constexpr std::uint32_t kWaitFailed = 0xFFFFFFFFU;
+constexpr std::uint32_t kInfinite = 0xFFFFFFFFU;
 
 using cpu::CpuState64;
 using cpu::Memory64;
@@ -61,7 +67,8 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     }
 
     constexpr std::array<const char*, kThreadWin32Api64Count> names{
-        "CreateThread", "GetExitCodeThread", "CloseHandle", "ExitThread"
+        "CreateThread", "GetExitCodeThread", "CloseHandle",
+        "WaitForSingleObject", "ExitThread"
     };
     for (std::size_t i = 0U; i < names.size(); ++i) {
         pe::ImportedSymbol symbol{};
@@ -94,7 +101,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     scheduler.setCurrentThreadChangedCallback(
         [&environment](std::uint32_t id) { environment.setThreadId(id); });
 
-    const std::array<GuestApiHandler64, kThreadWin32Api64Count> handlers{{
+    const std::array<GuestApiHandler64, 3U> handlers{{
         [&scheduler, &environment](CpuState64& state, Memory64& guestMemory) {
             const auto security = arg(state, Register64::rcx);
             const auto stackSize = arg(state, Register64::rdx);
@@ -161,24 +168,83 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             }
             ret(state, 1U);
             return true;
-        },
-        [](CpuState64& state, Memory64&) {
-            ret(state, static_cast<std::uint32_t>(arg(state, Register64::rcx)));
-            return true;
         }
     }};
 
+    const auto waitAddress = thunkBase + 3U * kThunkStride;
+    const bool waitRegistered = dispatcher.registerYieldHandler(
+        waitAddress,
+        [&scheduler, &environment](CpuState64& state, Memory64&, bool& shouldYield) {
+            shouldYield = false;
+            const auto rawHandle = arg(state, Register64::rcx);
+            const auto timeout = static_cast<std::uint32_t>(arg(state, Register64::rdx));
+            if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(state, kWaitFailed);
+                return true;
+            }
+            if (timeout != kInfinite) {
+                environment.setLastError(kErrorNotSupported);
+                ret(state, kWaitFailed);
+                return true;
+            }
+            if (scheduler.currentThreadId() == scheduler.primaryThreadId()) {
+                environment.setLastError(kErrorNotSupported);
+                ret(state, kWaitFailed);
+                return true;
+            }
+            const auto waitResult = scheduler.blockThreadOn(
+                scheduler.currentThreadId(), static_cast<std::uint32_t>(rawHandle));
+            switch (waitResult) {
+            case GuestThreadWaitResult64::blocked:
+                ret(state, kWaitFailed); // Replaced with WAIT_OBJECT_0 on wake.
+                shouldYield = true;
+                return true;
+            case GuestThreadWaitResult64::alreadyCompleted:
+                ret(state, kWaitObject0);
+                return true;
+            case GuestThreadWaitResult64::invalidHandle:
+                environment.setLastError(kErrorInvalidHandle);
+                ret(state, kWaitFailed);
+                return true;
+            case GuestThreadWaitResult64::selfWait:
+                environment.setLastError(kErrorInvalidParameter);
+                ret(state, kWaitFailed);
+                return true;
+            }
+            environment.setLastError(kErrorInvalidParameter);
+            ret(state, kWaitFailed);
+            return true;
+        });
+
+    const auto exitAddress = thunkBase + 4U * kThunkStride;
+    const bool exitRegistered = dispatcher.registerThreadExitHandler(
+        exitAddress,
+        [](CpuState64& state, Memory64&) {
+            ret(state, static_cast<std::uint32_t>(arg(state, Register64::rcx)));
+            return true;
+        });
+
     for (std::size_t i = 0U; i < handlers.size(); ++i) {
         const auto address = thunkBase + i * kThunkStride;
-        const bool handlerRegistered = i == 3U
-            ? dispatcher.registerThreadExitHandler(address, handlers[i])
-            : dispatcher.registerHandler(address, handlers[i]);
-        if (!handlerRegistered ||
-            !registry.registerFunction("kernel32.dll", names[i], address) ||
+        if (!registry.registerFunction("kernel32.dll", names[i], address) ||
             !registry.registerFunction("kernelbase.dll", names[i], address)) {
             result.error = "Could not register an x64 thread API handler";
             return result;
         }
+        if (!dispatcher.registerHandler(address, handlers[i])) {
+            result.error = "Could not register an x64 thread API handler";
+            return result;
+        }
+    }
+    if (!waitRegistered ||
+        !registry.registerFunction("kernel32.dll", names[3U], waitAddress) ||
+        !registry.registerFunction("kernelbase.dll", names[3U], waitAddress) ||
+        !exitRegistered ||
+        !registry.registerFunction("kernel32.dll", names[4U], exitAddress) ||
+        !registry.registerFunction("kernelbase.dll", names[4U], exitAddress)) {
+        result.error = "Could not register an x64 wait or exit API handler";
+        return result;
     }
     result.success = true;
     result.apiCount = handlers.size();
