@@ -165,6 +165,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         options.processParametersBase == 0U ||
         (options.processParametersBase % kEnvironmentPageSize) != 0U ||
         options.processParametersBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
+        options.loaderDataBase == 0U ||
+        (options.loaderDataBase % kEnvironmentPageSize) != 0U ||
+        options.loaderDataBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
         options.processId == 0U || options.threadId == 0U) {
         return failure("The x64 process stack or exit sentinel is invalid");
     }
@@ -250,6 +253,14 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                  options.pebBase, kEnvironmentPageSize) ||
         overlaps(options.processParametersBase, kEnvironmentPageSize,
                  options.tebBase, kEnvironmentPageSize) ||
+        overlaps(options.loaderDataBase, kEnvironmentPageSize,
+                 options.stackBase, options.stackSize) ||
+        overlaps(options.loaderDataBase, kEnvironmentPageSize,
+                 options.pebBase, kEnvironmentPageSize) ||
+        overlaps(options.loaderDataBase, kEnvironmentPageSize,
+                 options.tebBase, kEnvironmentPageSize) ||
+        overlaps(options.loaderDataBase, kEnvironmentPageSize,
+                 options.processParametersBase, kEnvironmentPageSize) ||
         overlaps(options.processParametersBase, kEnvironmentPageSize,
                  options.exitAddress, 1U) ||
         overlaps(options.pebBase, kEnvironmentPageSize,
@@ -263,6 +274,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                     overlaps(options.tebBase, kEnvironmentPageSize,
                              region.base, region.size) ||
                     overlaps(options.processParametersBase, kEnvironmentPageSize,
+                             region.base, region.size) ||
+                    overlaps(options.loaderDataBase, kEnvironmentPageSize,
                              region.base, region.size);
             })) {
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -375,6 +388,58 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                            dependencyRegions.end());
     }
 
+    if (!memory.map(options.loaderDataBase, kEnvironmentPageSize,
+                    environmentPermissions)) {
+        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not reserve x64 loader data");
+    }
+    const auto ldrEntry = options.loaderDataBase + 0x100U;
+    const auto loadHead = options.loaderDataBase + kGuestPebLdrData64InLoadOrderOffset;
+    const auto memoryHead = options.loaderDataBase + kGuestPebLdrData64InMemoryOrderOffset;
+    const auto initHead = options.loaderDataBase + kGuestPebLdrData64InInitializationOrderOffset;
+    const auto fullNameBuffer = options.loaderDataBase + 0x200U;
+    const auto baseNameBuffer = options.loaderDataBase + 0x400U;
+    const auto slash = effectiveImagePath.find_last_of("/\\\\");
+    const auto baseName = slash == std::string::npos ? effectiveImagePath : effectiveImagePath.substr(slash + 1U);
+    const std::uint8_t ldrInitialized = 1U;
+    const bool loaderInitialized =
+        writeMemory32(memory, options.loaderDataBase + kGuestPebLdrData64LengthOffset,
+                      static_cast<std::uint32_t>(kGuestPebLdrData64MinimumSize)) &&
+        memory.writeBytes(options.loaderDataBase + kGuestPebLdrData64InitializedOffset,
+                          std::span<const std::uint8_t>(&ldrInitialized, 1U)) &&
+        writeUnicodeString64(memory, ldrEntry + kGuestLdrEntry64FullDllNameOffset,
+                             fullNameBuffer, effectiveImagePath) &&
+        writeUnicodeString64(memory, ldrEntry + kGuestLdrEntry64BaseDllNameOffset,
+                             baseNameBuffer, baseName) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64DllBaseOffset, loaded.imageBase) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64EntryPointOffset, loaded.entryPoint) &&
+        writeMemory32(memory, ldrEntry + kGuestLdrEntry64SizeOfImageOffset, metadata.image.sizeOfImage) &&
+        memory.write64(loadHead, ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset) &&
+        memory.write64(loadHead + 8U, ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset) &&
+        memory.write64(memoryHead, ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset) &&
+        memory.write64(memoryHead + 8U, ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset) &&
+        memory.write64(initHead, ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset) &&
+        memory.write64(initHead + 8U, ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset, loadHead) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64InLoadOrderLinksOffset + 8U, loadHead) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset, memoryHead) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64InMemoryOrderLinksOffset + 8U, memoryHead) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset, initHead) &&
+        memory.write64(ldrEntry + kGuestLdrEntry64InInitializationOrderLinksOffset + 8U, initHead) &&
+        memory.write64(options.pebBase + kGuestPeb64LdrOffset, options.loaderDataBase);
+    if (!loaderInitialized) {
+        static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not initialize x64 loader lists");
+    }
     GuestProcessBootstrapResult64 result{};
     result.valid = true;
     result.headerSize = metadata.image.sizeOfHeaders;
@@ -386,6 +451,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     result.pebBase = options.pebBase;
     result.tebBase = options.tebBase;
     result.processParametersBase = options.processParametersBase;
+    result.loaderDataBase = options.loaderDataBase;
     result.initialState.rip = result.image.entryPoint;
     result.initialState.gsBase = options.tebBase;
     result.initialState.registers[
@@ -443,6 +509,10 @@ bool releaseGuestProcessBootstrap64(
     }
 
     constexpr std::uint64_t environmentPageSize = 0x1000U;
+    if (bootstrap.loaderDataBase != 0U) {
+        if (!memory.unmap(bootstrap.loaderDataBase, environmentPageSize)) return false;
+        bootstrap.loaderDataBase = 0U;
+    }
     if (bootstrap.processParametersBase != 0U) {
         if (!memory.unmap(bootstrap.processParametersBase, environmentPageSize)) {
             return false;
