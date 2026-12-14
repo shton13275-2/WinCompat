@@ -20,7 +20,7 @@ int main(){
  constexpr std::uint64_t thunk=0x50000000U,stack=0x60000000U,exit=0x70000000U,name=0x61000000U;
  ok&=check(memory.map(stack,0x1000U,{true,true,false}),"map guest stack");
  ok&=check(memory.map(name,0x1000U,{true,true,false}),"map guest string");
- const std::array<std::uint8_t,10> dllName{'n','o','s','u','c','h','.','d','l','l'};
+ const std::array<std::uint8_t,11> dllName{'n','o','s','u','c','h','.','d','l','l',0U};
  ok&=check(memory.writeBytes(name,dllName),"write module name");
  auto installed=runtime::registerModuleWin32Apis64(registry,dispatcher,memory,env,modules,thunk);
  ok&=check(installed.success&&installed.apiCount==3U,"register three x64 module APIs");
