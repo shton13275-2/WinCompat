@@ -60,10 +60,12 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
 
     const auto stackPointer = state.registers[
         cpu::registerIndex(cpu::Register64::rsp)];
+    const bool exitsThread = threadExitHandlers_.contains(guestAddress);
     std::uint64_t returnAddress = 0U;
-    if (!memory.read64(stackPointer, returnAddress) ||
-        (returnAddress != exitAddress &&
-         !memory.canExecute(returnAddress, 1U))) {
+    if (!exitsThread &&
+        (!memory.read64(stackPointer, returnAddress) ||
+         (returnAddress != exitAddress &&
+          !memory.canExecute(returnAddress, 1U)))) {
         return {false, "x64 API call has no valid executable return address"};
     }
 
@@ -82,7 +84,7 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
             stackPointer) {
         return {false, "x64 API handler changed RIP or RSP unexpectedly"};
     }
-    if (threadExitHandlers_.contains(guestAddress)) {
+    if (exitsThread) {
         if (exitAddress == 0U) {
             return {false, "Thread-exit API requires a scheduler exit address"};
         }
