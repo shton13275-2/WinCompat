@@ -260,35 +260,36 @@ int main() {
         const auto actualWaitAddress = resolve(waitRegistry, "WaitForSingleObject");
         ok &= expect(waitApis.success && actualWaitAddress != 0U,
                      "registers the real WaitForSingleObject API thunk");
-        std::uint32_t targetId = 0U;
         std::uint32_t createError = 0U;
-        ok &= expect(waitScheduler.createThread(
-                         waitTargetCode, 0U, targetId, createError),
-                     "creates target worker for real wait-thunk integration");
-
         std::array<std::uint8_t, 27U> callerBytes{
-            0xB9U, 0U, 0U, 0U, 0U,                    // mov ecx, target handle
+            0xB9U, 0U, 0U, 0U, 0U,                    // mov ecx, target handle (patched below)
             0xBAU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,        // mov edx, INFINITE
             0x48U, 0xB8U,                             // mov rax, wait thunk
             0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
             0xFFU, 0xD0U,                             // call rax
             0xC3U                                     // ret
         };
-        for (std::size_t i = 0U; i < sizeof(targetId); ++i)
-            callerBytes[1U + i] = static_cast<std::uint8_t>(targetId >> (i * 8U));
         for (std::size_t i = 0U; i < sizeof(actualWaitAddress); ++i)
             callerBytes[12U + i] =
                 static_cast<std::uint8_t>(actualWaitAddress >> (i * 8U));
         ok &= expect(waitMemory.protect(
                          waitCode, guestBytes.size(), {true, true, false}) &&
-                         waitMemory.writeBytes(waitCallerCode, callerBytes) &&
-                         waitMemory.protect(
-                             waitCode, guestBytes.size(), {true, false, true}),
-                     "writes and seals guest code that calls the registered wait thunk");
+                         waitMemory.writeBytes(waitCallerCode, callerBytes),
+                     "writes guest wait caller before creating workers");
         std::uint32_t waiterId = 0U;
         ok &= expect(waitScheduler.createThread(
                          waitCallerCode, 0U, waiterId, createError),
-                     "creates guest worker that waits on target");
+                     "creates guest waiter first for deterministic scheduling");
+        std::uint32_t targetId = 0U;
+        ok &= expect(waitScheduler.createThread(
+                         waitTargetCode, 0U, targetId, createError),
+                     "creates target worker for real wait-thunk integration");
+        for (std::size_t i = 0U; i < sizeof(targetId); ++i)
+            callerBytes[1U + i] = static_cast<std::uint8_t>(targetId >> (i * 8U));
+        ok &= expect(waitMemory.writeBytes(waitCallerCode, callerBytes) &&
+                         waitMemory.protect(
+                             waitCode, guestBytes.size(), {true, false, true}),
+                     "patches target handle and seals guest wait caller code");
 
         auto waitStep = waitScheduler.runNextQuantum(64U);
         GuestThreadInfo64 waiterInfo{};
