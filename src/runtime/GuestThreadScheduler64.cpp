@@ -235,6 +235,16 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
                 }
             }
         }
+        if (thread.status == GuestThreadState64::terminated ||
+            thread.status == GuestThreadState64::failed) {
+            for (auto& waiter : threads_) {
+                if (waiter.status == GuestThreadState64::blocked &&
+                    waiter.waitingOnThreadId == thread.id) {
+                    waiter.waitingOnThreadId = 0U;
+                    waiter.status = GuestThreadState64::ready;
+                }
+            }
+        }
         step.state = thread.status;
         step.error = thread.error;
         currentThreadId_ = primaryThreadId_;
@@ -262,6 +272,24 @@ bool GuestThreadScheduler64::getThreadInfo(
     error = 0U;
     return true;
 }
+GuestThreadWaitResult64 GuestThreadScheduler64::blockThreadOn(
+    std::uint32_t waiterId, std::uint32_t targetId) noexcept {
+    auto* waiter = findThread(waiterId);
+    const auto* target = findThread(targetId);
+    if (waiter == nullptr || target == nullptr ||
+        !waiter->handleOpen || !target->handleOpen)
+        return GuestThreadWaitResult64::invalidHandle;
+    if (waiterId == targetId) return GuestThreadWaitResult64::selfWait;
+    if (target->status == GuestThreadState64::terminated ||
+        target->status == GuestThreadState64::failed)
+        return GuestThreadWaitResult64::alreadyCompleted;
+    if (waiter->status != GuestThreadState64::ready)
+        return GuestThreadWaitResult64::invalidHandle;
+    waiter->status = GuestThreadState64::blocked;
+    waiter->waitingOnThreadId = targetId;
+    return GuestThreadWaitResult64::blocked;
+}
+
 bool GuestThreadScheduler64::closeThread(std::uint32_t handle, std::uint32_t& error) noexcept {
     auto* thread = findThread(handle);
     if (thread == nullptr || !thread->handleOpen) {
@@ -305,7 +333,8 @@ bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
             }
         }
         if (thread.status == GuestThreadState64::ready ||
-            thread.status == GuestThreadState64::running) {
+            thread.status == GuestThreadState64::running ||
+            thread.status == GuestThreadState64::blocked) {
             thread.status = GuestThreadState64::failed;
             thread.exitCode = 1U;
             thread.error = "x64 guest thread stopped during scheduler shutdown";
