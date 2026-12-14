@@ -1,10 +1,12 @@
 #pragma once
 
 #include "wincompat/runtime/GuestProcessStartup64.hpp"
+#include "wincompat/runtime/GuestThreadScheduler64.hpp"
 
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace wincompat::runtime {
 
@@ -71,5 +73,40 @@ struct GuestProcessExecutionResult64 {
     const GuestApiDispatcher64& dispatcher,
     std::uint64_t exitAddress,
     std::uint64_t instructionLimit = 1000000U);
+
+
+struct GuestProcessCoordinatorStep64 {
+    bool ranPrimary{false};
+    bool ranWorker{false};
+    bool primaryBlocked{false};
+    GuestProcessExecutionStep64 primary;
+    GuestThreadStep64 worker;
+};
+
+// Single-threaded coordinator for the primary session and cooperative workers.
+// Each call executes at most one bounded quantum. A yielded primary wait is
+// parked while worker quanta run; the primary resumes only after its target exits.
+class GuestProcessThreadCoordinator64 {
+public:
+    GuestProcessThreadCoordinator64(
+        GuestProcessExecutionSession64& primary,
+        GuestThreadScheduler64& workers,
+        cpu::Memory64& memory,
+        std::span<const GuestCodeRegion64> codeRegions,
+        const GuestApiDispatcher64& dispatcher,
+        std::uint64_t exitAddress);
+
+    [[nodiscard]] GuestProcessCoordinatorStep64 runNextQuantum(
+        std::uint64_t instructionBudget);
+
+private:
+    GuestProcessExecutionSession64* primary_{nullptr};
+    GuestThreadScheduler64* workers_{nullptr};
+    cpu::Memory64* memory_{nullptr};
+    std::vector<GuestCodeRegion64> codeRegions_;
+    const GuestApiDispatcher64* dispatcher_{nullptr};
+    std::uint64_t exitAddress_{0U};
+    std::string initializationError_;
+};
 
 } // namespace wincompat::runtime
