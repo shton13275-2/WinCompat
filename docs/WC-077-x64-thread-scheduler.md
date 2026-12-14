@@ -241,3 +241,24 @@ DLL_THREAD_DETACH execute with the corresponding worker's GS base/TEB and
 the expected notification reason. Scheduler shutdown drives detach while
 the worker stacks are still mapped and verifies that both TEB allocations
 are released.
+
+
+## Primary-thread execution boundary (2026-12-14)
+
+The primary process thread is still executed by executeGuestProcess64, which runs the initialized startup.initialState to completion in one call. It is not registered as a scheduler-owned worker. The current thread API environment therefore identifies the primary thread while process execution is outside a worker quantum, but WaitForSingleObject(INFINITE) cannot park the primary context and is intentionally rejected when its target is still active.
+
+### GS/TEB ownership clarification
+
+CpuState64 carries gsBase as part of the guest architectural context. GuestProcessStartup64 initializes the primary context with the bootstrap TEB, and each worker's lifecycle attach hook sets that worker's own CpuState64::gsBase to its unique TEB. The interpreter receives and returns the full CPU state for each execution quantum. Consequently, switching between primary and worker execution must select the corresponding saved CpuState64; it must not emulate guest GS by changing the host process GS register or by using one mutable global guest GS base.
+
+The process execution test now asserts that the primary TEB GS base survives API dispatch and process completion.
+
+### Required implementation sequence
+
+1. Refactor the one-shot process executor into a resumable primary execution session that owns the primary CpuState64, cumulative instruction count, and terminal/yield/failure state. Preserve the existing one-shot function as a compatibility wrapper.
+2. Add an explicit primary-thread wait state to the process/scheduler coordinator. A primary wait handler must record the target dependency and yield at the dispatcher boundary; it must not block the host thread or recursively call runNextQuantum.
+3. Let the coordinator alternate bounded primary execution quanta and worker scheduler quanta. A blocked primary context stays parked until the target completes, then resumes at the instruction after the wait thunk with RAX = WAIT_OBJECT_0.
+4. Restore the API environment's current thread ID to the primary ID whenever the primary context is selected, and to the worker ID only while that worker is executing. GS remains in the selected CpuState64.
+5. Add end-to-end guest-code tests for primary-waits-for-worker, worker-waits-for-primary only if primary termination is modeled, nested dependency rejection/deadlock handling, and shutdown while the primary is blocked.
+
+Do not add primary-thread wait by merely allowing blockThreadOn to accept the primary ID: the current scheduler has no saved primary context to park, resume, or wake. The resumable process session and coordinator are prerequisites.
