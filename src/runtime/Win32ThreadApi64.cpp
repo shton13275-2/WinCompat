@@ -227,12 +227,9 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
 
     for (std::size_t i = 0U; i < handlers.size(); ++i) {
         const auto address = thunkBase + i * kThunkStride;
-        if (!registry.registerFunction("kernel32.dll", names[i], address) ||
+        if (!dispatcher.registerHandler(address, handlers[i]) ||
+            !registry.registerFunction("kernel32.dll", names[i], address) ||
             !registry.registerFunction("kernelbase.dll", names[i], address)) {
-            result.error = "Could not register an x64 thread API handler";
-            return result;
-        }
-        if (!dispatcher.registerHandler(address, handlers[i])) {
             result.error = "Could not register an x64 thread API handler";
             return result;
         }
@@ -247,7 +244,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         return result;
     }
     result.success = true;
-    result.apiCount = handlers.size();
+    result.apiCount = kThreadWin32Api64Count;
     return result;
 }
 
