@@ -164,6 +164,23 @@ bool GuestThreadScheduler64::createThread(
         error = kGuestThreadErrorNotEnoughMemory64;
         return false;
     }
+    auto& stored = threads_.back();
+    if (threadCreatedCallback_) {
+        bool attached = false;
+        try {
+            attached = threadCreatedCallback_(
+                id, stored.stackBase, stored.stackSize, stored.state, error);
+        } catch (...) {
+            error = kGuestThreadErrorNotEnoughMemory64;
+        }
+        if (!attached) {
+            releaseStack(stored);
+            threads_.pop_back();
+            if (error == 0U) error = kGuestThreadErrorNotEnoughMemory64;
+            return false;
+        }
+        stored.lifecycleAttached = true;
+    }
     threadHandle = id;
     return true;
 }
@@ -196,6 +213,27 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
             thread.status = GuestThreadState64::failed;
             thread.error = execution.error.empty() ? "x64 guest thread execution failed" : execution.error;
             thread.exitCode = 1U;
+        }
+        if ((thread.status == GuestThreadState64::terminated ||
+             thread.status == GuestThreadState64::failed) &&
+            thread.lifecycleAttached) {
+            thread.lifecycleAttached = false;
+            if (threadTerminatedCallback_) {
+                bool detached = false;
+                std::string detachError;
+                try {
+                    detached = threadTerminatedCallback_(
+                        thread.id, thread.state, detachError);
+                } catch (...) {
+                    detachError = "x64 thread detach callback raised an exception";
+                }
+                if (!detached) {
+                    thread.status = GuestThreadState64::failed;
+                    thread.exitCode = 1U;
+                    thread.error = detachError.empty()
+                        ? "x64 thread TLS detach failed" : std::move(detachError);
+                }
+            }
         }
         step.state = thread.status;
         step.error = thread.error;
@@ -239,5 +277,14 @@ std::size_t GuestThreadScheduler64::threadCount() const noexcept {
 }
 void GuestThreadScheduler64::setCurrentThreadChangedCallback(std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);
+}
+void GuestThreadScheduler64::setThreadCreatedCallback(
+    std::function<bool(std::uint32_t, std::uint64_t, std::uint64_t,
+                       cpu::CpuState64&, std::uint32_t&)> callback) {
+    threadCreatedCallback_ = std::move(callback);
+}
+void GuestThreadScheduler64::setThreadTerminatedCallback(
+    std::function<bool(std::uint32_t, cpu::CpuState64&, std::string&)> callback) {
+    threadTerminatedCallback_ = std::move(callback);
 }
 } // namespace wincompat::runtime
