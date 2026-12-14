@@ -259,3 +259,16 @@ The process execution test now asserts that the primary TEB GS base survives API
 5. Extend end-to-end tests for nested dependency rejection and worker-waits-for-primary only if primary termination is modeled.
 
 Do not register the primary thread as a worker merely to reuse worker wait bookkeeping. The primary session owns its CpuState64; the coordinator honors primaryThreadBlocked() and consumes the scheduler's one-shot wake notification before resuming it.
+
+
+## Finite wait timeout design (2026-12-14)
+
+Finite `WaitForSingleObject` timeouts must use an explicit deterministic guest-time source. Instruction counts and host wall-clock time are not valid substitutes for Win32 milliseconds.
+
+The scheduler will own a monotonic virtual millisecond counter. The process runner / embedding host advances it explicitly through a scheduler time-advance API; merely executing another instruction quantum does not implicitly advance time. This keeps tests reproducible and allows a future real-time runner to translate its chosen clock policy into explicit guest-time advances without coupling the scheduler to host clocks.
+
+A finite wait records an absolute deadline derived from the current virtual time. Advancing virtual time processes expired waits and makes their callers runnable with `WAIT_TIMEOUT` in RAX. A target already completed when the wait is entered returns `WAIT_OBJECT_0` immediately, including for a zero timeout. For an active target and zero timeout, the result is immediately `WAIT_TIMEOUT`.
+
+When target completion and timeout become eligible at the same virtual timestamp, scheduler event ordering is deterministic: target completion observed before the time-advance operation wins with `WAIT_OBJECT_0`; otherwise the deadline processor publishes `WAIT_TIMEOUT`. The process coordinator must consume the primary wait's stored result rather than assuming every wake means object completion.
+
+This design deliberately leaves timeout progression under explicit runner control. Until a production runner chooses and documents its guest-time advancement policy, finite waits are deterministic in tests but do not pretend to measure elapsed host milliseconds.
