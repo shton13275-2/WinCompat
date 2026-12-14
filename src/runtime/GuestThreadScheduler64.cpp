@@ -67,7 +67,12 @@ GuestThreadScheduler64::GuestThreadScheduler64(
 }
 
 GuestThreadScheduler64::~GuestThreadScheduler64() {
-    for (auto& thread : threads_) releaseStack(thread);
+    if (!shutdown_) {
+        std::string ignored;
+        static_cast<void>(shutdown(ignored));
+    }
+    // A failed detach deliberately leaves guest stacks mapped. Releasing them
+    // here could invalidate a guest TLS/DLL detach path that still owns them.
 }
 bool GuestThreadScheduler64::valid() const noexcept { return valid_; }
 const std::string& GuestThreadScheduler64::initializationError() const noexcept { return initializationError_; }
@@ -467,7 +472,12 @@ std::size_t GuestThreadScheduler64::threadCount() const noexcept {
 }
 bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
     error.clear();
-    if (shutdown_) return true;
+    if (shutdown_) {
+        if (!shutdownSucceeded_) {
+            error = "x64 scheduler shutdown previously failed during thread detach";
+        }
+        return shutdownSucceeded_;
+    }
     shutdown_ = true;
     cancelPrimaryWait();
     bool success = true;
@@ -498,10 +508,18 @@ bool GuestThreadScheduler64::shutdown(std::string& error) noexcept {
             thread.exitCode = 1U;
             thread.error = "x64 guest thread stopped during scheduler shutdown";
         }
-        releaseStack(thread);
     }
     currentThreadId_ = primaryThreadId_;
-    return success;
+    if (!success) {
+        // Preserve every worker stack until all detach hooks have succeeded.
+        // The process owner must retain the guest address space on this error.
+        return false;
+    }
+    for (auto& thread : threads_) {
+        releaseStack(thread);
+    }
+    shutdownSucceeded_ = true;
+    return true;
 }
 void GuestThreadScheduler64::setCurrentThreadChangedCallback(std::function<void(std::uint32_t)> callback) {
     currentThreadChangedCallback_ = std::move(callback);

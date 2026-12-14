@@ -349,5 +349,58 @@ int main() {
                      "shuts down finite-wait scheduler");
     }
 
+
+    {
+        cpu::Memory64 failureMemory(1024U * 1024U);
+        const std::uint64_t failureCodeBase = 0x150000000ULL;
+        const std::array<std::uint8_t, 2U> failureCode{0x90U, 0xC3U};
+        ok &= expect(failureMemory.map(
+                         failureCodeBase, failureCode.size(), {true, true, false}) &&
+                         failureMemory.writeBytes(failureCodeBase, failureCode) &&
+                         failureMemory.protect(
+                             failureCodeBase, failureCode.size(), {true, false, true}),
+                     "maps code for detach-failure shutdown coverage");
+        const runtime::GuestCodeRegion64 failureRegion{
+            failureCodeBase, failureCode.size()};
+        std::uint64_t retainedStackBase = 0U;
+        std::uint64_t retainedStackSize = 0U;
+        {
+            runtime::GuestThreadScheduler64 failureScheduler(
+                failureMemory, dispatcher,
+                std::span<const runtime::GuestCodeRegion64>(&failureRegion, 1U),
+                0x73000000ULL, 88U, 0x4000U, 0x76000000ULL);
+            failureScheduler.setThreadCreatedCallback(
+                [&](std::uint32_t, std::uint64_t stackBase, std::uint64_t stackSize,
+                    cpu::CpuState64&, std::uint32_t& callbackError) {
+                    retainedStackBase = stackBase;
+                    retainedStackSize = stackSize;
+                    callbackError = 0U;
+                    return true;
+                });
+            failureScheduler.setThreadTerminatedCallback(
+                [](std::uint32_t, cpu::CpuState64&, std::string& callbackError) {
+                    callbackError = "simulated TLS detach failure";
+                    return false;
+                });
+            std::uint32_t handle = 0U;
+            std::uint32_t createError = 0U;
+            ok &= expect(failureScheduler.createThread(
+                             failureCodeBase, 0U, handle, createError),
+                         "creates worker for detach-failure shutdown test");
+            std::string shutdownError;
+            ok &= expect(!failureScheduler.shutdown(shutdownError) &&
+                             shutdownError == "simulated TLS detach failure" &&
+                             failureMemory.canRead(retainedStackBase, 1U),
+                         "preserves worker stack when its TLS detach hook fails");
+            std::string repeatedError;
+            ok &= expect(!failureScheduler.shutdown(repeatedError) &&
+                             failureMemory.canRead(retainedStackBase, 1U),
+                         "does not release retained stack on repeated failed shutdown");
+        }
+        ok &= expect(retainedStackBase != 0U && retainedStackSize == 0x4000U &&
+                         failureMemory.canRead(retainedStackBase, 1U),
+                     "scheduler destruction preserves stacks after failed detach");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

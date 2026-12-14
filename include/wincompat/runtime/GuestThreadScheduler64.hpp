@@ -157,6 +157,7 @@ private:
     std::string initializationError_;
     bool valid_{false};
     bool shutdown_{false};
+    bool shutdownSucceeded_{false};
 };
 
 } // namespace wincompat::runtime
