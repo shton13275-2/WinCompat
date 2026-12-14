@@ -88,7 +88,7 @@ int main() {
     ok &= expect(!memory.canRead(stackBase, 1U),
                  "releases the temporary callback stack after execution");
 
-    constexpr std::uint64_t truncatedCallback = codeBase + 0x1000U;
+    constexpr std::uint64_t truncatedCallback = codeBase + 0x2000U;
     const std::array<std::uint8_t, 1> truncatedCode{0x48U};
     ok &= expect(memory.map(truncatedCallback, 0x10U, {true, true, false}) &&
                      memory.writeBytes(truncatedCallback, truncatedCode) &&
