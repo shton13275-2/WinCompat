@@ -192,7 +192,7 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
     for (std::size_t checked = 0U; checked < count; ++checked) {
         const auto index = nextThreadIndex_++ % count;
         auto& thread = threads_[index];
-        if (!thread.handleOpen || thread.status != GuestThreadState64::ready) continue;
+        if (thread.status != GuestThreadState64::ready) continue;
         step.ranThread = true;
         step.threadId = thread.id;
         thread.status = GuestThreadState64::running;
@@ -239,6 +239,11 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
         step.error = thread.error;
         currentThreadId_ = primaryThreadId_;
         notifyCurrentThreadChanged();
+        if (!thread.handleOpen &&
+            (thread.status == GuestThreadState64::terminated ||
+             thread.status == GuestThreadState64::failed)) {
+            releaseStack(thread);
+        }
         return step;
     }
     currentThreadId_ = primaryThreadId_;
