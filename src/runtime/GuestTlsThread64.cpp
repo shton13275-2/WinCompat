@@ -12,7 +12,8 @@ namespace wincompat::runtime {
 GuestTlsThreadResult64 initializeGuestTlsForThread64(
     cpu::Memory64& memory, std::uint64_t tebBase, std::uint64_t vectorBase,
     std::span<const GuestTlsModuleLayout64> modules,
-    std::span<const std::uint64_t> blockBases) {
+    std::span<const std::uint64_t> blockBases,
+    bool storagePreReserved) {
     const auto fail = [](const char* message) {
         GuestTlsThreadResult64 result{};
         result.error = message;
@@ -96,13 +97,10 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
         }
         const auto blockSize = rawSize + zeroFillSize == 0U
             ? 1U : rawSize + zeroFillSize;
-        const bool blockWasReserved = blockSize <=
-                std::numeric_limits<std::size_t>::max() &&
-            memory.canWrite(blockBases[tlsIndex],
-                            static_cast<std::size_t>(blockSize));
         const auto block = initializeGuestTlsBlock64(
             memory, module.imageBase, module.tlsDirectory,
-            blockBases[tlsIndex], static_cast<std::uint32_t>(tlsIndex));
+            blockBases[tlsIndex], static_cast<std::uint32_t>(tlsIndex),
+            storagePreReserved);
         if (!block.valid) {
             cleanup();
             GuestTlsThreadResult64 failed{};
@@ -110,7 +108,7 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
             return failed;
         }
         try {
-            if (!blockWasReserved) {
+            if (!storagePreReserved) {
                 allocations.push_back({block.base, block.size});
             }
             result.blockBases.push_back(block.base);
@@ -136,7 +134,7 @@ GuestTlsThreadResult64 initializeGuestTlsForThread64(
     }
 
     const auto vector = initializeGuestTlsVector64(
-        memory, tebBase, vectorBase, vectorEntries);
+        memory, tebBase, vectorBase, vectorEntries, storagePreReserved);
     if (!vector.valid) {
         cleanup();
         GuestTlsThreadResult64 failed{};
