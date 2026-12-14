@@ -223,3 +223,8 @@ because the process runner does not yet support suspending/resuming its primary
 execution context. The primary thread can still wait on an already-completed
 worker. This is intentionally a limited initial API surface, not full Win32
 wait semantics.
+
+
+### Real WaitForSingleObject thunk integration test (2026-12-14)
+
+The x64 thread API test now starts a target worker and a caller worker, writes guest x64 code that loads the target handle and INFINITE timeout, calls the registered WaitForSingleObject thunk, and returns after the API resumes. The test verifies that the caller becomes blocked, the scheduler runs the target to termination, and the caller resumes and exits with WAIT_OBJECT_0 in RAX. This exercises the actual API registration, dispatcher yield path, scheduler blocking/wakeup, and guest continuation together; it replaces reliance on only the synthetic yield-handler fixture for this API path.
