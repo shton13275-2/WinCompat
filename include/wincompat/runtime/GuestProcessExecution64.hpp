@@ -102,6 +102,11 @@ public:
 
     [[nodiscard]] GuestProcessCoordinatorStep64 runNextQuantum(
         std::uint64_t instructionBudget);
+    // Host runners feed monotonic elapsed time here; due waits are resumed
+    // by the next coordinator quantum without bypassing scheduler state.
+    [[nodiscard]] bool advanceVirtualTime(
+        std::uint64_t elapsedMilliseconds) noexcept;
+    [[nodiscard]] std::uint64_t virtualTimeMilliseconds() const noexcept;
     [[nodiscard]] bool shutdown(std::string& error) noexcept;
 
 private:
