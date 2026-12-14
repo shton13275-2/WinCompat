@@ -106,5 +106,33 @@ int main() {
                      step.state == runtime::GuestThreadState64::terminated &&
                      memory.mappedBytes() < mappedWithThird,
                  "continues a closed-handle worker and releases its stack on exit");
+    std::uint32_t waiter = 0U, target = 0U;
+    ok &= expect(scheduler.createThread(0x140000000ULL, 0U, waiter, error) &&
+                     scheduler.createThread(0x140000008ULL, 0U, target, error),
+                 "creates waiter and target workers");
+    ok &= expect(scheduler.blockThreadOn(waiter, target) ==
+                     GuestThreadWaitResult64::blocked,
+                 "blocks a waiter on a live target");
+    GuestThreadInfo64 waitInfo{};
+    ok &= expect(scheduler.getThreadInfo(waiter, waitInfo, error) &&
+                     waitInfo.state == GuestThreadState64::blocked,
+                 "exposes blocked state without executing the waiter");
+    step = scheduler.runNextQuantum(16U);
+    ok &= expect(step.ranThread && step.threadId == target &&
+                     step.state == GuestThreadState64::terminated,
+                 "scheduler skips blocked waiter and runs its target");
+    ok &= expect(scheduler.getThreadInfo(waiter, waitInfo, error) &&
+                     waitInfo.state == GuestThreadState64::ready,
+                 "wakes waiter when target terminates");
+    step = scheduler.runNextQuantum(16U);
+    ok &= expect(step.ranThread && step.threadId == waiter &&
+                     step.state == GuestThreadState64::terminated,
+                 "resumes the waiter on a later scheduler quantum");
+    ok &= expect(scheduler.blockThreadOn(waiter, target) ==
+                     GuestThreadWaitResult64::alreadyCompleted,
+                 "does not block when target has already completed");
+    ok &= expect(scheduler.blockThreadOn(waiter, waiter) ==
+                     GuestThreadWaitResult64::selfWait,
+                 "rejects waiting on the current thread itself");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
