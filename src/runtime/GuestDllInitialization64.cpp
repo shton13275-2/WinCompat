@@ -155,26 +155,20 @@ GuestDllInitialization64::initializeProcessAttach(
             publishedVector == storage.vectorBase) {
             static_cast<void>(memory.write64(tebBase + 0x58U, 0U));
         }
-        for (std::size_t index = 0U;
-             index < storage.blockBases.size(); ++index) {
-            const auto& tls = dependencyFirstModules[
-                [&dependencyFirstModules, index]() {
-                    std::size_t current = 0U;
-                    for (std::size_t moduleIndex = 0U;
-                         moduleIndex < dependencyFirstModules.size();
-                         ++moduleIndex) {
-                        if (!dependencyFirstModules[moduleIndex].hasTlsDirectory) {
-                            continue;
-                        }
-                        if (current == index) return moduleIndex;
-                        ++current;
-                    }
-                    return dependencyFirstModules.size();
-                }()].tlsDirectory;
-            const auto size = static_cast<std::uint64_t>(tls.rawDataSize) +
-                static_cast<std::uint64_t>(tls.zeroFillSize);
+        std::size_t tlsBlockIndex = 0U;
+        for (const auto& module : dependencyFirstModules) {
+            if (!module.hasTlsDirectory ||
+                tlsBlockIndex >= storage.blockBases.size()) {
+                continue;
+            }
+            const auto size = static_cast<std::uint64_t>(
+                module.tlsDirectory.rawDataSize) +
+                static_cast<std::uint64_t>(
+                    module.tlsDirectory.zeroFillSize);
             static_cast<void>(memory.unmap(
-                storage.blockBases[index], size == 0U ? 1U : size));
+                storage.blockBases[tlsBlockIndex],
+                size == 0U ? 1U : size));
+            ++tlsBlockIndex;
         }
         const auto vectorSize = static_cast<std::uint64_t>(
             storage.blockBases.size()) * sizeof(std::uint64_t);
