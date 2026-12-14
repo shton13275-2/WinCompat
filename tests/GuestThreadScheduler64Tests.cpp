@@ -138,7 +138,7 @@ int main() {
                  "rejects waiting on the current thread itself");
 
     {
-        cpu::Memory64 waitMemory(0x4000U);
+        cpu::Memory64 waitMemory(0x20000U);
         constexpr std::uint64_t waitCode = 0x140001000ULL;
         constexpr std::uint64_t waitThunk = waitCode + 0x100U;
         std::vector<std::uint8_t> waitBytes(0x30U, 0x90U);
