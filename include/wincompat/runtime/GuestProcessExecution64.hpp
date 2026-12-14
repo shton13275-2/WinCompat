@@ -100,6 +100,7 @@ public:
 
     [[nodiscard]] GuestProcessCoordinatorStep64 runNextQuantum(
         std::uint64_t instructionBudget);
+    [[nodiscard]] bool shutdown(std::string& error) noexcept;
 
 private:
     GuestProcessExecutionSession64* primary_{nullptr};
@@ -109,6 +110,7 @@ private:
     const GuestApiDispatcher64* dispatcher_{nullptr};
     std::uint64_t exitAddress_{0U};
     bool workerTurn_{false};
+    bool shutdown_{false};
     std::string initializationError_;
 };
 
