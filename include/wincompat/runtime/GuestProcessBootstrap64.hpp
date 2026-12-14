@@ -43,7 +43,6 @@ struct GuestProcessBootstrapResult64 {
     std::uint64_t processParametersBase{0U};
     std::uint64_t loaderDataBase{0U};
     std::shared_ptr<GuestPebLoaderLists64> pebLoaderLists;
-    GuestModuleManager64* moduleManager{nullptr};
     std::string error;
 };
 

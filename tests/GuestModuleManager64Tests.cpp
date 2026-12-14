@@ -488,11 +488,11 @@ int main() {
         ok &= expect(dynamicMemory.map(loaderBase, 0x1000U,
                          cpu::MemoryPermissions64{true, true, false}),
                      "maps guest loader storage for dynamic module synchronization");
-        runtime::GuestPebLoaderLists64 dynamicPebLists;
+        auto dynamicPebLists = std::make_shared<runtime::GuestPebLoaderLists64>();
         std::string pebError;
-        ok &= expect(dynamicPebLists.initialize(dynamicMemory, loaderBase, {}, pebError),
+        ok &= expect(dynamicPebLists->initialize(dynamicMemory, loaderBase, {}, pebError),
                      "initializes an empty guest PEB loader list");
-        dynamicManager.attachPebLoaderLists(&dynamicPebLists);
+        dynamicManager.attachPebLoaderLists(dynamicPebLists);
         ok &= expect(
             putFile(dynamicFs, "C:/dynamic/root.dll",
                     makeDllWithImport("child.dll")) &&
@@ -507,7 +507,7 @@ int main() {
             std::cerr << "Dynamic DLL load error: " << dynamicError << '\n';
         }
         ok &= expect(dynamicLoaded && dynamicModules.size() == 2U &&
-                         dynamicPebLists.size() == 2U,
+                         dynamicPebLists->size() == 2U,
                      "loads a dynamic DLL and publishes it and its dependency in PEB lists");
         const bool childUnloadBlocked =
             !dynamicManager.unloadLibrary("child.dll", dynamicError);
@@ -578,14 +578,14 @@ int main() {
             module.imageSize = 0x4000U;
             existingModules.push_back(module);
         }
-        runtime::GuestPebLoaderLists64 capacityPebLists;
+        auto capacityPebLists = std::make_shared<runtime::GuestPebLoaderLists64>();
         std::string capacityError;
-        ok &= expect(capacityPebLists.initialize(
+        ok &= expect(capacityPebLists->initialize(
                          capacityMemory, loaderBase, existingModules, capacityError) &&
-                         capacityPebLists.size() ==
+                         capacityPebLists->size() ==
                              runtime::GuestPebLoaderLists64::kCapacity - 1U,
                      "fills all but one guest PEB loader slot");
-        capacityManager.attachPebLoaderLists(&capacityPebLists);
+        capacityManager.attachPebLoaderLists(capacityPebLists);
         ok &= expect(
             putFile(capacityFs, "C:/capacity/root.dll",
                     makeDllWithImport("child.dll")) &&

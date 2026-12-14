@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <span>
@@ -35,8 +36,8 @@ public:
                          VirtualFileSystem& fileSystem,
                          ApiRegistry& registry) noexcept;
 
-    void attachPebLoaderLists(GuestPebLoaderLists64* lists) noexcept;
-    void detachPebLoaderLists(const GuestPebLoaderLists64* lists) noexcept;
+    void attachPebLoaderLists(
+        const std::shared_ptr<GuestPebLoaderLists64>& lists) noexcept;
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint64_t& moduleHandle,
                                    std::string& error);
@@ -87,7 +88,7 @@ private:
     cpu::Memory64* memory_{nullptr};
     VirtualFileSystem* fileSystem_{nullptr};
     ApiRegistry* registry_{nullptr};
-    GuestPebLoaderLists64* pebLoaderLists_{nullptr};
+    std::weak_ptr<GuestPebLoaderLists64> pebLoaderLists_;
     std::vector<LoadedModule> modules_;
 };
 

@@ -68,12 +68,9 @@ GuestModuleManager64::GuestModuleManager64(
     ApiRegistry& registry) noexcept
     : memory_(&memory), fileSystem_(&fileSystem), registry_(&registry) {}
 
-void GuestModuleManager64::attachPebLoaderLists(GuestPebLoaderLists64* lists) noexcept {
+void GuestModuleManager64::attachPebLoaderLists(
+    const std::shared_ptr<GuestPebLoaderLists64>& lists) noexcept {
     pebLoaderLists_ = lists;
-}
-
-void GuestModuleManager64::detachPebLoaderLists(const GuestPebLoaderLists64* lists) noexcept {
-    if (pebLoaderLists_ == lists) pebLoaderLists_ = nullptr;
 }
 
 std::string GuestModuleManager64::moduleNameFromPath(std::string_view path) {
@@ -111,16 +108,16 @@ bool GuestModuleManager64::loadLibrary(
         rollbackTransaction(transaction);
         return false;
     }
-    if (pebLoaderLists_ != nullptr) {
+    if (const auto pebLists = pebLoaderLists_.lock()) {
         std::vector<std::uint64_t> inserted;
         for (const auto& name : transaction) {
             const auto* module = findByName(name);
             GuestPebLoaderModule64 entry{};
             if (module == nullptr || !makePebModule(module->info, entry) ||
-                !pebLoaderLists_->insert(entry, error)) {
+                !pebLists->insert(entry, error)) {
                 for (auto it = inserted.rbegin(); it != inserted.rend(); ++it) {
                     std::string ignored;
-                    static_cast<void>(pebLoaderLists_->remove(*it, ignored));
+                    static_cast<void>(pebLists->remove(*it, ignored));
                 }
                 rollbackTransaction(transaction);
                 if (error.empty()) error = "Could not publish DLL in guest PEB loader lists";
@@ -574,16 +571,17 @@ bool GuestModuleManager64::unloadLibrary(
             return false;
         }
     }
+    const auto pebLists = pebLoaderLists_.lock();
     bool removedFromPeb = false;
-    if (pebLoaderLists_ != nullptr) {
-        if (!pebLoaderLists_->remove(found->info.imageBase, error)) return false;
+    if (pebLists) {
+        if (!pebLists->remove(found->info.imageBase, error)) return false;
         removedFromPeb = true;
     }
     if (!unmapModule(*found)) {
         if (removedFromPeb) {
             GuestPebLoaderModule64 entry{}; std::string restoreError;
             if (makePebModule(found->info, entry))
-                static_cast<void>(pebLoaderLists_->insert(entry, restoreError));
+                static_cast<void>(pebLists->insert(entry, restoreError));
         }
         error = "Could not release every mapped range of PE32+ module: " + baseName;
         return false;
@@ -608,11 +606,12 @@ bool GuestModuleManager64::unloadAllModules(std::string& error) {
         }
     }
 
+    const auto pebLists = pebLoaderLists_.lock();
     while (!modules_.empty()) {
         auto& module = modules_.back();
         bool removedFromPeb = false;
-        if (pebLoaderLists_ != nullptr) {
-            if (!pebLoaderLists_->remove(module.info.imageBase, error)) return false;
+        if (pebLists) {
+            if (!pebLists->remove(module.info.imageBase, error)) return false;
             removedFromPeb = true;
         }
         if (!unmapModule(module)) {
