@@ -275,4 +275,59 @@ GuestProcessBootstrapResult64 bootstrapPE32PlusProcess(
         file, memory, options, &moduleManager, imagePath);
 }
 
+
+bool releaseGuestProcessBootstrap64(
+    cpu::Memory64& memory, GuestProcessBootstrapResult64& bootstrap) {
+    if (bootstrap.headerSize != 0U && bootstrap.image.imageBase != 0U) {
+        if (!memory.unmap(bootstrap.image.imageBase, bootstrap.headerSize)) {
+            return false;
+        }
+        bootstrap.headerSize = 0U;
+    }
+
+    for (std::size_t index = bootstrap.image.sections.size(); index > 0U; --index) {
+        const auto slot = index - 1U;
+        const auto section = bootstrap.image.sections[slot];
+        if (section.mappedSize != 0U &&
+            !memory.unmap(section.base, section.mappedSize)) {
+            return false;
+        }
+        bootstrap.image.sections.erase(
+            bootstrap.image.sections.begin() +
+            static_cast<std::ptrdiff_t>(slot));
+    }
+
+    if (bootstrap.stackSize != 0U && bootstrap.stackBase != 0U) {
+        if (!memory.unmap(bootstrap.stackBase, bootstrap.stackSize)) {
+            return false;
+        }
+        bootstrap.stackBase = 0U;
+        bootstrap.stackSize = 0U;
+    }
+
+    constexpr std::uint64_t environmentPageSize = 0x1000U;
+    if (bootstrap.tebBase != 0U) {
+        if (!memory.unmap(bootstrap.tebBase, environmentPageSize)) {
+            return false;
+        }
+        bootstrap.tebBase = 0U;
+    }
+    if (bootstrap.pebBase != 0U) {
+        if (!memory.unmap(bootstrap.pebBase, environmentPageSize)) {
+            return false;
+        }
+        bootstrap.pebBase = 0U;
+    }
+
+    bootstrap.image.imageBase = 0U;
+    bootstrap.image.entryPoint = 0U;
+    bootstrap.image.hasEntryPoint = false;
+    bootstrap.image.valid = false;
+    bootstrap.codeRegions.clear();
+    bootstrap.exitAddress = 0U;
+    bootstrap.valid = false;
+    bootstrap.initialState = {};
+    return true;
+}
+
 } // namespace wincompat::runtime
