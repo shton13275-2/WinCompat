@@ -1,7 +1,9 @@
 #include "wincompat/runtime/GuestProcessBootstrap64.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 #include "wincompat/runtime/GuestModuleManager64.hpp"
 #include "wincompat/runtime/Win32Api64.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -168,6 +170,50 @@ int main() {
         ok &= expect(result.pebBase != 0U && result.tebBase != 0U &&
                          result.initialState.gsBase == result.tebBase,
                      "allocates PEB/TEB and sets GS base to the TEB");
+        std::uint64_t loaderPointer = 0U;
+        std::uint64_t loadHead = 0U;
+        std::uint64_t firstLoadLink = 0U;
+        std::uint64_t lastLoadLink = 0U;
+        std::uint64_t firstLoadFlink = 0U;
+        std::uint64_t firstLoadBlink = 0U;
+        ok &= expect(result.loaderDataBase != 0U &&
+                         memory.read64(result.pebBase + runtime::kGuestPeb64LdrOffset, loaderPointer) &&
+                         loaderPointer == result.loaderDataBase &&
+                         memory.read64(loaderPointer + runtime::kGuestPebLdrData64InLoadOrderOffset, loadHead) &&
+                         memory.read64(loadHead, firstLoadLink) &&
+                         memory.read64(loadHead + 8U, lastLoadLink) &&
+                         firstLoadLink == lastLoadLink &&
+                         memory.read64(firstLoadLink, firstLoadFlink) &&
+                         memory.read64(firstLoadLink + 8U, firstLoadBlink) &&
+                         firstLoadFlink == loadHead && firstLoadBlink == loadHead,
+                     "initializes PEB Ldr and a circular EXE load-order list");
+        std::uint64_t parametersPointer = 0U;
+        std::uint64_t imagePathBuffer = 0U;
+        std::uint64_t commandLineBuffer = 0U;
+        std::array<std::uint8_t, 2U> imagePathLength{};
+        std::array<std::uint8_t, 2U> commandLineLength{};
+        ok &= expect(result.processParametersBase != 0U &&
+                         memory.read64(result.pebBase +
+                             runtime::kGuestPeb64ProcessParametersOffset,
+                             parametersPointer) &&
+                         parametersPointer == result.processParametersBase &&
+                         memory.readBytes(parametersPointer +
+                             runtime::kGuestProcessParameters64ImagePathOffset,
+                             imagePathLength) &&
+                         memory.readBytes(parametersPointer +
+                             runtime::kGuestProcessParameters64CommandLineOffset,
+                             commandLineLength) &&
+                         memory.read64(parametersPointer +
+                             runtime::kGuestProcessParameters64ImagePathOffset + 8U,
+                             imagePathBuffer) &&
+                         memory.read64(parametersPointer +
+                             runtime::kGuestProcessParameters64CommandLineOffset + 8U,
+                             commandLineBuffer) &&
+                         imagePathBuffer != 0U && commandLineBuffer != 0U &&
+                         imagePathLength[0U] == 28U && imagePathLength[1U] == 0U &&
+                         commandLineLength[0U] == 28U &&
+                         commandLineLength[1U] == 0U,
+                     "publishes UTF-16 image path and command line through PEB process parameters");
         std::uint64_t pebImageBase = 0U;
         std::uint64_t tebSelf = 0U;
         std::uint64_t tebPeb = 0U;
@@ -200,6 +246,21 @@ int main() {
                          memory.read64(result.tebBase + 0x68U, tebLastError) &&
                          tebLastError == 0U,
                      "initializes TEB client IDs and thread last-error slot");
+
+        auto released = result;
+        ok &= expect(runtime::releaseGuestProcessBootstrap64(memory, released) &&
+                         !released.valid && released.headerSize == 0U &&
+                         released.image.imageBase == 0U &&
+                         released.image.sections.empty() &&
+                         released.stackBase == 0U && released.stackSize == 0U &&
+                         released.pebBase == 0U && released.tebBase == 0U &&
+                         released.processParametersBase == 0U &&
+                         released.loaderDataBase == 0U &&
+                         memory.mappedBytes() == 0U,
+                     "releases the EXE image, stack, PEB, and TEB");
+        ok &= expect(runtime::releaseGuestProcessBootstrap64(memory, released) &&
+                         memory.mappedBytes() == 0U,
+                     "allows an idempotent second bootstrap teardown");
     }
 
     {
@@ -248,6 +309,46 @@ int main() {
         ok &= expect(result.codeRegions.size() == 2U &&
                          result.codeRegions[1U].base == 0x0000000180001000ULL,
                      "adds the dependency DLL executable section to runtime regions");
+        std::uint64_t loaderBase = 0U;
+        std::uint64_t loadHead = 0U;
+        std::uint64_t firstLink = 0U;
+        std::uint64_t secondLink = 0U;
+        std::uint64_t tailLink = 0U;
+        std::uint64_t firstDllBase = 0U;
+        std::uint64_t secondDllBase = 0U;
+        const bool readLoaderBase = memory.read64(
+            result.pebBase + runtime::kGuestPeb64LdrOffset, loaderBase);
+        loadHead = loaderBase + runtime::kGuestPebLdrData64InLoadOrderOffset;
+        const bool readLoadHead = readLoaderBase &&
+            memory.read64(loadHead, firstLink) &&
+            memory.read64(loadHead + 8U, tailLink);
+        const bool readFirst = readLoadHead &&
+            memory.read64(firstLink, secondLink);
+        const bool readSecond = readFirst;
+        const bool readTail = readLoadHead;
+        const bool readFirstBase = readFirst && memory.read64(
+            firstLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
+                runtime::kGuestLdrEntry64DllBaseOffset, firstDllBase);
+        const bool readSecondBase = readSecond && memory.read64(
+            secondLink - runtime::kGuestLdrEntry64InLoadOrderLinksOffset +
+                runtime::kGuestLdrEntry64DllBaseOffset, secondDllBase);
+        ok &= expect(readLoaderBase && readLoadHead && readFirst && readSecond &&
+                         readTail && readFirstBase && readSecondBase,
+                     "reads PEB loader data and both load-order entries");
+        ok &= expect(secondLink == tailLink,
+                     "links the imported DLL as the final load-order entry");
+        if (firstDllBase != result.image.imageBase ||
+            secondDllBase != 0x0000000180000000ULL) {
+            std::cerr << "loader diagnostics: image=" << std::hex
+                      << result.image.imageBase << " first=" << firstDllBase
+                      << " second=" << secondDllBase << " firstLink=" << firstLink
+                      << " secondLink=" << secondLink << " head=" << loadHead
+                      << std::dec << '\n';
+        }
+        ok &= expect(firstDllBase == result.image.imageBase,
+                     "publishes the EXE as the first load-order entry");
+        ok &= expect(secondDllBase == 0x0000000180000000ULL,
+                     "publishes the imported DLL image base in load order");
     }
 
     {

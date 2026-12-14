@@ -7,11 +7,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
+inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
 inline constexpr std::size_t kCoreWin32Api64Count = 9U;
 
 class Win32ApiEnvironment64 {
@@ -23,6 +25,15 @@ public:
     void setLastError(std::uint32_t value) noexcept;
     [[nodiscard]] bool bindThreadLastErrorSlot(
         cpu::Memory64& memory, std::uint64_t guestAddress) noexcept;
+    [[nodiscard]] bool bindThreadLastErrorSlot(
+        std::uint32_t threadId, cpu::Memory64& memory,
+        std::uint64_t guestAddress) noexcept;
+    // Binds LastErrorValue using a TEB base, avoiding duplicated layout offsets.
+    [[nodiscard]] bool bindThreadTebLastErrorSlot(
+        cpu::Memory64& memory, std::uint64_t tebBase) noexcept;
+    [[nodiscard]] bool bindThreadTebLastErrorSlot(
+        std::uint32_t threadId, cpu::Memory64& memory,
+        std::uint64_t tebBase) noexcept;
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
     void setThreadId(std::uint32_t value) noexcept;
@@ -31,11 +42,14 @@ public:
     [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
 
 private:
-    std::uint32_t lastError_{0U};
+    struct ThreadLastErrorSlot {
+        cpu::Memory64* memory{nullptr};
+        std::uint64_t guestAddress{0U};
+        std::uint32_t fallbackValue{0U};
+    };
+    std::map<std::uint32_t, ThreadLastErrorSlot> threadLastErrorSlots_;
     std::uint32_t processId_{1U};
     std::uint32_t threadId_{1U};
-    cpu::Memory64* threadMemory_{nullptr};
-    std::uint64_t lastErrorAddress_{0U};
     std::chrono::steady_clock::time_point startTime_;
 };
 
@@ -53,6 +67,7 @@ struct Win32ApiInstallResult64 {
     GuestApiDispatcher64& dispatcher,
     cpu::Memory64& memory,
     Win32ApiEnvironment64& environment,
-    std::uint64_t thunkBase);
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting = static_cast<std::size_t>(-1));
 
 } // namespace wincompat::runtime

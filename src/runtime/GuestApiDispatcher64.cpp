@@ -22,15 +22,51 @@ cpu::ExecutionResult64 failure(cpu::CpuState64 state,
 
 bool GuestApiDispatcher64::registerHandler(
     std::uint64_t guestAddress, GuestApiHandler64 handler) {
-    if (guestAddress == 0U || !handler) {
+    if (guestAddress == 0U || !handler ||
+        yieldHandlers_.contains(guestAddress)) {
         return false;
     }
     return handlers_.emplace(guestAddress, std::move(handler)).second;
 }
 
+bool GuestApiDispatcher64::registerYieldHandler(
+    std::uint64_t guestAddress, GuestApiYieldHandler64 handler) {
+    if (guestAddress == 0U || !handler || handlers_.contains(guestAddress) ||
+        threadExitHandlers_.contains(guestAddress) ||
+        yieldHandlers_.contains(guestAddress)) {
+        return false;
+    }
+    try {
+        return yieldHandlers_.emplace(guestAddress, std::move(handler)).second;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool GuestApiDispatcher64::registerThreadExitHandler(
+    std::uint64_t guestAddress, GuestApiHandler64 handler) {
+    if (!registerHandler(guestAddress, std::move(handler))) return false;
+    try {
+        threadExitHandlers_.insert(guestAddress);
+    } catch (...) {
+        handlers_.erase(guestAddress);
+        return false;
+    }
+    return true;
+}
+
+bool GuestApiDispatcher64::unregisterHandler(
+    std::uint64_t guestAddress) noexcept {
+    const auto handlerRemoved = handlers_.erase(guestAddress) != 0U;
+    const auto yieldRemoved = yieldHandlers_.erase(guestAddress) != 0U;
+    const auto exitRemoved = threadExitHandlers_.erase(guestAddress) != 0U;
+    return handlerRemoved || yieldRemoved || exitRemoved;
+}
+
 bool GuestApiDispatcher64::hasHandler(
     std::uint64_t guestAddress) const noexcept {
-    return handlers_.find(guestAddress) != handlers_.end();
+    return handlers_.find(guestAddress) != handlers_.end() ||
+           yieldHandlers_.find(guestAddress) != yieldHandlers_.end();
 }
 
 ApiDispatchResult64 GuestApiDispatcher64::dispatch(
@@ -39,7 +75,8 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
     cpu::Memory64& memory,
     std::uint64_t exitAddress) const {
     const auto found = handlers_.find(guestAddress);
-    if (found == handlers_.end()) {
+    const auto yieldFound = yieldHandlers_.find(guestAddress);
+    if (found == handlers_.end() && yieldFound == yieldHandlers_.end()) {
         return {false, "No x64 guest API handler is registered"};
     }
     if (!memory.canExecute(guestAddress, 1U)) {
@@ -48,17 +85,22 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
 
     const auto stackPointer = state.registers[
         cpu::registerIndex(cpu::Register64::rsp)];
+    const bool exitsThread = threadExitHandlers_.contains(guestAddress);
     std::uint64_t returnAddress = 0U;
-    if (!memory.read64(stackPointer, returnAddress) ||
-        (returnAddress != exitAddress &&
-         !memory.canExecute(returnAddress, 1U))) {
+    if (!exitsThread &&
+        (!memory.read64(stackPointer, returnAddress) ||
+         (returnAddress != exitAddress &&
+          !memory.canExecute(returnAddress, 1U)))) {
         return {false, "x64 API call has no valid executable return address"};
     }
 
     const auto originalRip = state.rip;
     bool succeeded = false;
+    bool shouldYield = false;
     try {
-        succeeded = found->second(state, memory);
+        succeeded = yieldFound != yieldHandlers_.end()
+            ? yieldFound->second(state, memory, shouldYield)
+            : found->second(state, memory);
     } catch (...) {
         return {false, "x64 guest API handler raised an exception"};
     }
@@ -69,6 +111,22 @@ ApiDispatchResult64 GuestApiDispatcher64::dispatch(
         state.registers[cpu::registerIndex(cpu::Register64::rsp)] !=
             stackPointer) {
         return {false, "x64 API handler changed RIP or RSP unexpectedly"};
+    }
+    if (yieldFound != yieldHandlers_.end() && shouldYield) {
+        if (stackPointer > std::numeric_limits<std::uint64_t>::max() - 8U) {
+            return {false, "x64 API yield stack pointer overflows"};
+        }
+        state.registers[cpu::registerIndex(cpu::Register64::rsp)] =
+            stackPointer + 8U;
+        state.rip = returnAddress;
+        return {true, {}, true};
+    }
+    if (exitsThread) {
+        if (exitAddress == 0U) {
+            return {false, "Thread-exit API requires a scheduler exit address"};
+        }
+        state.rip = exitAddress;
+        return {true, {}};
     }
     if (stackPointer > std::numeric_limits<std::uint64_t>::max() - 8U) {
         return {false, "x64 API return stack pointer overflows"};
@@ -189,6 +247,13 @@ cpu::ExecutionResult64 run64WithApiDispatch(
             if (!dispatched.success) {
                 return failure(state, cpu::StopReason64::apiDispatchFailed,
                                totalInstructions, dispatched.error);
+            }
+            if (dispatched.yielded) {
+                cpu::ExecutionResult64 yielded{};
+                yielded.state = state;
+                yielded.reason = cpu::StopReason64::apiYielded;
+                yielded.instructionsExecuted = totalInstructions;
+                return yielded;
             }
             continue;
         }

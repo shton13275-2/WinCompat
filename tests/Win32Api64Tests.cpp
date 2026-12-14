@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -44,7 +45,7 @@ int main() {
                  "maps a guest stack for API dispatch");
     ok &= expect(memory.map(kTebBase, 0x1000U,
                             cpu::MemoryPermissions64{true, true, false}) &&
-                     environment.bindThreadLastErrorSlot(memory, kTebBase + 0x68U),
+                     environment.bindThreadTebLastErrorSlot(memory, kTebBase),
                  "binds the API environment to the current thread's TEB LastErrorValue");
     const auto installed = runtime::registerCoreWin32Apis64(
         registry, dispatcher, memory, environment, kThunkBase);
@@ -93,6 +94,28 @@ int main() {
                      reg(state, cpu::Register64::rsp) == kRsp + 8U,
                  "dispatches SetLastError and writes the TEB LastErrorValue");
 
+    constexpr std::uint64_t kSecondTebBase = 0x0000000073000000ULL;
+    ok &= expect(memory.map(kSecondTebBase, 0x1000U,
+                            cpu::MemoryPermissions64{true, true, false}) &&
+                     environment.bindThreadTebLastErrorSlot(
+                         99U, memory, kSecondTebBase),
+                 "binds an independent LastErrorValue slot for another thread");
+    ok &= expect(!environment.bindThreadTebLastErrorSlot(
+                         100U, memory,
+                         std::numeric_limits<std::uint64_t>::max() - 0x20U),
+                 "rejects a TEB base whose LastErrorValue address would overflow");
+    environment.setThreadId(99U);
+    environment.setLastError(789U);
+    ok &= expect(environment.lastError() == 789U,
+                 "reads the second thread's independent LastError value");
+    environment.setThreadId(7U);
+    ok &= expect(environment.lastError() == 123U,
+                 "restores the first thread's LastError without cross-thread leakage");
+    environment.setThreadId(99U);
+    ok &= expect(environment.lastError() == 789U,
+                 "preserves the second thread's LastError after switching back");
+    environment.setThreadId(7U);
+
     state = {};
     ok &= expect(memory.write64(kRsp, kExitAddress),
                  "restores the API return sentinel");
@@ -128,6 +151,28 @@ int main() {
                      reg(state, cpu::Register64::rax) == 1U &&
                      memory.read64(kOutput, counter) && counter > 0U,
                  "writes QueryPerformanceCounter output through the guest pointer");
+
+    // Exercise every partial-registration boundary. Each injected failure must
+    // leave no thunk mapping, dispatcher handler, or newly-created module.
+    for (std::size_t failAt = 0U; failAt < runtime::kCoreWin32Api64Count * 3U; ++failAt) {
+        cpu::Memory64 failureMemory(0x10000U);
+        runtime::ApiRegistry failureRegistry;
+        runtime::GuestApiDispatcher64 failureDispatcher;
+        runtime::Win32ApiEnvironment64 failureEnvironment(1U, 1U);
+        constexpr std::uint64_t failureThunk = 0x0000000052000000ULL;
+        const auto failure = runtime::registerCoreWin32Apis64(
+            failureRegistry, failureDispatcher, failureMemory, failureEnvironment,
+            failureThunk, failAt);
+        ok &= expect(!failure.success && failureMemory.regionCount() == 0U &&
+                         failureMemory.mappedBytes() == 0U &&
+                         failureRegistry.moduleCount() == 0U,
+                     "core API registration failure rolls back memory and modules");
+        for (std::size_t i = 0U; i < runtime::kCoreWin32Api64Count; ++i) {
+            ok &= expect(!failureDispatcher.hasHandler(
+                             failureThunk + static_cast<std::uint64_t>(i) * 16U),
+                         "core API registration failure removes every dispatcher handler");
+        }
+    }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

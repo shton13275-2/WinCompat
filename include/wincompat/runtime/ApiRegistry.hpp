@@ -36,8 +36,15 @@ public:
         std::string_view moduleName,
         const pe::ImportedSymbol& symbol) const;
 
+    [[nodiscard]] bool unregisterFunction(std::string_view moduleName,
+                                          std::string_view functionName,
+                                          std::uint64_t expectedAddress);
+    [[nodiscard]] bool unregisterOrdinal(std::string_view moduleName,
+                                         std::uint16_t ordinal,
+                                         std::uint64_t expectedAddress);
     [[nodiscard]] bool hasModule(std::string_view moduleName) const;
     [[nodiscard]] bool unregisterModule(std::string_view moduleName);
+    [[nodiscard]] bool unregisterModuleIfEmpty(std::string_view moduleName);
     [[nodiscard]] std::size_t moduleCount() const noexcept;
 
 private:
@@ -51,6 +58,8 @@ private:
         std::string_view moduleName);
     [[nodiscard]] std::size_t findModule(
         std::string_view normalizedName) const noexcept;
+    [[nodiscard]] std::size_t findModuleByName(
+        std::string_view moduleName) const noexcept;
     [[nodiscard]] std::size_t getOrCreateModule(
         std::string normalizedName);
 

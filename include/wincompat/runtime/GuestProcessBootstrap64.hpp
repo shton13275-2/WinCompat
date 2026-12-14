@@ -21,6 +21,8 @@ struct GuestProcessBootstrapOptions64 {
     std::uint64_t exitAddress{0x0000000071000000ULL};
     std::uint64_t pebBase{0x0000000072000000ULL};
     std::uint64_t tebBase{0x0000000072001000ULL};
+    std::uint64_t processParametersBase{0x0000000072002000ULL};
+    std::uint64_t loaderDataBase{0x0000000072003000ULL};
     std::uint32_t processId{1U};
     std::uint32_t threadId{1U};
 };
@@ -30,13 +32,23 @@ struct GuestProcessBootstrapResult64 {
     pe::LoadedImage64 image;
     cpu::CpuState64 initialState;
     std::vector<GuestCodeRegion64> codeRegions;
+    std::uint32_t headerSize{0U};
     std::uint64_t stackBase{0U};
     std::uint64_t stackSize{0U};
     std::uint64_t exitAddress{0U};
     std::uint64_t pebBase{0U};
     std::uint64_t tebBase{0U};
+    std::uint64_t processParametersBase{0U};
+    std::uint64_t loaderDataBase{0U};
     std::string error;
 };
+
+ // Releases only the EXE image, stack, PEB, and primary TEB owned by a
+ // successful bootstrap result. DLLs loaded through GuestModuleManager64
+ // must be detached and unloaded separately. Successful unmaps are removed
+ // from the result so a later call can retry remaining resources.
+[[nodiscard]] bool releaseGuestProcessBootstrap64(
+    cpu::Memory64& memory, GuestProcessBootstrapResult64& bootstrap);
 
 // Maps a PE32+ EXE, builds its executable-region list, and prepares an
 // aligned Windows x64 entry stack. The basic overload rejects images with

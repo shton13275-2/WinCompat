@@ -38,6 +38,35 @@ std::size_t ApiRegistry::findModule(
     return modules_.size();
 }
 
+std::size_t ApiRegistry::findModuleByName(
+    std::string_view moduleName) const noexcept {
+    if (moduleName.empty() || moduleName.size() > 260U) {
+        return modules_.size();
+    }
+    for (std::size_t index = 0U; index < modules_.size(); ++index) {
+        const auto& normalized = modules_[index].normalizedName;
+        if (normalized.size() != moduleName.size()) continue;
+        bool matches = true;
+        for (std::size_t character = 0U; character < moduleName.size(); ++character) {
+            const auto byte = static_cast<unsigned char>(moduleName[character]);
+            if (byte == 0U || byte < 0x20U || byte == 0x7FU) {
+                matches = false;
+                break;
+            }
+            const auto lower = byte >= static_cast<unsigned char>('A') &&
+                               byte <= static_cast<unsigned char>('Z')
+                ? static_cast<unsigned char>(byte + static_cast<unsigned char>('a' - 'A'))
+                : byte;
+            if (static_cast<unsigned char>(normalized[character]) != lower) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return index;
+    }
+    return modules_.size();
+}
+
 std::size_t ApiRegistry::getOrCreateModule(std::string normalizedName) {
     const auto existing = findModule(normalizedName);
     if (existing != modules_.size()) {
@@ -130,6 +159,35 @@ ApiResolution ApiRegistry::resolve(
 }
 
 
+bool ApiRegistry::unregisterFunction(std::string_view moduleName,
+                                     std::string_view functionName,
+                                     std::uint64_t expectedAddress) {
+    if (functionName.empty() || expectedAddress == 0U) return false;
+    const auto index = findModuleByName(moduleName);
+    if (index == modules_.size()) return false;
+    auto& functions = modules_[index].functions;
+    for (auto found = functions.begin(); found != functions.end(); ++found) {
+        if (found->first == functionName && found->second == expectedAddress) {
+            functions.erase(found);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ApiRegistry::unregisterOrdinal(std::string_view moduleName,
+                                    std::uint16_t ordinal,
+                                    std::uint64_t expectedAddress) {
+    if (ordinal == 0U || expectedAddress == 0U) return false;
+    const auto index = findModuleByName(moduleName);
+    if (index == modules_.size()) return false;
+    auto& ordinals = modules_[index].ordinals;
+    const auto found = ordinals.find(ordinal);
+    if (found == ordinals.end() || found->second != expectedAddress) return false;
+    ordinals.erase(found);
+    return true;
+}
+
 bool ApiRegistry::hasModule(std::string_view moduleName) const {
     const auto normalizedName = normalizeModuleName(moduleName);
     return !normalizedName.empty() &&
@@ -145,6 +203,14 @@ bool ApiRegistry::unregisterModule(std::string_view moduleName) {
     if (index == modules_.size()) {
         return false;
     }
+    modules_.erase(modules_.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
+bool ApiRegistry::unregisterModuleIfEmpty(std::string_view moduleName) {
+    const auto index = findModuleByName(moduleName);
+    if (index == modules_.size() || !modules_[index].functions.empty() ||
+        !modules_[index].ordinals.empty()) return false;
     modules_.erase(modules_.begin() + static_cast<std::ptrdiff_t>(index));
     return true;
 }

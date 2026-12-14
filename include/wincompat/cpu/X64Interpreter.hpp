@@ -20,7 +20,8 @@ enum class StopReason64 {
     externalCall,
     externalBranch,
     externalReturn,
-    apiDispatchFailed
+    apiDispatchFailed,
+    apiYielded
 };
 
 struct ExecutionResult64 {

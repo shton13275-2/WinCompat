@@ -416,5 +416,66 @@ int main() {
                      "rolls back the source DLL when a forwarded target is missing");
     }
 
+    {
+        cpu::Memory64 failedUnloadMemory(0x10000U);
+        runtime::VirtualFileSystem failedUnloadFs(1024U * 1024U);
+        runtime::ApiRegistry failedUnloadRegistry;
+        runtime::GuestModuleManager64 failedUnloadManager(
+            failedUnloadMemory, failedUnloadFs, failedUnloadRegistry);
+        ok &= expect(putFile(
+                         failedUnloadFs, "C:/unload-failure/sample.dll", makeDll()),
+                     "stores a DLL for failed-unmap retention coverage");
+        std::uint64_t failedUnloadHandle = 0U;
+        std::string failedUnloadError;
+        ok &= expect(failedUnloadManager.loadLibrary(
+                         "C:/unload-failure/sample.dll",
+                         failedUnloadHandle, failedUnloadError),
+                     "loads a DLL before simulating a missing header mapping");
+        // The fixture's PE headers are mapped as an exact 0x200-byte region.
+        ok &= expect(failedUnloadMemory.unmap(failedUnloadHandle, 0x200U),
+                     "removes the header mapping to force an unload failure");
+        ok &= expect(!failedUnloadManager.unloadAllModules(failedUnloadError) &&
+                         failedUnloadManager.loadedModuleCount() == 1U &&
+                         failedUnloadRegistry.hasModule("sample.dll") &&
+                         failedUnloadError.find("sample.dll") != std::string::npos,
+                     "retains module ownership and exports when any image unmap fails");
+    }
+
+    {
+        cpu::Memory64 unloadMemory(0x30000U);
+        runtime::VirtualFileSystem unloadFs(1024U * 1024U);
+        runtime::ApiRegistry unloadRegistry;
+        runtime::GuestModuleManager64 unloadManager(
+            unloadMemory, unloadFs, unloadRegistry);
+        ok &= expect(
+            putFile(unloadFs, "C:/unload/root.dll",
+                    makeForwarderDll("middle.SampleData")) &&
+                putFile(unloadFs, "C:/unload/middle.dll",
+                    makeForwarderDll("final.SampleData")) &&
+                putFile(unloadFs, "C:/unload/final.dll", makeDll()),
+            "stores a three-module dependency chain for teardown");
+        std::uint64_t unloadHandle = 0U;
+        std::string unloadError;
+        const bool loadedForUnload = unloadManager.loadLibrary(
+            "C:/unload/root.dll", unloadHandle, unloadError);
+        const auto unloadSnapshot = unloadManager.snapshotLoadedModules();
+        ok &= expect(loadedForUnload && unloadSnapshot.size() == 3U,
+                     "loads all modules before explicit teardown");
+        ok &= expect(unloadManager.unloadAllModules(unloadError) &&
+                         unloadManager.loadedModuleCount() == 0U &&
+                         unloadRegistry.moduleCount() == 0U,
+                     "unregisters exports and unloads every dependency");
+        bool allImagesReleased = true;
+        for (const auto& module : unloadSnapshot) {
+            allImagesReleased = allImagesReleased &&
+                !unloadMemory.canRead(module.imageBase + 0x1000U, 1U);
+        }
+        ok &= expect(allImagesReleased,
+                     "releases every mapped image section");
+        ok &= expect(unloadManager.unloadAllModules(unloadError) &&
+                         unloadManager.loadedModuleCount() == 0U,
+                     "treats repeated empty teardown as successful");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

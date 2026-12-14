@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <ratio>
 #include <vector>
 
@@ -49,40 +50,90 @@ Win32ApiEnvironment64::Win32ApiEnvironment64(
       startTime_(std::chrono::steady_clock::now()) {}
 
 std::uint32_t Win32ApiEnvironment64::lastError() const noexcept {
-    if (threadMemory_ != nullptr && lastErrorAddress_ != 0U) {
+    const auto it = threadLastErrorSlots_.find(threadId_);
+    if (it == threadLastErrorSlots_.end()) return 0U;
+    const auto& slot = it->second;
+    if (slot.memory != nullptr && slot.guestAddress != 0U) {
         std::array<std::uint8_t, 4U> bytes{};
-        if (threadMemory_->readBytes(lastErrorAddress_, bytes)) {
+        if (slot.memory->readBytes(slot.guestAddress, bytes)) {
             return static_cast<std::uint32_t>(bytes[0U]) |
                 (static_cast<std::uint32_t>(bytes[1U]) << 8U) |
                 (static_cast<std::uint32_t>(bytes[2U]) << 16U) |
                 (static_cast<std::uint32_t>(bytes[3U]) << 24U);
         }
     }
-    return lastError_;
+    return slot.fallbackValue;
 }
 
 void Win32ApiEnvironment64::setLastError(std::uint32_t value) noexcept {
-    lastError_ = value;
-    if (threadMemory_ != nullptr && lastErrorAddress_ != 0U) {
+    auto it = threadLastErrorSlots_.find(threadId_);
+    if (it == threadLastErrorSlots_.end()) {
+        try {
+            it = threadLastErrorSlots_.try_emplace(threadId_).first;
+        } catch (...) {
+            return;
+        }
+    }
+    auto& slot = it->second;
+    slot.fallbackValue = value;
+    if (slot.memory != nullptr && slot.guestAddress != 0U) {
         const std::array<std::uint8_t, 4U> bytes{
             static_cast<std::uint8_t>(value),
             static_cast<std::uint8_t>(value >> 8U),
             static_cast<std::uint8_t>(value >> 16U),
             static_cast<std::uint8_t>(value >> 24U)
         };
-        static_cast<void>(threadMemory_->writeBytes(lastErrorAddress_, bytes));
+        static_cast<void>(slot.memory->writeBytes(slot.guestAddress, bytes));
     }
 }
 
 bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
     cpu::Memory64& memory, std::uint64_t guestAddress) noexcept {
-    if (guestAddress == 0U || !memory.canWrite(guestAddress, 4U)) {
+    return bindThreadLastErrorSlot(threadId_, memory, guestAddress);
+}
+
+bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
+    std::uint32_t threadId, cpu::Memory64& memory,
+    std::uint64_t guestAddress) noexcept {
+    if (threadId == 0U || guestAddress == 0U ||
+        !memory.canWrite(guestAddress, 4U)) return false;
+    try {
+        const auto existing = threadLastErrorSlots_.find(threadId);
+        if (existing != threadLastErrorSlots_.end() &&
+            existing->second.memory == &memory &&
+            existing->second.guestAddress == guestAddress) {
+            return true;
+        }
+        auto& slot = threadLastErrorSlots_[threadId];
+        slot.memory = &memory;
+        slot.guestAddress = guestAddress;
+        const std::array<std::uint8_t, 4U> bytes{
+            static_cast<std::uint8_t>(slot.fallbackValue),
+            static_cast<std::uint8_t>(slot.fallbackValue >> 8U),
+            static_cast<std::uint8_t>(slot.fallbackValue >> 16U),
+            static_cast<std::uint8_t>(slot.fallbackValue >> 24U)
+        };
+        return memory.writeBytes(guestAddress, bytes);
+    } catch (...) {
         return false;
     }
-    threadMemory_ = &memory;
-    lastErrorAddress_ = guestAddress;
-    setLastError(lastError_);
-    return true;
+}
+
+bool Win32ApiEnvironment64::bindThreadTebLastErrorSlot(
+    cpu::Memory64& memory, std::uint64_t tebBase) noexcept {
+    return bindThreadTebLastErrorSlot(threadId_, memory, tebBase);
+}
+
+bool Win32ApiEnvironment64::bindThreadTebLastErrorSlot(
+    std::uint32_t threadId, cpu::Memory64& memory,
+    std::uint64_t tebBase) noexcept {
+    if (tebBase == 0U ||
+        tebBase > std::numeric_limits<std::uint64_t>::max() -
+            kGuestTeb64LastErrorValueOffset) {
+        return false;
+    }
+    return bindThreadLastErrorSlot(
+        threadId, memory, tebBase + kGuestTeb64LastErrorValueOffset);
 }
 
 std::uint32_t Win32ApiEnvironment64::processId() const noexcept {
@@ -131,7 +182,8 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
     GuestApiDispatcher64& dispatcher,
     Memory64& memory,
     Win32ApiEnvironment64& environment,
-    std::uint64_t thunkBase) {
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
 
@@ -176,6 +228,16 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         return result;
     }
 
+    struct ThunkMappingGuard {
+        Memory64& memory;
+        std::uint64_t base;
+        std::size_t size;
+        bool active{true};
+        ~ThunkMappingGuard() {
+            if (active) static_cast<void>(memory.unmap(base, size));
+        }
+    } mappingGuard{memory, thunkBase, static_cast<std::size_t>(kThunkBytes)};
+
     std::vector<std::uint8_t> bytes(
         static_cast<std::size_t>(kThunkBytes), 0x90U);
     for (std::size_t index = 0U; index < kNames.size(); ++index) {
@@ -186,8 +248,6 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
     if (!memory.writeBytes(thunkBase, bytes) ||
         !memory.protect(thunkBase, static_cast<std::size_t>(kThunkBytes),
                         executable)) {
-        static_cast<void>(memory.unmap(
-            thunkBase, static_cast<std::size_t>(kThunkBytes)));
         result.error = "Could not initialize executable x64 API thunk slots";
         return result;
     }
@@ -245,18 +305,69 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         }}
     }};
 
-    for (std::size_t index = 0U; index < definitions.size(); ++index) {
-        const auto address = thunkBase +
-            static_cast<std::uint64_t>(index) * kThunkStride;
-        const auto& definition = definitions[index];
-        if (!dispatcher.registerHandler(address, definition.handler) ||
-            !registry.registerFunction("kernel32.dll", definition.name, address) ||
-            !registry.registerFunction("kernelbase.dll", definition.name, address)) {
-            result.error = "Could not register an x64 core Win32 API handler";
-            return result;
+    const bool hadKernel32 = registry.hasModule("kernel32.dll");
+    const bool hadKernelbase = registry.hasModule("kernelbase.dll");
+    std::array<bool, kCoreWin32Api64Count> dispatcherAdded{};
+    std::array<bool, kCoreWin32Api64Count> kernel32Added{};
+    std::array<bool, kCoreWin32Api64Count> kernelbaseAdded{};
+    const auto rollback = [&]() {
+        for (std::size_t index = 0U; index < definitions.size(); ++index) {
+            const auto address = thunkBase +
+                static_cast<std::uint64_t>(index) * kThunkStride;
+            const auto& definition = definitions[index];
+            if (dispatcherAdded[index]) {
+                static_cast<void>(dispatcher.unregisterHandler(address));
+            }
+            if (kernel32Added[index]) {
+                static_cast<void>(registry.unregisterFunction(
+                    "kernel32.dll", definition.name, address));
+            }
+            if (kernelbaseAdded[index]) {
+                static_cast<void>(registry.unregisterFunction(
+                    "kernelbase.dll", definition.name, address));
+            }
         }
+        if (!hadKernel32) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("kernel32.dll"));
+        }
+        if (!hadKernelbase) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("kernelbase.dll"));
+        }
+        static_cast<void>(memory.unmap(
+            thunkBase, static_cast<std::size_t>(kThunkBytes)));
+        mappingGuard.active = false;
+    };
+
+    std::size_t registrationStep = 0U;
+    const auto injectFailure = [&]() {
+        if (registrationStep++ == failAfterRegistrationForTesting) throw std::bad_alloc{};
+    };
+    try {
+        for (std::size_t index = 0U; index < definitions.size(); ++index) {
+            const auto address = thunkBase +
+                static_cast<std::uint64_t>(index) * kThunkStride;
+            const auto& definition = definitions[index];
+            injectFailure();
+            dispatcherAdded[index] =
+                dispatcher.registerHandler(address, definition.handler);
+            if (!dispatcherAdded[index]) throw 0;
+            injectFailure();
+            kernel32Added[index] =
+                registry.registerFunction("kernel32.dll", definition.name, address);
+            if (!kernel32Added[index]) throw 0;
+            injectFailure();
+            kernelbaseAdded[index] =
+                registry.registerFunction("kernelbase.dll", definition.name, address);
+            if (!kernelbaseAdded[index]) throw 0;
+        }
+    } catch (...) {
+        rollback();
+        result.error =
+            "Could not register x64 core Win32 API handlers; partial registrations were rolled back";
+        return result;
     }
 
+    mappingGuard.active = false;
     result.success = true;
     result.apiCount = definitions.size();
     return result;

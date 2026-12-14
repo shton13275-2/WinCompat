@@ -44,6 +44,9 @@ public:
     [[nodiscard]] std::vector<GuestCodeRegion64>
     snapshotExecutableRegions() const;
     [[nodiscard]] std::size_t loadedModuleCount() const noexcept;
+    // Releases every mapped DLL and its export namespace. The caller must
+    // execute process/thread detach notifications before calling this method.
+    [[nodiscard]] bool unloadAllModules(std::string& error);
     [[nodiscard]] std::vector<GuestLoadedModuleInfo64>
     snapshotLoadedModules() const;
     // Returns a deterministic dependency-first order. Cycles are handled by
@@ -71,7 +74,7 @@ private:
         std::string& resolvedPath,
         std::vector<std::uint8_t>& bytes) const;
     void rollbackTransaction(const std::vector<std::string>& transaction) noexcept;
-    void unmapModule(const LoadedModule& module) noexcept;
+    bool unmapModule(LoadedModule& module) noexcept;
 
     cpu::Memory64* memory_{nullptr};
     VirtualFileSystem* fileSystem_{nullptr};
