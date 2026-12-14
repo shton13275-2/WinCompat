@@ -86,6 +86,8 @@ public:
     [[nodiscard]] std::uint32_t consumePrimaryThreadWakeResult() noexcept;
     [[nodiscard]] bool advanceVirtualTime(std::uint64_t elapsedMilliseconds) noexcept;
     [[nodiscard]] std::uint64_t virtualTimeMilliseconds() const noexcept;
+    [[nodiscard]] bool nextWaitDeadlineMilliseconds(
+        std::uint64_t& deadlineMilliseconds) const noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
