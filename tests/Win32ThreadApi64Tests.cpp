@@ -1,0 +1,128 @@
+#include "wincompat/runtime/Win32ThreadApi64.hpp"
+
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+
+namespace {
+bool expect(bool value, const char* message) {
+    if (!value) std::cerr << "FAILED: " << message << '\n';
+    return value;
+}
+std::uint64_t get(const wincompat::cpu::CpuState64& state,
+                  wincompat::cpu::Register64 reg) {
+    return state.registers[wincompat::cpu::registerIndex(reg)];
+}
+void set(wincompat::cpu::CpuState64& state,
+         wincompat::cpu::Register64 reg, std::uint64_t value) {
+    state.registers[wincompat::cpu::registerIndex(reg)] = value;
+}
+std::uint64_t resolve(const wincompat::runtime::ApiRegistry& registry,
+                      const char* name) {
+    wincompat::pe::ImportedSymbol symbol{};
+    symbol.name = name;
+    const auto found = registry.resolve("kernel32.dll", symbol);
+    return found.status == wincompat::runtime::ApiLookupStatus::found
+        ? found.guestAddress : 0U;
+}
+}
+
+int main() {
+    using namespace wincompat;
+    bool ok = true;
+    cpu::Memory64 memory(0x100000U);
+    constexpr std::uint64_t code = 0x0000000140000000ULL;
+    constexpr std::uint64_t thunk = 0x0000000050000000ULL;
+    constexpr std::uint64_t stack = 0x0000000060000000ULL;
+    constexpr std::uint64_t exitAddress = 0x0000000070000000ULL;
+    constexpr std::uint64_t output = stack + 0x300U;
+    const std::array<std::uint8_t, 1U> retCode{0xC3U};
+    ok &= expect(memory.map(code, retCode.size(), {true, true, false}) &&
+                     memory.writeBytes(code, retCode) &&
+                     memory.protect(code, retCode.size(), {true, false, true}),
+                 "maps a minimal x64 thread entry routine");
+    ok &= expect(memory.map(stack, 0x1000U, {true, true, false}),
+                 "maps API caller stack and output storage");
+
+    ApiRegistry registry;
+    GuestApiDispatcher64 dispatcher;
+    Win32ApiEnvironment64 environment(42U, 1U);
+    const std::array<GuestCodeRegion64, 1U> regions{{{code, retCode.size()}}};
+    GuestThreadScheduler64 scheduler(memory, dispatcher, regions, exitAddress);
+    ok &= expect(scheduler.valid(), "creates x64 worker scheduler");
+    const auto core = registerCoreWin32Apis64(
+        registry, dispatcher, memory, environment, thunk);
+    ok &= expect(core.success, "registers core x64 APIs");
+    const auto threads = registerThreadWin32Apis64(
+        registry, dispatcher, memory, environment, scheduler, thunk + 0x200U);
+    ok &= expect(threads.success && threads.apiCount == kThreadWin32Api64Count,
+                 "registers initial x64 thread API handlers");
+
+    constexpr std::uint64_t rsp = stack + 0x100U;
+    constexpr std::uint64_t returnAddress = code;
+    ok &= expect(memory.write64(rsp, returnAddress) &&
+                     memory.write64(rsp + 0x28U, 0U) &&
+                     memory.write64(rsp + 0x30U, output),
+                 "writes Windows x64 stack arguments for CreateThread");
+    CpuState64 state{};
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, 0U);
+    set(state, cpu::Register64::rdx, 0U);
+    set(state, cpu::Register64::r8, code);
+    set(state, cpu::Register64::r9, 0x1234U);
+    const auto create = dispatcher.dispatch(
+        resolve(registry, "CreateThread"), state, memory, exitAddress);
+    const auto handle = static_cast<std::uint32_t>(get(state, cpu::Register64::rax));
+    std::uint32_t writtenId = 0U;
+    ok &= expect(create.success && handle != 0U &&
+                     memory.read32(output, writtenId) && writtenId == handle,
+                 "CreateThread returns a handle and writes the thread ID");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares GetExitCodeThread return address");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    set(state, cpu::Register64::rdx, output);
+    const auto query = dispatcher.dispatch(
+        resolve(registry, "GetExitCodeThread"), state, memory, exitAddress);
+    std::uint32_t exitCode = 0U;
+    ok &= expect(query.success && get(state, cpu::Register64::rax) == 1U &&
+                     memory.read32(output, exitCode) &&
+                     exitCode == kGuestThreadStillActive64,
+                 "GetExitCodeThread reports STILL_ACTIVE before execution");
+
+    const auto step = scheduler.runNextQuantum(100U);
+    ok &= expect(step.ranThread && step.threadId == handle &&
+                     step.state == GuestThreadState64::terminated,
+                 "scheduler executes the created worker to completion");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares completed exit-code query");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    set(state, cpu::Register64::rdx, output);
+    const auto completed = dispatcher.dispatch(
+        resolve(registry, "GetExitCodeThread"), state, memory, exitAddress);
+    exitCode = 99U;
+    ok &= expect(completed.success && memory.read32(output, exitCode) &&
+                     exitCode == 0U,
+                 "GetExitCodeThread returns the completed worker exit code");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares CloseHandle return address");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    const auto close = dispatcher.dispatch(
+        resolve(registry, "CloseHandle"), state, memory, exitAddress);
+    ok &= expect(close.success && get(state, cpu::Register64::rax) == 1U,
+                 "CloseHandle closes the completed worker handle");
+
+    std::string shutdownError;
+    ok &= expect(scheduler.shutdown(shutdownError),
+                 "shuts down scheduler cleanly");
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
