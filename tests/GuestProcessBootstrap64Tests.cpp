@@ -168,6 +168,19 @@ int main() {
         ok &= expect(result.pebBase != 0U && result.tebBase != 0U &&
                          result.initialState.gsBase == result.tebBase,
                      "allocates PEB/TEB and sets GS base to the TEB");
+
+        auto released = result;
+        ok &= expect(runtime::releaseGuestProcessBootstrap64(memory, released) &&
+                         !released.valid && released.headerSize == 0U &&
+                         released.image.imageBase == 0U &&
+                         released.image.sections.empty() &&
+                         released.stackBase == 0U && released.stackSize == 0U &&
+                         released.pebBase == 0U && released.tebBase == 0U &&
+                         memory.mappedBytes() == 0U,
+                     "releases the EXE image, stack, PEB, and TEB");
+        ok &= expect(runtime::releaseGuestProcessBootstrap64(memory, released) &&
+                         memory.mappedBytes() == 0U,
+                     "allows an idempotent second bootstrap teardown");
         std::uint64_t pebImageBase = 0U;
         std::uint64_t tebSelf = 0U;
         std::uint64_t tebPeb = 0U;
