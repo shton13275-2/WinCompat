@@ -230,10 +230,10 @@ int main() {
                  "prepares already-completed wait return address");
     set(state, cpu::Register64::rsp, rsp);
     set(state, cpu::Register64::rcx, handle);
-    set(state, cpu::Register64::rdx, 0xFFFFFFFFU);
+    set(state, cpu::Register64::rdx, 0U);
     const auto completedWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
     ok &= expect(completedWait.success && get(state, cpu::Register64::rax) == 0U,
-                 "returns WAIT_OBJECT_0 immediately for an already-completed worker");
+                 "returns WAIT_OBJECT_0 for a completed target even with zero timeout");
 
 
     state = {};
