@@ -279,13 +279,15 @@ int main() {
         ok &= expect(idle.primaryBlocked && idle.waitingForVirtualTime &&
                          !idle.deadlocked && idle.nextWaitDeadlineMilliseconds == 3U,
                      "reports a pending virtual deadline instead of a false deadlock");
-        ok &= expect(workers.advanceVirtualTime(2U) && workers.primaryThreadBlocked(),
+        ok &= expect(coordinator.advanceVirtualTime(2U) && workers.primaryThreadBlocked(),
                      "keeps primary parked before finite deadline");
+        ok &= expect(coordinator.virtualTimeMilliseconds() == 2U,
+                     "exposes host-driven virtual clock through process coordinator");
         const auto beforeDeadline = coordinator.runNextQuantum(1U);
         ok &= expect(beforeDeadline.waitingForVirtualTime &&
                          beforeDeadline.nextWaitDeadlineMilliseconds == 3U,
                      "continues waiting for virtual time before the deadline");
-        ok &= expect(workers.advanceVirtualTime(1U) && !workers.primaryThreadBlocked(),
+        ok &= expect(coordinator.advanceVirtualTime(1U) && !workers.primaryThreadBlocked(),
                      "expires primary wait at virtual deadline");
         const auto resumed = coordinator.runNextQuantum(8U);
         ok &= expect(resumed.ranPrimary &&
