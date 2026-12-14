@@ -179,6 +179,38 @@ int main() {
     }
 
     {
+        cpu::Memory64 shutdownMemory(0x20000U);
+        constexpr std::uint64_t shutdownCode = 0x140002000ULL;
+        constexpr std::uint64_t shutdownExit = 0x71003000ULL;
+        const std::array<std::uint8_t, 1U> retCode{0xC3U};
+        ok &= expect(shutdownMemory.map(shutdownCode, 0x1000U, {true, true, false}) &&
+                         shutdownMemory.writeBytes(shutdownCode, retCode) &&
+                         shutdownMemory.protect(shutdownCode, 0x1000U, {true, false, true}),
+                     "maps code for primary-wait shutdown test");
+        const runtime::GuestCodeRegion64 shutdownRegion{shutdownCode, 0x1000U};
+        runtime::GuestApiDispatcher64 shutdownDispatcher;
+        runtime::GuestThreadScheduler64 shutdownScheduler(
+            shutdownMemory, shutdownDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&shutdownRegion, 1U),
+            shutdownExit, 71U, 0x4000U, 0x70060000ULL);
+        std::uint32_t target = 0U, createError = 0U;
+        ok &= expect(shutdownScheduler.createThread(
+                         shutdownCode, 0U, target, createError) &&
+                         shutdownScheduler.blockPrimaryThreadOn(target) ==
+                             runtime::GuestThreadWaitResult64::blocked,
+                     "sets primary wait before scheduler shutdown");
+        std::string shutdownError;
+        ok &= expect(shutdownScheduler.shutdown(shutdownError) &&
+                         !shutdownScheduler.primaryThreadBlocked() &&
+                         !shutdownScheduler.consumePrimaryThreadWake(),
+                     "shutdown clears primary wait without publishing a false wake");
+        runtime::GuestThreadInfo64 info{};
+        ok &= expect(shutdownScheduler.getThreadInfo(target, info, createError) &&
+                         info.state == runtime::GuestThreadState64::failed,
+                     "shutdown marks unfinished workers failed");
+    }
+
+    {
         cpu::Memory64 waitMemory(0x20000U);
         constexpr std::uint64_t waitCode = 0x140001000ULL;
         constexpr std::uint64_t waitThunk = waitCode + 0x100U;
