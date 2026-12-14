@@ -97,6 +97,12 @@ bool Win32ApiEnvironment64::bindThreadLastErrorSlot(
     if (threadId == 0U || guestAddress == 0U ||
         !memory.canWrite(guestAddress, 4U)) return false;
     try {
+        const auto existing = threadLastErrorSlots_.find(threadId);
+        if (existing != threadLastErrorSlots_.end() &&
+            existing->second.memory == &memory &&
+            existing->second.guestAddress == guestAddress) {
+            return true;
+        }
         auto& slot = threadLastErrorSlots_[threadId];
         slot.memory = &memory;
         slot.guestAddress = guestAddress;
