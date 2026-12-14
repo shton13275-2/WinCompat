@@ -80,7 +80,8 @@ int main() {
         cpu::registerIndex(cpu::Register64::rsp)] = 0x000000007D2FF000ULL;
 
     const runtime::GuestLoadedModuleInfo64 dll{
-        "startup.dll", "startup.dll", dllBase, dllEntry, 0x2000U
+        "startup.dll", "startup.dll", dllBase, dllEntry, 0x2000U, true,
+        pe::TlsDirectory64{0U, 0U, 0x200U, 0U, 0U, 0U, {}}
     };
     const runtime::GuestLoadedModuleInfo64 executable{
         "main.exe", "main.exe", exeBase, exeEntry, 0x2000U, true,
@@ -98,6 +99,20 @@ int main() {
         0x0000000060000000ULL, 0x0000000061000000ULL,
         codeRegions, dispatcher, stackBase, 0x1000U, exitAddress);
 
+    std::uint64_t tlsVectorDllBlock = 0U;
+    std::uint64_t tlsVectorExeBlock = 0U;
+    std::array<std::uint8_t, 4U> dllTlsIndex{};
+    std::array<std::uint8_t, 4U> exeTlsIndex{};
+    const bool combinedTlsPublished = result.tlsBlockBases.size() == 2U &&
+        memory.read64(result.tlsVectorBase, tlsVectorDllBlock) &&
+        memory.read64(result.tlsVectorBase + 8U, tlsVectorExeBlock) &&
+        memory.readBytes(dllBase + 0x200U, dllTlsIndex) &&
+        memory.readBytes(exeBase + 0x200U, exeTlsIndex);
+    ok &= expect(combinedTlsPublished &&
+                 tlsVectorDllBlock == result.tlsBlockBases[0U] &&
+                 tlsVectorExeBlock == result.tlsBlockBases[1U] &&
+                 dllTlsIndex[0U] == 0U && exeTlsIndex[0U] == 1U,
+                 "publishes one DLL+EXE TLS vector with dense module indices");
     ok &= expect(result.success && result.dllsInitialized == 1U &&
                  result.callbacksExecuted == 1U,
                  "initializes DLL process attach then EXE TLS callback");
