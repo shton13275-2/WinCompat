@@ -192,16 +192,31 @@ bool GuestModuleManager64::loadLibraryInternal(
             unmapModule(module);
             return false;
         }
+        const auto executable = std::any_of(
+            module.metadata.sections.begin(), module.metadata.sections.end(),
+            [&symbol](const pe::Section& section) {
+                const auto extent = std::max(section.virtualSize, section.rawDataSize);
+                return symbol.functionRva >= section.virtualAddress &&
+                    symbol.functionRva - section.virtualAddress < extent &&
+                    (section.characteristics & 0x20000000U) != 0U;
+            });
+        const auto registerOrdinal = executable
+            ? registry_->registerOrdinal(baseName,
+                static_cast<std::uint16_t>(symbol.ordinal), address)
+            : registry_->registerDataOrdinal(baseName,
+                static_cast<std::uint16_t>(symbol.ordinal), address);
         if (symbol.ordinal > std::numeric_limits<std::uint16_t>::max() ||
-            !registry_->registerOrdinal(baseName,
-                static_cast<std::uint16_t>(symbol.ordinal), address)) {
+            !registerOrdinal) {
             error = "Could not register PE32+ ordinal export";
             (void)registry_->unregisterModule(baseName);
             unmapModule(module);
             return false;
         }
         for (const auto& name : symbol.names) {
-            if (!registry_->registerFunction(baseName, name, address)) {
+            const auto registered = executable
+                ? registry_->registerFunction(baseName, name, address)
+                : registry_->registerData(baseName, name, address);
+            if (!registered) {
                 error = "Could not register PE32+ named export";
                 (void)registry_->unregisterModule(baseName);
                 unmapModule(module);

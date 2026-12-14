@@ -112,6 +112,26 @@ bool ApiRegistry::registerFunction(std::string_view moduleName,
         std::string(functionName), guestAddress).second;
 }
 
+bool ApiRegistry::registerData(std::string_view moduleName,
+                               std::string_view symbolName,
+                               std::uint64_t guestAddress) {
+    if (!registerFunction(moduleName, symbolName, guestAddress)) return false;
+    const auto index = findModuleByName(moduleName);
+    if (index == modules_.size()) return false;
+    modules_[index].dataFunctions.emplace(std::string(symbolName), true);
+    return true;
+}
+
+bool ApiRegistry::registerDataOrdinal(std::string_view moduleName,
+                                      std::uint16_t ordinal,
+                                      std::uint64_t guestAddress) {
+    if (!registerOrdinal(moduleName, ordinal, guestAddress)) return false;
+    const auto index = findModuleByName(moduleName);
+    if (index == modules_.size()) return false;
+    modules_[index].dataOrdinals.emplace(ordinal, true);
+    return true;
+}
+
 bool ApiRegistry::registerOrdinal(std::string_view moduleName,
                                   std::uint16_t ordinal,
                                   std::uint64_t guestAddress) {
@@ -148,14 +168,16 @@ ApiResolution ApiRegistry::resolve(
         if (found == module.ordinals.end()) {
             return ApiResolution{ApiLookupStatus::symbolNotRegistered, 0U};
         }
-        return ApiResolution{ApiLookupStatus::found, found->second};
+        return ApiResolution{ApiLookupStatus::found, found->second,
+            module.dataOrdinals.find(symbol.ordinal) == module.dataOrdinals.end()};
     }
 
     const auto found = module.functions.find(symbol.name);
     if (found == module.functions.end()) {
         return ApiResolution{ApiLookupStatus::symbolNotRegistered, 0U};
     }
-    return ApiResolution{ApiLookupStatus::found, found->second};
+    return ApiResolution{ApiLookupStatus::found, found->second,
+        module.dataFunctions.find(symbol.name) == module.dataFunctions.end()};
 }
 
 
@@ -169,6 +191,7 @@ bool ApiRegistry::unregisterFunction(std::string_view moduleName,
     for (auto found = functions.begin(); found != functions.end(); ++found) {
         if (found->first == functionName && found->second == expectedAddress) {
             functions.erase(found);
+            modules_[index].dataFunctions.erase(found->first);
             return true;
         }
     }
@@ -185,6 +208,7 @@ bool ApiRegistry::unregisterOrdinal(std::string_view moduleName,
     const auto found = ordinals.find(ordinal);
     if (found == ordinals.end() || found->second != expectedAddress) return false;
     ordinals.erase(found);
+    modules_[index].dataOrdinals.erase(ordinal);
     return true;
 }
 
