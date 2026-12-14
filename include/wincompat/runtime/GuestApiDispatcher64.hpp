@@ -41,6 +41,8 @@ public:
     [[nodiscard]] bool registerThreadExitHandler(
         std::uint64_t guestAddress, GuestApiHandler64 handler);
 
+    [[nodiscard]] bool unregisterHandler(std::uint64_t guestAddress) noexcept;
+
     [[nodiscard]] bool hasHandler(
         std::uint64_t guestAddress) const noexcept;
 
