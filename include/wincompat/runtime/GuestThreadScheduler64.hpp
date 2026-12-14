@@ -18,7 +18,7 @@ inline constexpr std::uint32_t kGuestThreadStillActive64 = 259U;
 
 enum class GuestThreadState64 { ready, running, blocked, terminated, failed };
 
-enum class GuestThreadWaitResult64 { blocked, alreadyCompleted, invalidHandle, selfWait };
+enum class GuestThreadWaitResult64 { blocked, alreadyCompleted, timedOut, invalidHandle, selfWait };
 
 struct GuestThreadInfo64 {
     std::uint32_t threadId{0U};
@@ -71,13 +71,21 @@ public:
     // until the target exits. Guest API dispatch performs the yield boundary.
     [[nodiscard]] GuestThreadWaitResult64 blockThreadOn(
         std::uint32_t waiterId, std::uint32_t targetId) noexcept;
+    [[nodiscard]] GuestThreadWaitResult64 waitThreadOn(
+        std::uint32_t waiterId, std::uint32_t targetId,
+        std::uint32_t timeoutMilliseconds) noexcept;
     // Records a primary-thread wait without pretending the primary CPU context
     // is a scheduler worker. The process coordinator owns its actual suspension.
     [[nodiscard]] GuestThreadWaitResult64 blockPrimaryThreadOn(
         std::uint32_t targetId) noexcept;
+    [[nodiscard]] GuestThreadWaitResult64 waitPrimaryThreadOn(
+        std::uint32_t targetId, std::uint32_t timeoutMilliseconds) noexcept;
     [[nodiscard]] bool primaryThreadBlocked() const noexcept;
     void cancelPrimaryWait() noexcept;
     [[nodiscard]] bool consumePrimaryThreadWake() noexcept;
+    [[nodiscard]] std::uint32_t consumePrimaryThreadWakeResult() noexcept;
+    [[nodiscard]] bool advanceVirtualTime(std::uint64_t elapsedMilliseconds) noexcept;
+    [[nodiscard]] std::uint64_t virtualTimeMilliseconds() const noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
@@ -109,6 +117,8 @@ private:
         bool handleOpen{true};
         bool lifecycleAttached{false};
         std::uint32_t waitingOnThreadId{0U};
+        std::uint64_t waitDeadlineMilliseconds{0U};
+        std::uint32_t waitResult{0U};
         std::string error;
     };
     [[nodiscard]] Thread* findThread(std::uint32_t id) noexcept;
@@ -127,6 +137,9 @@ private:
     std::uint32_t currentThreadId_{1U};
     std::uint32_t primaryWaitingOnThreadId_{0U};
     bool primaryThreadWakePending_{false};
+    std::uint64_t primaryWaitDeadlineMilliseconds_{0U};
+    std::uint32_t primaryWakeResult_{0U};
+    std::uint64_t virtualTimeMilliseconds_{0U};
     std::uint64_t exitAddress_{0U};
     std::uint64_t defaultStackSize_{64U * 1024U};
     std::uint64_t nextStackBase_{0x0000000074000000ULL};
