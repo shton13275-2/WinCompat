@@ -26,8 +26,11 @@ struct GuestProcessStartupResult64 {
     bool success{false};
     std::size_t dllsInitialized{0U};
     std::size_t callbacksExecuted{0U};
+    std::uint64_t tebBase{0U};
     std::uint64_t tlsVectorBase{0U};
+    std::uint64_t tlsVectorSize{0U};
     std::vector<std::uint64_t> tlsBlockBases;
+    std::vector<std::uint64_t> tlsBlockSizes;
     cpu::CpuState64 initialState;
     std::string failedModule;
     std::string error;
@@ -36,6 +39,12 @@ struct GuestProcessStartupResult64 {
 // Runs DLL process attach in dependency-first order, then primary EXE TLS
 // callbacks. The EXE is included in the same static TLS index/vector layout
 // but never receives DllMain. On success initialState is ready for EXE entry.
+// Releases only TLS mappings owned by a successful process-startup result.
+// Safe to call again after a complete release; failed unmaps remain recorded
+// so the caller can retry cleanup without losing ownership information.
+[[nodiscard]] bool releaseGuestProcessTls64(
+    cpu::Memory64& memory, GuestProcessStartupResult64& startup);
+
 class GuestProcessStartup64 {
 public:
     [[nodiscard]] GuestProcessStartupResult64 initialize(
