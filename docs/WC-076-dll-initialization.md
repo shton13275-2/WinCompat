@@ -63,19 +63,23 @@ cycle. Document this bounded cycle policy and test it.
 - Instruction-budget exhaustion and invalid control flow fail closed.
 - Failure does not leave temporary invocation-stack mappings behind.
 - Per-thread TLS setup assigns dense indices, publishes the TEB vector only after all blocks are ready, and rolls back on failure.
-- TLS callbacks are returned in dependency-first module order and PE callback order; they are not yet executed.
+- TLS callbacks execute in dependency-first module order and PE callback order with DLL_PROCESS_ATTACH arguments.
+- Callback execution uses the bounded multi-region executor and API dispatcher, and releases its temporary stack after each callback.
 
 ## Follow-up boundaries
 
 The module manager retains validated TLS directory metadata and callback
-RVAs. `initializeGuestTlsForThread64` now creates one static TLS block per
+RVAs. `initializeGuestTlsForThread64` creates one static TLS block per
 TLS-bearing module, assigns dense TLS indices in the supplied dependency-first
 order, publishes the module-indexed pointer vector through the TEB, and returns
 validated callback addresses in module/PE order. It rolls back blocks and
 index-slot writes if setup fails. The caller must reserve non-overlapping guest
-addresses for blocks and the vector. Callback execution is still not wired to
-the x64 executor, so DllMain invocation must remain blocked until TLS callbacks
-are actually executed first and their failure path is tested. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
+addresses for blocks and the vector. `executeGuestTlsCallbacks64` now executes
+those callbacks in order through the bounded x64 dispatcher, with the Windows
+x64 callback arguments, shadow space, temporary stack, and TEB GS base. A
+callback failure stops the sequence and identifies the failing module. DllMain
+execution is still blocked until the loader initialization orchestration and
+its failure semantics are connected and tested. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
 inside DllMain, loader-lock semantics, and complete PEB loader lists remain
 out of scope.
 
