@@ -184,5 +184,32 @@ int main() {
                      "preserves the API wait result in RAX across yield");
     }
 
+    {
+        GuestApiDispatcher64 dispatcher;
+        constexpr std::uint64_t normal = 0x5000U;
+        constexpr std::uint64_t yielding = 0x5010U;
+        constexpr std::uint64_t exiting = 0x5020U;
+        ok &= expect(dispatcher.registerHandler(normal,
+            [](CpuState64&, Memory64&) { return true; }),
+            "registers handler for unregister test");
+        ok &= expect(dispatcher.registerYieldHandler(yielding,
+            [](CpuState64&, Memory64&, bool&) { return true; }),
+            "registers yield handler for unregister test");
+        ok &= expect(dispatcher.registerThreadExitHandler(exiting,
+            [](CpuState64&, Memory64&) { return true; }),
+            "registers thread-exit handler for unregister test");
+        ok &= expect(dispatcher.unregisterHandler(normal) &&
+                         !dispatcher.hasHandler(normal),
+                     "unregisters a normal handler");
+        ok &= expect(dispatcher.unregisterHandler(yielding) &&
+                         !dispatcher.hasHandler(yielding),
+                     "unregisters a yield handler");
+        ok &= expect(dispatcher.unregisterHandler(exiting) &&
+                         !dispatcher.hasHandler(exiting),
+                     "unregisters both thread-exit handler registrations");
+        ok &= expect(!dispatcher.unregisterHandler(exiting),
+                     "reports when no dispatcher registration remains");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
