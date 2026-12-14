@@ -20,6 +20,7 @@ int main() {
     constexpr std::uint64_t apiThunk = 0x0000000142002000ULL;
     constexpr std::uint64_t stackBase = 0x0000000076000000ULL;
     constexpr std::uint64_t tebBase = 0x0000000077000000ULL;
+    constexpr std::uint64_t tlsVectorBase = 0x0000000077100000ULL;
     constexpr std::uint64_t exitAddress = 0x0000000078000000ULL;
     constexpr std::uint64_t firstImage = 0x0000000143000000ULL;
     constexpr std::uint64_t secondImage = 0x0000000144000000ULL;
@@ -27,8 +28,10 @@ int main() {
     cpu::Memory64 memory(0x10000U);
     ok &= expect(memory.map(codeBase, 0x100U, {true, true, false}) &&
                      memory.map(apiThunk, 0x10U, {true, false, true}) &&
-                     memory.map(tebBase, 0x1000U, {true, true, false}),
-                 "maps callback code, API thunk, and TEB");
+                     memory.map(tebBase, 0x1000U, {true, true, false}) &&
+                     memory.map(tlsVectorBase, 0x1000U, {true, true, false}) &&
+                     memory.write64(tebBase + 0x58U, tlsVectorBase),
+                 "maps callback code, API thunk, TEB, and published TLS vector");
     // call apiThunk; ret. The thunk observes the Windows x64 callback ABI.
     const std::array<std::uint8_t, 6> callbackCode{
         0xE8U, 0xFBU, 0x0FU, 0x00U, 0x00U, 0xC3U
