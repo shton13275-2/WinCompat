@@ -356,14 +356,28 @@ bool GuestModuleManager64::loadLibraryInternal(
     return true;
 }
 
-void GuestModuleManager64::unmapModule(const LoadedModule& module) noexcept {
-    for (const auto& section : module.image.sections) {
-        (void)memory_->unmap(section.base, section.mappedSize);
+bool GuestModuleManager64::unmapModule(LoadedModule& module) noexcept {
+    // Remove ownership records only after the corresponding exact mapping was
+    // successfully released. A failed range remains available for a later retry.
+    for (std::size_t index = module.image.sections.size(); index > 0U; --index) {
+        const auto slot = index - 1U;
+        const auto section = module.image.sections[slot];
+        if (section.mappedSize != 0U &&
+            !memory_->unmap(section.base, section.mappedSize)) {
+            return false;
+        }
+        module.image.sections.erase(
+            module.image.sections.begin() +
+            static_cast<std::ptrdiff_t>(slot));
     }
     if (module.metadata.sizeOfHeaders != 0U) {
-        (void)memory_->unmap(module.image.imageBase,
-                             module.metadata.sizeOfHeaders);
+        if (!memory_->unmap(module.image.imageBase,
+                            module.metadata.sizeOfHeaders)) {
+            return false;
+        }
+        module.metadata.sizeOfHeaders = 0U;
     }
+    return true;
 }
 
 void GuestModuleManager64::rollbackTransaction(
@@ -376,8 +390,12 @@ void GuestModuleManager64::rollbackTransaction(
         if (found == modules_.end()) {
             continue;
         }
-        (void)registry_->unregisterModule(found->info.baseName);
-        unmapModule(*found);
+        if (!unmapModule(*found)) {
+            continue;
+        }
+        if (!registry_->unregisterModule(found->info.baseName)) {
+            continue;
+        }
         modules_.erase(found);
     }
 }
@@ -469,11 +487,15 @@ bool GuestModuleManager64::unloadAllModules(std::string& error) {
 
     while (!modules_.empty()) {
         auto& module = modules_.back();
+        if (!unmapModule(module)) {
+            error = "Could not release every mapped range of PE32+ module: " +
+                module.info.baseName;
+            return false;
+        }
         if (!registry_->unregisterModule(module.info.baseName)) {
             error = "Could not unregister a PE32+ module export namespace";
             return false;
         }
-        unmapModule(module);
         modules_.pop_back();
     }
     return true;

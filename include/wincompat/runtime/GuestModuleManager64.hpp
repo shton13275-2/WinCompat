@@ -74,7 +74,7 @@ private:
         std::string& resolvedPath,
         std::vector<std::uint8_t>& bytes) const;
     void rollbackTransaction(const std::vector<std::string>& transaction) noexcept;
-    void unmapModule(const LoadedModule& module) noexcept;
+    [[nodiscard]] bool unmapModule(LoadedModule& module) noexcept;
 
     cpu::Memory64* memory_{nullptr};
     VirtualFileSystem* fileSystem_{nullptr};
