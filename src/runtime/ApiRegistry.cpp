@@ -130,6 +130,38 @@ ApiResolution ApiRegistry::resolve(
 }
 
 
+bool ApiRegistry::unregisterFunction(std::string_view moduleName,
+                                     std::string_view functionName,
+                                     std::uint64_t expectedAddress) {
+    const auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty() || functionName.empty() || expectedAddress == 0U) {
+        return false;
+    }
+    const auto index = findModule(normalizedName);
+    if (index == modules_.size()) return false;
+    auto& functions = modules_[index].functions;
+    const auto found = functions.find(std::string(functionName));
+    if (found == functions.end() || found->second != expectedAddress) return false;
+    functions.erase(found);
+    return true;
+}
+
+bool ApiRegistry::unregisterOrdinal(std::string_view moduleName,
+                                    std::uint16_t ordinal,
+                                    std::uint64_t expectedAddress) {
+    const auto normalizedName = normalizeModuleName(moduleName);
+    if (normalizedName.empty() || ordinal == 0U || expectedAddress == 0U) {
+        return false;
+    }
+    const auto index = findModule(normalizedName);
+    if (index == modules_.size()) return false;
+    auto& ordinals = modules_[index].ordinals;
+    const auto found = ordinals.find(ordinal);
+    if (found == ordinals.end() || found->second != expectedAddress) return false;
+    ordinals.erase(found);
+    return true;
+}
+
 bool ApiRegistry::hasModule(std::string_view moduleName) const {
     const auto normalizedName = normalizeModuleName(moduleName);
     return !normalizedName.empty() &&
