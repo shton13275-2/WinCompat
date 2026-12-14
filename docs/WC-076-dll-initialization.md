@@ -8,11 +8,11 @@ compatibility or arbitrary application support.
 
 ## Current boundary
 
-The current module manager maps PE32+ DLLs, publishes direct exports, resolves
-recursive dependencies, and binds imports. It does not execute DLL entry points.
-The process bootstrap already creates the initial x64 CPU state, stack, PEB,
-TEB, and executable-region list. The x64 dispatcher can route guest calls to
-registered API thunks.
+The module manager maps PE32+ DLLs, publishes direct exports, resolves recursive
+dependencies, and binds imports. The bounded x64 executor routes guest calls to
+registered API thunks. A dedicated DllMain runner now executes one process-attach
+entry point with a temporary ABI-correct guest stack; top-level module ordering
+and per-module state management are still pending.
 
 ## Required behavior
 
@@ -54,6 +54,7 @@ cycle. Document this bounded cycle policy and test it.
 - DLL with no entry point and no TLS callbacks is treated as successfully initialized without a guest call.
 - One DLL receives the exact process-attach arguments and returns TRUE.
 - A DLL returning FALSE causes a structured failure naming that module.
+- A DLL with no entry point is skipped; an entry point outside registered executable regions is rejected.
 - A dependency initializes before its importer.
 - Circular dependencies do not recurse forever or double-initialize.
 - Repeated initialization does not send a second process-attach notification.
@@ -76,10 +77,12 @@ validated callback addresses in module/PE order. It rolls back blocks and
 index-slot writes if setup fails. The caller must reserve non-overlapping guest
 addresses for blocks and the vector. `executeGuestTlsCallbacks64` now executes
 those callbacks in order through the bounded x64 dispatcher, with the Windows
-x64 callback arguments, shadow space, temporary stack, and TEB GS base. A
-callback failure stops the sequence and identifies the failing module. DllMain
-execution is still blocked until the loader initialization orchestration and
-its failure semantics are connected and tested. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
+x64 callback arguments, shadow space, temporary stack, and TEB GS base. A callback failure stops the sequence and identifies the failing module.
+`executeGuestDllMain64` now invokes one module's process-attach entry point via
+the same bounded executor, supplies RCX/RDX/R8 and GS/stack ABI state, treats
+RAX==0 as failure, skips a zero entry point, and releases its temporary stack.
+It is a low-level runner only: dependency-ordered orchestration, duplicate /
+re-entrant initialization state, and process-startup integration remain pending. Thread attach/detach, DLL_PROCESS_DETACH, dynamic LoadLibrary from
 inside DllMain, loader-lock semantics, and complete PEB loader lists remain
 out of scope.
 
