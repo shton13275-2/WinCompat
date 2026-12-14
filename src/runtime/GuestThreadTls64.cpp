@@ -115,9 +115,11 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
         std::size_t index = 0U;
         for (const auto& module : processModuleLayout) {
             if (!module.hasTlsDirectory || index >= allocation.blockBases.size()) continue;
+            const auto size = static_cast<std::uint64_t>(
+                module.tlsDirectory.rawDataSize) +
+                module.tlsDirectory.zeroFillSize;
             static_cast<void>(memory.unmap(
-                allocation.blockBases[index], storage_.tlsBlockSizes.size() > index
-                    ? storage_.tlsBlockSizes[index] : 1U));
+                allocation.blockBases[index], size == 0U ? 1U : size));
             ++index;
         }
         if (allocation.vectorBase != 0U) {
@@ -247,6 +249,18 @@ GuestThreadTlsResult64 GuestThreadTls64::detach(
     }
     result.success = true;
     return result;
+}
+
+bool GuestThreadTls64::releaseAfterFailure(cpu::Memory64& memory) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (state_ != GuestThreadTlsState64::failed || !storage_.success) {
+        return false;
+    }
+    if (!releaseGuestProcessTls64(memory, storage_)) {
+        return false;
+    }
+    state_ = GuestThreadTlsState64::detached;
+    return true;
 }
 
 GuestThreadTlsState64 GuestThreadTls64::state() const {
