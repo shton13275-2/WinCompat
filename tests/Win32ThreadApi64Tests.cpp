@@ -279,8 +279,12 @@ int main() {
         for (std::size_t i = 0U; i < sizeof(actualWaitAddress); ++i)
             callerBytes[12U + i] =
                 static_cast<std::uint8_t>(actualWaitAddress >> (i * 8U));
-        ok &= expect(waitMemory.writeBytes(waitCallerCode, callerBytes),
-                     "writes guest code that calls the registered wait thunk");
+        ok &= expect(waitMemory.protect(
+                         waitCode, guestBytes.size(), {true, true, false}) &&
+                         waitMemory.writeBytes(waitCallerCode, callerBytes) &&
+                         waitMemory.protect(
+                             waitCode, guestBytes.size(), {true, false, true}),
+                     "writes and seals guest code that calls the registered wait thunk");
         std::uint32_t waiterId = 0U;
         ok &= expect(waitScheduler.createThread(
                          waitCallerCode, 0U, waiterId, createError),
