@@ -143,5 +143,46 @@ int main() {
                      "rejects overlapping executable regions");
     }
 
+
+    {
+        Memory64 memory(0x2000U);
+        constexpr std::uint64_t apiThunk = codeA + 0x200U;
+        constexpr std::array<std::uint8_t, 6U> caller{
+            0xE8U, 0xFBU, 0x01U, 0x00U, 0x00U, // call apiThunk
+            0x90U
+        };
+        ok &= expect(installCode(memory, codeA, caller),
+                     "installs caller for API yield test");
+        ok &= expect(memory.map(apiThunk, 0x10U,
+                                MemoryPermissions64{true, false, true}),
+                     "maps executable API-yield thunk");
+        ok &= expect(memory.map(stackBase, 0x1000U,
+                                MemoryPermissions64{true, true, false}),
+                     "maps stack for API-yield caller");
+        GuestApiDispatcher64 dispatcher;
+        ok &= expect(dispatcher.registerYieldHandler(
+                         apiThunk,
+                         [](CpuState64& state, Memory64&, bool& shouldYield) {
+                             state.registers[registerIndex(Register64::rax)] = 0U;
+                             shouldYield = true;
+                             return true;
+                         }),
+                     "registers an explicit yield-capable API handler");
+        CpuState64 state{};
+        state.registers[registerIndex(Register64::rsp)] = stackBase + 0x800U;
+        const GuestCodeRegion64 region{codeA, caller.size()};
+        const auto result = run64WithApiDispatch(
+            memory, std::span<const GuestCodeRegion64>(&region, 1U),
+            state, dispatcher, codeA + caller.size());
+        ok &= expect(result.reason == StopReason64::apiYielded,
+                     "propagates API yield without executing caller continuation");
+        ok &= expect(result.state.rip == codeA + 5U &&
+                         result.state.registers[registerIndex(Register64::rsp)] ==
+                             stackBase + 0x808U,
+                     "yield completes the API return boundary and preserves resumable state");
+        ok &= expect(result.state.registers[registerIndex(Register64::rax)] == 0U,
+                     "preserves the API wait result in RAX across yield");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
