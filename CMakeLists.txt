@@ -238,6 +238,7 @@ if(BUILD_TESTING)
                        wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_cpu_tests wincompat_x64_cpu_state_tests
                        wincompat_memory_tests wincompat_memory64_tests wincompat_x64_cpu_tests
                        wincompat_cpu_memory_tests)
+                       wincompat_process_runtime64_tests
             target_compile_options(${target} PRIVATE
                 -Wall -Wextra -Wpedantic -Werror)
         endforeach()

@@ -46,7 +46,31 @@ std::vector<std::uint8_t> makeExe() {
     write32(b, kSectionOffset + 16U, 0x0200U);
     write32(b, kSectionOffset + 20U, 0x0200U);
     write32(b, kSectionOffset + 36U, 0x60000020U);
-    b[0x200U] = 0xC3U;
+    // Import GetTickCount64 from the built-in kernel32 API surface.
+    write32(b, kOptionalOffset + 112U + 8U, 0x1100U);
+    write32(b, kOptionalOffset + 112U + 12U, 40U);
+    write32(b, 0x300U, 0x1140U);
+    write32(b, 0x30CU, 0x1180U);
+    write32(b, 0x310U, 0x1160U);
+    write64(b, 0x340U, 0x1190U);
+    write64(b, 0x348U, 0U);
+    write64(b, 0x360U, 0x1190U);
+    write64(b, 0x368U, 0U);
+    const std::string moduleName = "kernel32.dll";
+    for (std::size_t i = 0U; i < moduleName.size(); ++i)
+        b[0x380U + i] = static_cast<std::uint8_t>(moduleName[i]);
+    b[0x380U + moduleName.size()] = 0U;
+    write16(b, 0x390U, 0U);
+    const std::string functionName = "GetTickCount64";
+    for (std::size_t i = 0U; i < functionName.size(); ++i)
+        b[0x392U + i] = static_cast<std::uint8_t>(functionName[i]);
+    b[0x392U + functionName.size()] = 0U;
+
+    // CALL qword ptr [RIP+0x15A] addresses the IAT slot at RVA 0x1160.
+    b[0x200U] = 0xFFU;
+    b[0x201U] = 0x15U;
+    write32(b, 0x202U, 0x15AU);
+    b[0x206U] = 0xC3U;
     return b;
 }
 bool expect(bool value, const char* message) {
@@ -73,6 +97,15 @@ int main() {
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kThreadWin32Api64Count,
                  "installs thread APIs only after the scheduler and TLS adapter exist");
+    std::uint64_t importedThunk = 0U;
+    pe::ImportedSymbol importedTickCount{};
+    importedTickCount.name = "GetTickCount64";
+    const auto tickResolution = process.apiRegistry().resolve(
+        "kernel32.dll", importedTickCount);
+    ok &= expect(memory.read64(0x0000000140001160ULL, importedThunk) &&
+                     importedThunk == tickResolution.guestAddress &&
+                     process.dispatcher().hasHandler(importedThunk),
+                 "binds the EXE IAT to the runtime-owned core API thunk");
     const auto step = process.runNextQuantum(32U);
     ok &= expect(step.ranPrimary &&
                      step.primary.state == runtime::GuestProcessExecutionState64::completed,
