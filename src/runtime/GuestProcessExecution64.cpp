@@ -118,6 +118,16 @@ GuestProcessThreadCoordinator64::GuestProcessThreadCoordinator64(
     }
 }
 
+bool GuestProcessThreadCoordinator64::advanceVirtualTime(
+    std::uint64_t elapsedMilliseconds) noexcept {
+    return !shutdown_ && workers_ != nullptr &&
+        workers_->advanceVirtualTime(elapsedMilliseconds);
+}
+
+std::uint64_t GuestProcessThreadCoordinator64::virtualTimeMilliseconds() const noexcept {
+    return workers_ == nullptr ? 0U : workers_->virtualTimeMilliseconds();
+}
+
 GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
     std::uint64_t instructionBudget) {
     GuestProcessCoordinatorStep64 step{};
