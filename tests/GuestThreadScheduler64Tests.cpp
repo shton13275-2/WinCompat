@@ -137,6 +137,43 @@ int main() {
                      runtime::GuestThreadWaitResult64::selfWait,
                  "rejects waiting on the current thread itself");
 
+    // Primary wait state is separate from worker records. A coordinator can
+    // park the resumable primary session while workers continue to run.
+    {
+        cpu::Memory64 primaryWaitMemory(0x10000U);
+        constexpr std::uint64_t primaryWaitCode = 0x140002000ULL;
+        constexpr std::array<std::uint8_t, 1U> targetReturn{0xC3U};
+        ok &= expect(primaryWaitMemory.map(primaryWaitCode, targetReturn.size(),
+                                           {true, true, false}) &&
+                         primaryWaitMemory.writeBytes(primaryWaitCode, targetReturn) &&
+                         primaryWaitMemory.protect(primaryWaitCode, targetReturn.size(),
+                                                   {true, false, true}),
+                     "installs target code for primary wait test");
+        const runtime::GuestCodeRegion64 primaryWaitRegion{
+            primaryWaitCode, targetReturn.size()};
+        runtime::GuestApiDispatcher64 primaryWaitDispatcher;
+        runtime::GuestThreadScheduler64 primaryWaitScheduler(
+            primaryWaitMemory, primaryWaitDispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&primaryWaitRegion, 1U),
+            0x71002000ULL, 91U, 0x4000U, 0x70020000ULL);
+        std::uint32_t targetId = 0U, createError = 0U;
+        ok &= expect(primaryWaitScheduler.createThread(
+                         primaryWaitCode, 0U, targetId, createError),
+                     "creates a worker target for primary wait");
+        ok &= expect(primaryWaitScheduler.blockPrimaryThreadOn(targetId) ==
+                         runtime::GuestThreadWaitResult64::blocked &&
+                         primaryWaitScheduler.primaryThreadBlocked(),
+                     "records primary wait without adding it as a worker");
+        const auto targetStep = primaryWaitScheduler.runNextQuantum(8U);
+        ok &= expect(targetStep.ranThread && targetStep.threadId == targetId &&
+                         targetStep.state == runtime::GuestThreadState64::terminated &&
+                         !primaryWaitScheduler.primaryThreadBlocked(),
+                     "worker termination wakes the primary wait dependency");
+        ok &= expect(primaryWaitScheduler.blockPrimaryThreadOn(targetId) ==
+                         runtime::GuestThreadWaitResult64::alreadyCompleted,
+                     "primary wait returns immediately for a completed target");
+    }
+
     {
         cpu::Memory64 waitMemory(0x20000U);
         constexpr std::uint64_t waitCode = 0x140001000ULL;
