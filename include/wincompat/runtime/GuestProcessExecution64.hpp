@@ -106,6 +106,7 @@ private:
     std::vector<GuestCodeRegion64> codeRegions_;
     const GuestApiDispatcher64* dispatcher_{nullptr};
     std::uint64_t exitAddress_{0U};
+    bool workerTurn_{false};
     std::string initializationError_;
 };
 
