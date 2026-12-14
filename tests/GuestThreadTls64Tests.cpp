@@ -26,6 +26,7 @@ int main() {
     constexpr std::uint64_t importerBase = 0x0000000180200000ULL;
     constexpr std::uint64_t apiThunk = 0x0000000180300000ULL;
     constexpr std::uint64_t tebBase = 0x0000000070000000ULL;
+    constexpr std::uint64_t secondTebBase = 0x0000000070001000ULL;
     constexpr std::uint64_t stackBase = 0x0000000071000000ULL;
     constexpr std::uint64_t exitAddress = 0x0000000072000000ULL;
     constexpr std::uint64_t tlsMin = 0x0000000073000000ULL;
@@ -36,7 +37,8 @@ int main() {
                  memory.map(dependencyBase, 0x4000U, {true, true, true}) &&
                  memory.map(importerBase, 0x4000U, {true, true, true}) &&
                  memory.map(apiThunk, 0x10U, {true, false, true}) &&
-                 memory.map(tebBase, 0x1000U, {true, true, false}),
+                 memory.map(tebBase, 0x1000U, {true, true, false}) &&
+                 memory.map(secondTebBase, 0x1000U, {true, true, false}),
                  "maps EXE, DLL, API, and TEB fixtures");
 
     const auto writeNotificationCode = [&](std::uint64_t imageBase,
@@ -133,6 +135,22 @@ int main() {
                  published == threadTls.vectorBase() && published != 0U,
                  "publishes the thread-specific TLS vector in its TEB");
 
+    runtime::GuestThreadTls64 secondThreadTls;
+    const auto secondAttached = secondThreadTls.attach(
+        memory, secondTebBase, layouts, dlls, executable, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress, tlsMin, tlsMax);
+    std::uint64_t secondPublished = 0U;
+    ok &= expect(secondAttached.success &&
+                 memory.read64(secondTebBase + 0x58U, secondPublished) &&
+                 secondPublished == secondThreadTls.vectorBase() &&
+                 secondPublished != 0U &&
+                 secondPublished != threadTls.vectorBase() &&
+                 secondPublished != published,
+                 "allocates and publishes an independent TLS vector for a second live thread");
+    ok &= expect(memory.read64(tebBase + 0x58U, published) &&
+                 published == threadTls.vectorBase(),
+                 "keeps the first thread's TLS vector unchanged");
+
     const auto detached = threadTls.detach(
         memory, dlls, executable, regions, dispatcher,
         stackBase, 0x1000U, exitAddress);
@@ -140,30 +158,39 @@ int main() {
                  detached.dllsNotified == 2U &&
                  threadTls.state() == runtime::GuestThreadTlsState64::detached,
                  "runs TLS and DllMain thread-detach notifications");
-    ok &= expect(seen.size() == 10U &&
-                 seen[5U].image == exeBase &&
-                 seen[6U].image == importerBase &&
-                 seen[7U].image == importerBase &&
-                 seen[8U].image == dependencyBase &&
-                 seen[9U].image == dependencyBase,
+    ok &= expect(seen.size() == 15U &&
+                 seen[10U].image == exeBase &&
+                 seen[11U].image == importerBase &&
+                 seen[12U].image == importerBase &&
+                 seen[13U].image == dependencyBase &&
+                 seen[14U].image == dependencyBase,
                  "detaches EXE first and DLLs in reverse dependency order");
-    ok &= expect(seen.size() == 10U &&
-                 seen[5U].reason == 3U && seen[6U].reason == 3U &&
-                 seen[7U].reason == 3U && seen[8U].reason == 3U &&
-                 seen[9U].reason == 3U &&
-                 seen[5U].reserved == 0U && seen[6U].reserved == 0U &&
-                 seen[7U].reserved == 0U && seen[8U].reserved == 0U &&
-                 seen[9U].reserved == 0U,
+    ok &= expect(seen.size() == 15U &&
+                 seen[10U].reason == 3U && seen[11U].reason == 3U &&
+                 seen[12U].reason == 3U && seen[13U].reason == 3U &&
+                 seen[14U].reason == 3U &&
+                 seen[10U].reserved == 0U && seen[11U].reserved == 0U &&
+                 seen[12U].reserved == 0U && seen[13U].reserved == 0U &&
+                 seen[14U].reserved == 0U,
                  "passes DLL_THREAD_DETACH with a null reserved argument");
     ok &= expect(memory.read64(tebBase + 0x58U, published) &&
                  published == 0U &&
                  threadTls.vectorBase() == 0U,
                  "clears the TEB TLS vector and releases thread TLS mappings");
 
+    const auto secondDetached = secondThreadTls.detach(
+        memory, dlls, executable, regions, dispatcher,
+        stackBase, 0x1000U, exitAddress);
+    ok &= expect(secondDetached.success &&
+                 secondThreadTls.state() == runtime::GuestThreadTlsState64::detached &&
+                 memory.read64(secondTebBase + 0x58U, secondPublished) &&
+                 secondPublished == 0U,
+                 "detaches the second thread and clears only its TEB TLS vector");
+
     const auto duplicate = threadTls.detach(
         memory, dlls, executable, regions, dispatcher,
         stackBase, 0x1000U, exitAddress);
-    ok &= expect(!duplicate.success && seen.size() == 10U,
+    ok &= expect(!duplicate.success && seen.size() == 20U,
                  "rejects duplicate thread-detach notifications");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
