@@ -97,8 +97,17 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         return result;
     }
 
-    scheduler.setCurrentThreadChangedCallback(
-        [&environment](std::uint32_t id) { environment.setThreadId(id); });
+    scheduler.setCurrentThreadContextChangedCallback(
+        [&environment, &memory](std::uint32_t id, std::uint64_t gsBase) {
+            environment.setThreadId(id);
+            // The x64 TEB stores LastErrorValue at GS:[0x68]. Worker TEBs
+            // are created by the TLS lifecycle adapter before they are run.
+            if (gsBase != 0U && gsBase <=
+                    std::numeric_limits<std::uint64_t>::max() - 0x68U) {
+                static_cast<void>(environment.bindThreadLastErrorSlot(
+                    id, memory, gsBase + 0x68U));
+            }
+        });
 
     const std::array<GuestApiHandler64, 3U> handlers{{
         [&scheduler, &environment](CpuState64& state, Memory64& guestMemory) {
