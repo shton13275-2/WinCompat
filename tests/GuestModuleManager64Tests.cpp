@@ -301,6 +301,11 @@ int main() {
                          cycleRegistry.hasModule("a.dll") &&
                          cycleRegistry.hasModule("b.dll"),
                      "keeps both modules and their exports after circular binding");
+        const auto cycleOrder = cycleManager.snapshotInitializationOrder();
+        ok &= expect(cycleOrder.size() == 2U &&
+                         cycleOrder[0U].baseName == "b.dll" &&
+                         cycleOrder[1U].baseName == "a.dll",
+                     "orders a circular dependency graph deterministically without recursion");
     }
 
     {
@@ -381,6 +386,12 @@ int main() {
                          chainResolution.guestAddress ==
                              chainModules[2U].imageBase + 0x2100U,
                      "resolves a forwarded export through multiple DLLs");
+        const auto chainOrder = chainManager.snapshotInitializationOrder();
+        ok &= expect(chainOrder.size() == 3U &&
+                         chainOrder[0U].baseName == "final.dll" &&
+                         chainOrder[1U].baseName == "middle.dll" &&
+                         chainOrder[2U].baseName == "root.dll",
+                     "orders forwarded-export targets before their importing DLLs");
     }
 
     {
