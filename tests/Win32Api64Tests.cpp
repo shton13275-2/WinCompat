@@ -152,5 +152,27 @@ int main() {
                      memory.read64(kOutput, counter) && counter > 0U,
                  "writes QueryPerformanceCounter output through the guest pointer");
 
+    // Exercise every partial-registration boundary. Each injected failure must
+    // leave no thunk mapping, dispatcher handler, or newly-created module.
+    for (std::size_t failAt = 0U; failAt < runtime::kCoreWin32Api64Count * 3U; ++failAt) {
+        cpu::Memory64 failureMemory(0x10000U);
+        runtime::ApiRegistry failureRegistry;
+        runtime::GuestApiDispatcher64 failureDispatcher;
+        runtime::Win32ApiEnvironment64 failureEnvironment(1U, 1U);
+        constexpr std::uint64_t failureThunk = 0x0000000052000000ULL;
+        const auto failure = runtime::registerCoreWin32Apis64(
+            failureRegistry, failureDispatcher, failureMemory, failureEnvironment,
+            failureThunk, failAt);
+        ok &= expect(!failure.success && failureMemory.regionCount() == 0U &&
+                         failureMemory.mappedBytes() == 0U &&
+                         failureRegistry.moduleCount() == 0U,
+                     "core API registration failure rolls back memory and modules");
+        for (std::size_t i = 0U; i < runtime::kCoreWin32Api64Count; ++i) {
+            ok &= expect(!failureDispatcher.hasHandler(
+                             failureThunk + static_cast<std::uint64_t>(i) * 16U),
+                         "core API registration failure removes every dispatcher handler");
+        }
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
