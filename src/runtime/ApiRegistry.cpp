@@ -190,8 +190,8 @@ bool ApiRegistry::unregisterFunction(std::string_view moduleName,
     auto& functions = modules_[index].functions;
     for (auto found = functions.begin(); found != functions.end(); ++found) {
         if (found->first == functionName && found->second == expectedAddress) {
-            functions.erase(found);
             modules_[index].dataFunctions.erase(found->first);
+            functions.erase(found);
             return true;
         }
     }
