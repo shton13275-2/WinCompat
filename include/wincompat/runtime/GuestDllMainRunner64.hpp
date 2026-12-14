@@ -1,0 +1,31 @@
+#pragma once
+
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
+#include "wincompat/runtime/GuestModuleManager64.hpp"
+
+#include <cstdint>
+#include <string>
+#include <span>
+
+namespace wincompat::runtime {
+
+struct GuestDllMainExecutionResult64 {
+    bool success{false};
+    bool invoked{false};
+    std::string failedModule;
+    std::string error;
+};
+
+// Executes one DLL_PROCESS_ATTACH entry point through the bounded x64
+// executor. A zero entry point is a successful no-op; FALSE (RAX == 0)
+// is reported as initialization failure.
+[[nodiscard]] GuestDllMainExecutionResult64 executeGuestDllMain64(
+    cpu::Memory64& memory, std::uint64_t tebBase,
+    const GuestLoadedModuleInfo64& module,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t stackBase, std::uint64_t stackSize,
+    std::uint64_t exitAddress,
+    std::uint64_t instructionLimit = 100000U);
+
+} // namespace wincompat::runtime
