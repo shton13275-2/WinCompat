@@ -19,7 +19,6 @@ constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kWaitObject0 = 0U;
 constexpr std::uint32_t kWaitTimeout = 258U;
 constexpr std::uint32_t kWaitFailed = 0xFFFFFFFFU;
-constexpr std::uint32_t kInfinite = 0xFFFFFFFFU;
 
 using cpu::CpuState64;
 using cpu::Memory64;
