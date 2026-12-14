@@ -61,6 +61,9 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
     try {
         allModules.reserve(dependencyFirstDlls.size() + 1U);
         layouts.reserve(dependencyFirstDlls.size() + 1U);
+        // The primary EXE owns static TLS index zero. DLL indices follow it;
+        // callback/DllMain execution order remains dependency-first below.
+        allModules.push_back(executable);
         for (const auto& dll : dependencyFirstDlls) {
             if (dll.baseName.empty() || dll.imageBase == 0U ||
                 dll.imageSize == 0U) {
@@ -68,7 +71,6 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
             }
             allModules.push_back(dll);
         }
-        allModules.push_back(executable);
         for (const auto& module : allModules) {
             layouts.push_back(GuestTlsModuleLayout64{
                 module.baseName, module.imageBase, module.hasTlsDirectory,
