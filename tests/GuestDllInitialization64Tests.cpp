@@ -162,7 +162,7 @@ int main() {
             std::span<const runtime::GuestCodeRegion64>{}, tlsDispatcher,
             0x000000007D100000ULL, 0x1000U, 0x000000007E100000ULL);
         std::uint64_t publishedVector = 0U;
-        std::uint32_t assignedIndex = 99U;
+        std::array<std::uint8_t, 4> assignedIndexBytes{};
         std::array<std::uint8_t, 24> copiedTemplate{};
         ok &= expect(tlsResult.success && tlsResult.tlsBlockBases.size() == 1U &&
                          tlsResult.tlsVectorBase != 0U &&
@@ -170,10 +170,11 @@ int main() {
                          publishedVector == tlsResult.tlsVectorBase,
                      "automatically reserves and publishes DLL TLS storage");
         ok &= expect(tlsMemory.readBytes(tlsImage + 0x100U,
-                                         std::span<std::uint8_t>(
-                                             reinterpret_cast<std::uint8_t*>(&assignedIndex),
-                                             sizeof(assignedIndex))) &&
-                         assignedIndex == 0U &&
+                                         assignedIndexBytes) &&
+                         assignedIndexBytes[0U] == 0U &&
+                         assignedIndexBytes[1U] == 0U &&
+                         assignedIndexBytes[2U] == 0U &&
+                         assignedIndexBytes[3U] == 0U &&
                          tlsMemory.readBytes(tlsResult.tlsBlockBases[0U],
                                              copiedTemplate) &&
                          copiedTemplate[0U] == 1U &&
