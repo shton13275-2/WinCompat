@@ -49,18 +49,27 @@ int main() {
     constexpr std::uint64_t stack = 0x0000000060000000ULL;
     constexpr std::uint64_t exitAddress = 0x0000000070000000ULL;
     constexpr std::uint64_t output = stack + 0x300U;
-    const std::array<std::uint8_t, 1U> retCode{0xC3U};
-    ok &= expect(memory.map(code, retCode.size(), {true, true, false}) &&
-                     memory.writeBytes(code, retCode) &&
-                     memory.protect(code, retCode.size(), {true, false, true}),
-                 "maps a minimal x64 thread entry routine");
+    const std::uint64_t exitThreadThunk = thunk + 0x200U + 3U * 16U;
+    std::array<std::uint8_t, 19U> threadCode{
+        0xB9U, 0x56U, 0x34U, 0x00U, 0x00U,             // mov ecx, 0x3456
+        0x48U, 0xB8U,                                  // mov rax, imm64
+        0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+        0xFFU, 0xD0U,                                  // call rax
+        0x0FU, 0x0BU                                   // ud2 if ExitThread returns
+    };
+    for (std::size_t i = 0U; i < sizeof(exitThreadThunk); ++i)
+        threadCode[7U + i] = static_cast<std::uint8_t>(exitThreadThunk >> (i * 8U));
+    ok &= expect(memory.map(code, threadCode.size(), {true, true, false}) &&
+                     memory.writeBytes(code, threadCode) &&
+                     memory.protect(code, threadCode.size(), {true, false, true}),
+                 "maps x64 guest code that calls the ExitThread thunk");
     ok &= expect(memory.map(stack, 0x1000U, {true, true, false}),
                  "maps API caller stack and output storage");
 
     ApiRegistry registry;
     GuestApiDispatcher64 dispatcher;
     Win32ApiEnvironment64 environment(42U, 1U);
-    const std::array<GuestCodeRegion64, 1U> regions{{{code, retCode.size()}}};
+    const std::array<GuestCodeRegion64, 1U> regions{{{code, threadCode.size()}}};
     GuestThreadScheduler64 scheduler(memory, dispatcher, regions, exitAddress);
     ok &= expect(scheduler.valid(), "creates x64 worker scheduler");
     const auto core = registerCoreWin32Apis64(
@@ -130,8 +139,8 @@ int main() {
         resolve(registry, "GetExitCodeThread"), state, memory, exitAddress);
     exitCode = 99U;
     ok &= expect(completed.success && read32(memory, output, exitCode) &&
-                     exitCode == 0U,
-                 "GetExitCodeThread returns the completed worker exit code");
+                     exitCode == 0x3456U,
+                 "guest machine code calls ExitThread and preserves its exit code");
 
     state = {};
     ok &= expect(memory.write64(rsp, returnAddress),
