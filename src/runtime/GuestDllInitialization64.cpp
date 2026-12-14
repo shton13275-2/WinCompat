@@ -15,13 +15,14 @@ GuestDllInitialization64::initializeProcessAttach(
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (state_ != GuestDllInitializationState64::uninitialized) {
-            auto result = failure(
-                {}, state_ == GuestDllInitializationState64::initializing
+            GuestDllInitializationResult64 rejected{};
+            rejected.error =
+                state_ == GuestDllInitializationState64::initializing
                     ? "DLL initialization is already in progress"
                     : state_ == GuestDllInitializationState64::initialized
                         ? "DLL process attach has already completed"
-                        : "DLL initialization previously failed; retry is not permitted");
-            return result;
+                        : "DLL initialization previously failed; retry is not permitted";
+            return rejected;
         }
         state_ = GuestDllInitializationState64::initializing;
     }
