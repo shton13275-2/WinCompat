@@ -7,6 +7,49 @@
 
 namespace wincompat::runtime {
 
+bool releaseGuestProcessTls64(
+    cpu::Memory64& memory, GuestProcessStartupResult64& startup) {
+    if (startup.tlsBlockBases.size() != startup.tlsBlockSizes.size()) {
+        return false;
+    }
+
+    if (startup.tlsVectorBase != 0U) {
+        std::uint64_t publishedVector = 0U;
+        if (startup.tebBase == 0U ||
+            !memory.read64(startup.tebBase + 0x58U, publishedVector)) {
+            return false;
+        }
+        if (publishedVector == startup.tlsVectorBase &&
+            !memory.write64(startup.tebBase + 0x58U, 0U)) {
+            return false;
+        }
+    }
+
+    for (std::size_t index = startup.tlsBlockBases.size(); index > 0U; --index) {
+        const auto slot = index - 1U;
+        if (!memory.unmap(startup.tlsBlockBases[slot],
+                          startup.tlsBlockSizes[slot])) {
+            return false;
+        }
+        startup.tlsBlockBases.erase(
+            startup.tlsBlockBases.begin() + static_cast<std::ptrdiff_t>(slot));
+        startup.tlsBlockSizes.erase(
+            startup.tlsBlockSizes.begin() + static_cast<std::ptrdiff_t>(slot));
+    }
+
+    if (startup.tlsVectorBase != 0U) {
+        if (startup.tlsVectorSize == 0U ||
+            !memory.unmap(startup.tlsVectorBase, startup.tlsVectorSize)) {
+            return false;
+        }
+    }
+
+    startup.tlsVectorBase = 0U;
+    startup.tlsVectorSize = 0U;
+    startup.tebBase = 0U;
+    return true;
+}
+
 GuestProcessStartupResult64 GuestProcessStartup64::initialize(
     cpu::Memory64& memory,
     const GuestProcessBootstrapResult64& bootstrap,
@@ -178,9 +221,25 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         }
     }
 
+    try {
+        result.tlsBlockSizes.reserve(allModules.size());
+        for (const auto& module : allModules) {
+            if (!module.hasTlsDirectory) continue;
+            const auto size =
+                static_cast<std::uint64_t>(module.tlsDirectory.rawDataSize) +
+                static_cast<std::uint64_t>(module.tlsDirectory.zeroFillSize);
+            result.tlsBlockSizes.push_back(size == 0U ? 1U : size);
+        }
+        result.tlsBlockBases = tls.blockBases;
+    } catch (...) {
+        releaseStorage();
+        return fail({}, "Could not retain process TLS ownership metadata");
+    }
     result.success = true;
+    result.tebBase = bootstrap.tebBase;
     result.tlsVectorBase = tls.vectorBase;
-    result.tlsBlockBases = tls.blockBases;
+    result.tlsVectorSize = tls.blockBases.size() *
+        static_cast<std::uint64_t>(sizeof(std::uint64_t));
     result.initialState = bootstrap.initialState;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
