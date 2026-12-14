@@ -49,7 +49,7 @@ int main() {
     constexpr std::uint64_t stack = 0x0000000060000000ULL;
     constexpr std::uint64_t exitAddress = 0x0000000070000000ULL;
     constexpr std::uint64_t output = stack + 0x300U;
-    const std::uint64_t exitThreadThunk = thunk + 0x200U + 3U * 16U;
+    const std::uint64_t exitThreadThunk = thunk + 0x200U + 4U * 16U;
     std::array<std::uint8_t, 19U> threadCode{
         0xB9U, 0x56U, 0x34U, 0x00U, 0x00U,             // mov ecx, 0x3456
         0x48U, 0xB8U,                                  // mov rax, imm64
@@ -79,6 +79,10 @@ int main() {
         registry, dispatcher, memory, environment, scheduler, thunk + 0x200U);
     ok &= expect(threads.success && threads.apiCount == kThreadWin32Api64Count,
                  "registers initial x64 thread API handlers");
+    const auto waitAddress = resolve(registry, "WaitForSingleObject");
+    ok &= expect(waitAddress == thunk + 0x200U + 3U * 16U,
+                 "registers WaitForSingleObject in the dedicated yield thunk slot");
+
 
     constexpr std::uint64_t rsp = stack + 0x100U;
     constexpr std::uint64_t returnAddress = code;
@@ -99,6 +103,28 @@ int main() {
     ok &= expect(create.success && handle != 0U &&
                      read32(memory, output, writtenId) && writtenId == handle,
                  "CreateThread returns a handle and writes the thread ID");
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares primary-thread wait return address");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    set(state, cpu::Register64::rdx, 0xFFFFFFFFU);
+    const auto primaryWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
+    ok &= expect(primaryWait.success && get(state, cpu::Register64::rax) == 0xFFFFFFFFU &&
+                     environment.lastError() == 50U,
+                 "rejects blocking a primary-thread wait without process-runner suspension");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares finite-timeout wait return address");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    set(state, cpu::Register64::rdx, 100U);
+    const auto finiteWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
+    ok &= expect(finiteWait.success && get(state, cpu::Register64::rax) == 0xFFFFFFFFU &&
+                     environment.lastError() == 50U,
+                 "explicitly rejects unsupported finite wait timeouts");
+
 
     state = {};
     ok &= expect(memory.write64(rsp, returnAddress),
@@ -141,6 +167,16 @@ int main() {
     ok &= expect(completed.success && read32(memory, output, exitCode) &&
                      exitCode == 0x3456U,
                  "guest machine code calls ExitThread and preserves its exit code");
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares already-completed wait return address");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, handle);
+    set(state, cpu::Register64::rdx, 0xFFFFFFFFU);
+    const auto completedWait = dispatcher.dispatch(waitAddress, state, memory, exitAddress);
+    ok &= expect(completedWait.success && get(state, cpu::Register64::rax) == 0U,
+                 "returns WAIT_OBJECT_0 immediately for an already-completed worker");
+
 
     state = {};
     ok &= expect(memory.write64(rsp, returnAddress),
