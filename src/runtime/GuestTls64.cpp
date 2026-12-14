@@ -13,11 +13,14 @@ GuestTlsBlockResult64 initializeGuestTlsBlock64(
         GuestTlsBlockResult64 result{}; result.error=message; return result;
     };
     const auto total=static_cast<std::uint64_t>(tls.rawDataSize)+tls.zeroFillSize;
-    if (imageBase==0U || blockBase==0U || total==0U ||
-        total>std::numeric_limits<std::size_t>::max() ||
+    // A valid TLS directory can have no template and no zero-fill bytes while
+    // still requiring a stable, non-null vector entry and an AddressOfIndex.
+    const auto allocationSize=total==0U?1U:total;
+    if (imageBase==0U || blockBase==0U ||
+        allocationSize>std::numeric_limits<std::size_t>::max() ||
         imageBase>std::numeric_limits<std::uint64_t>::max()-tls.rawDataRva ||
         imageBase>std::numeric_limits<std::uint64_t>::max()-tls.addressOfIndexRva ||
-        blockBase>std::numeric_limits<std::uint64_t>::max()-total) {
+        blockBase>std::numeric_limits<std::uint64_t>::max()-allocationSize) {
         return fail("The guest TLS block range or image address is invalid");
     }
     const auto templateAddress=imageBase+tls.rawDataRva;
@@ -27,11 +30,11 @@ GuestTlsBlockResult64 initializeGuestTlsBlock64(
         !memory.canWrite(indexAddress,sizeof(std::uint32_t))) {
         return fail("The guest TLS template or index slot is not accessible");
     }
-    if (!memory.map(blockBase,total,cpu::MemoryPermissions64{true,true,false})) {
+    if (!memory.map(blockBase,allocationSize,cpu::MemoryPermissions64{true,true,false})) {
         return fail("Could not reserve the guest thread TLS block");
     }
-    const auto rollback=[&memory,blockBase,total]() {
-        static_cast<void>(memory.unmap(blockBase,total));
+    const auto rollback=[&memory,blockBase,allocationSize]() {
+        static_cast<void>(memory.unmap(blockBase,allocationSize));
     };
     if (tls.rawDataSize!=0U) {
         std::vector<std::uint8_t> templateBytes;
@@ -51,7 +54,7 @@ GuestTlsBlockResult64 initializeGuestTlsBlock64(
         rollback(); return fail("Could not publish the guest TLS module index");
     }
     GuestTlsBlockResult64 result{};
-    result.valid=true; result.base=blockBase; result.size=total;
+    result.valid=true; result.base=blockBase; result.size=allocationSize;
     return result;
 }
 
