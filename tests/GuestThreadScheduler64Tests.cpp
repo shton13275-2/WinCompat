@@ -34,14 +34,33 @@ int main() {
         0x71000000ULL, 77U, 0x4000U, 0x70000000ULL);
     ok &= expect(scheduler.valid(), "constructs x64 scheduler");
     std::vector<std::uint32_t> switches;
+    std::vector<std::uint32_t> attached;
+    std::vector<std::uint32_t> detached;
     scheduler.setCurrentThreadChangedCallback([&](std::uint32_t id) { switches.push_back(id); });
+    scheduler.setThreadCreatedCallback(
+        [&](std::uint32_t id, std::uint64_t, std::uint64_t,
+            cpu::CpuState64& state, std::uint32_t& callbackError) {
+            callbackError = 0U;
+            state.gsBase = 0x72000000ULL + static_cast<std::uint64_t>(id) * 0x1000ULL;
+            attached.push_back(id);
+            return true;
+        });
+    scheduler.setThreadTerminatedCallback(
+        [&](std::uint32_t id, cpu::CpuState64& state, std::string& callbackError) {
+            callbackError.clear();
+            const bool validGsBase = state.gsBase ==
+                0x72000000ULL + static_cast<std::uint64_t>(id) * 0x1000ULL;
+            if (validGsBase) detached.push_back(id);
+            return validGsBase;
+        });
     std::uint32_t first = 0U, second = 0U, error = 0U;
     ok &= expect(scheduler.createThread(0x140000000ULL, 0xABCULL, first, error),
                  "creates first x64 worker");
     ok &= expect(scheduler.createThread(0x140000008ULL, 0xDEFULL, second, error),
                  "creates second x64 worker");
-    ok &= expect(first != second && scheduler.threadCount() == 2U,
-                 "assigns independent worker IDs");
+    ok &= expect(first != second && scheduler.threadCount() == 2U &&
+                     attached.size() == 2U,
+                 "assigns independent worker IDs and attaches each worker before scheduling");
     auto step = scheduler.runNextQuantum(1U);
     ok &= expect(step.ranThread && step.threadId == first &&
                      step.state == runtime::GuestThreadState64::ready,
@@ -65,6 +84,9 @@ int main() {
                  "preserves second worker state and captures its exit code");
     ok &= expect(scheduler.currentThreadId() == 77U && switches.size() >= 8U,
                  "restores primary thread after each worker quantum");
+    ok &= expect(detached.size() == 2U && detached[0] == first &&
+                     detached[1] == second,
+                 "runs each thread detach hook once before stack release");
     const auto mappedBeforeClose = memory.mappedBytes();
     ok &= expect(scheduler.closeThread(first, error), "closes completed worker handle");
     ok &= expect(memory.mappedBytes() < mappedBeforeClose,
