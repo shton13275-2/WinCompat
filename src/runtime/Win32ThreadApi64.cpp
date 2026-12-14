@@ -84,6 +84,17 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         result.error = "Could not map x64 thread API thunk slots";
         return result;
     }
+    struct ThunkMappingGuard {
+        Memory64& memory;
+        std::uint64_t base;
+        std::size_t size;
+        bool active{true};
+        ~ThunkMappingGuard() {
+            if (active) {
+                static_cast<void>(memory.unmap(base, size));
+            }
+        }
+    } mappingGuard{memory, thunkBase, static_cast<std::size_t>(kThunkBytes)};
     std::array<std::uint8_t, static_cast<std::size_t>(kThunkBytes)> bytes{};
     bytes.fill(0x90U);
     for (std::size_t i = 0U; i < names.size(); ++i) {
@@ -304,6 +315,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         return result;
     }
 
+    mappingGuard.active = false;
     result.success = true;
     result.apiCount = kThreadWin32Api64Count;
     return result;
