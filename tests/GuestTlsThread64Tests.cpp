@@ -8,7 +8,7 @@
 
 namespace {
 bool expect(bool condition, const char* message) {
-    if (!condition) std::cerr << "FAILED: " << message << '\\n';
+    if (!condition) std::cerr << "FAILED: " << message << '\n';
     return condition;
 }
 }
