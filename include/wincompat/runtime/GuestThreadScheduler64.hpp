@@ -96,6 +96,8 @@ public:
     [[nodiscard]] bool shutdown(std::string& error) noexcept;
     void setCurrentThreadChangedCallback(
         std::function<void(std::uint32_t)> callback);
+    void setCurrentThreadContextChangedCallback(
+        std::function<void(std::uint32_t, std::uint64_t)> callback);
     // The creation hook runs before the thread becomes runnable and may set
     // its GS base after constructing its TEB/TLS state. A failed hook must
     // roll back any resources it allocated.
@@ -146,6 +148,8 @@ private:
     std::uint64_t defaultStackSize_{64U * 1024U};
     std::uint64_t nextStackBase_{0x0000000074000000ULL};
     std::function<void(std::uint32_t)> currentThreadChangedCallback_;
+    std::function<void(std::uint32_t, std::uint64_t)>
+        currentThreadContextChangedCallback_;
     std::function<bool(std::uint32_t, std::uint64_t, std::uint64_t,
                        cpu::CpuState64&, std::uint32_t&)> threadCreatedCallback_;
     std::function<bool(std::uint32_t, cpu::CpuState64&, std::string&)>
