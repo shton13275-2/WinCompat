@@ -63,23 +63,23 @@ int main() {
                  "assigns independent worker IDs and attaches each worker before scheduling");
     auto step = scheduler.runNextQuantum(1U);
     ok &= expect(step.ranThread && step.threadId == first &&
-                     step.state == runtime::GuestThreadState64::ready,
+                     step.state == runtime::runtime::GuestThreadState64::ready,
                  "runs one bounded instruction from first worker");
     step = scheduler.runNextQuantum(1U);
     ok &= expect(step.ranThread && step.threadId == second &&
-                     step.state == runtime::GuestThreadState64::ready,
+                     step.state == runtime::runtime::GuestThreadState64::ready,
                  "round-robins to second worker");
     step = scheduler.runNextQuantum(16U);
     runtime::GuestThreadInfo64 info{};
     ok &= expect(step.ranThread && step.threadId == first &&
                      scheduler.getThreadInfo(first, info, error) &&
-                     info.state == runtime::GuestThreadState64::terminated &&
+                     info.state == runtime::runtime::GuestThreadState64::terminated &&
                      info.exitCode == 17U,
                  "preserves first worker state and captures its exit code");
     step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == second &&
                      scheduler.getThreadInfo(second, info, error) &&
-                     info.state == runtime::GuestThreadState64::terminated &&
+                     info.state == runtime::runtime::GuestThreadState64::terminated &&
                      info.exitCode == 34U,
                  "preserves second worker state and captures its exit code");
     ok &= expect(scheduler.currentThreadId() == 77U && switches.size() >= 8U,
@@ -103,7 +103,7 @@ int main() {
                  "closes a live worker handle without terminating the worker");
     step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == closedWhileRunning &&
-                     step.state == runtime::GuestThreadState64::terminated &&
+                     step.state == runtime::runtime::GuestThreadState64::terminated &&
                      memory.mappedBytes() < mappedWithThird,
                  "continues a closed-handle worker and releases its stack on exit");
     std::uint32_t waiter = 0U, target = 0U;
@@ -111,28 +111,28 @@ int main() {
                      scheduler.createThread(0x140000008ULL, 0U, target, error),
                  "creates waiter and target workers");
     ok &= expect(scheduler.blockThreadOn(waiter, target) ==
-                     GuestThreadWaitResult64::blocked,
+                     runtime::GuestThreadWaitResult64::blocked,
                  "blocks a waiter on a live target");
-    GuestThreadInfo64 waitInfo{};
+    runtime::GuestThreadInfo64 waitInfo{};
     ok &= expect(scheduler.getThreadInfo(waiter, waitInfo, error) &&
-                     waitInfo.state == GuestThreadState64::blocked,
+                     waitInfo.state == runtime::GuestThreadState64::blocked,
                  "exposes blocked state without executing the waiter");
     step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == target &&
-                     step.state == GuestThreadState64::terminated,
+                     step.state == runtime::GuestThreadState64::terminated,
                  "scheduler skips blocked waiter and runs its target");
     ok &= expect(scheduler.getThreadInfo(waiter, waitInfo, error) &&
-                     waitInfo.state == GuestThreadState64::ready,
+                     waitInfo.state == runtime::GuestThreadState64::ready,
                  "wakes waiter when target terminates");
     step = scheduler.runNextQuantum(16U);
     ok &= expect(step.ranThread && step.threadId == waiter &&
-                     step.state == GuestThreadState64::terminated,
+                     step.state == runtime::GuestThreadState64::terminated,
                  "resumes the waiter on a later scheduler quantum");
     ok &= expect(scheduler.blockThreadOn(waiter, target) ==
-                     GuestThreadWaitResult64::alreadyCompleted,
+                     runtime::GuestThreadWaitResult64::alreadyCompleted,
                  "does not block when target has already completed");
     ok &= expect(scheduler.blockThreadOn(waiter, waiter) ==
-                     GuestThreadWaitResult64::selfWait,
+                     runtime::GuestThreadWaitResult64::selfWait,
                  "rejects waiting on the current thread itself");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
