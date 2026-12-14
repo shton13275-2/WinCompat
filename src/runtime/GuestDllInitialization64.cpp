@@ -13,7 +13,8 @@ GuestDllInitialization64::initializeProcessAttach(
     std::span<const GuestCodeRegion64> codeRegions,
     const GuestApiDispatcher64& dispatcher,
     std::uint64_t stackBase, std::uint64_t stackSize,
-    std::uint64_t exitAddress, std::uint64_t instructionLimit) {
+    std::uint64_t exitAddress, std::uint64_t instructionLimit,
+    bool tlsStoragePreReserved) {
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (state_ != GuestDllInitializationState64::uninitialized) {
@@ -60,7 +61,8 @@ GuestDllInitialization64::initializeProcessAttach(
     }
 
     auto tls = initializeGuestTlsForThread64(
-        memory, tebBase, tlsVectorBase, tlsLayouts, tlsBlockBases);
+        memory, tebBase, tlsVectorBase, tlsLayouts, tlsBlockBases,
+        tlsStoragePreReserved);
     if (!tls.valid) {
         return failAndLatch({}, tls.error.empty()
             ? "Static TLS initialization failed" : tls.error);
@@ -145,7 +147,7 @@ GuestDllInitialization64::initializeProcessAttach(
     auto initialized = initializeProcessAttach(
         memory, dependencyFirstModules, tebBase, storage.vectorBase,
         storage.blockBases, codeRegions, dispatcher, stackBase, stackSize,
-        exitAddress, instructionLimit);
+        exitAddress, instructionLimit, true);
     if (!initialized.success) {
         // The auto-allocation overload owns these reservations until success.
         // Clear the published TEB pointer before releasing its backing storage.
