@@ -120,7 +120,10 @@ DLL-then-EXE order. It publishes the vector before callbacks, executes DLL
 TLS callbacks and DllMain in dependency-first order, then executes the primary
 EXE's TLS callbacks. The EXE is deliberately excluded from DllMain. On success,
 the result carries the bootstrap CPU state with RIP at the EXE entry point for
-the caller to transfer into its execution loop. The caller retains ownership of
-successful TLS mappings and must release them at thread teardown. Failed
+the caller to transfer into its execution loop. The `initializeFromImage` overload derives the EXE TLS directory from the
+original PE file, obtains dependency-first DLL order and executable regions
+from `GuestModuleManager64`, and invokes the same coordinator. The caller
+retains ownership of successful TLS mappings and must release them at thread
+teardown. Failed
 initialization clears the TEB TLS-vector pointer and releases the automatic
 TLS mappings; guest side effects from callbacks or DllMain cannot be undone.
