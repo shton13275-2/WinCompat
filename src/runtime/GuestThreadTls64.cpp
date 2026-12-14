@@ -7,16 +7,69 @@
 namespace wincompat::runtime {
 namespace {
 
-std::vector<GuestTlsCallback64> callbacksForModule(
-    std::span<const GuestTlsCallback64> callbacks,
-    const GuestLoadedModuleInfo64& module) {
-    std::vector<GuestTlsCallback64> selected;
-    for (const auto& callback : callbacks) {
-        if (callback.moduleName == module.baseName) {
-            selected.push_back(callback);
+bool runThreadTlsCallbacks(
+    cpu::Memory64& memory,
+    std::uint64_t tebBase,
+    const GuestLoadedModuleInfo64& module,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t stackBase,
+    std::uint64_t stackSize,
+    std::uint64_t exitAddress,
+    std::uint64_t instructionLimit,
+    std::uint32_t reason,
+    GuestThreadTlsResult64& result) {
+    if (!module.hasTlsDirectory ||
+        module.tlsDirectory.callbackRvas.empty()) {
+        return true;
+    }
+
+    std::vector<GuestTlsCallback64> callbacks;
+    try {
+        callbacks.reserve(module.tlsDirectory.callbackRvas.size());
+        for (const auto callbackRva : module.tlsDirectory.callbackRvas) {
+            if (module.imageBase >
+                std::numeric_limits<std::uint64_t>::max() - callbackRva) {
+                result.failedModule = module.baseName;
+                result.error = "A TLS notification callback address overflows";
+                return false;
+            }
+            callbacks.push_back({
+                module.baseName, module.imageBase,
+                module.imageBase + callbackRva});
+        }
+    } catch (...) {
+        result.failedModule = module.baseName;
+        result.error = "Could not allocate TLS notification metadata";
+        return false;
+    }
+
+    const auto invoked = executeGuestTlsCallbacks64(
+        memory, tebBase, callbacks, codeRegions, dispatcher,
+        stackBase, stackSize, exitAddress, instructionLimit, reason);
+    result.callbacksExecuted += invoked.callbacksExecuted;
+    if (!invoked.success) {
+        result.failedModule = invoked.failedModule.empty()
+            ? module.baseName : invoked.failedModule;
+        result.error = invoked.error.empty()
+            ? "A TLS notification callback failed" : invoked.error;
+        return false;
+    }
+    return true;
+}
+
+bool moduleLayoutsMatch(
+    std::span<const GuestTlsModuleLayout64> expected,
+    std::span<const GuestTlsModuleLayout64> supplied) {
+    if (expected.size() != supplied.size()) return false;
+    for (std::size_t index = 0U; index < expected.size(); ++index) {
+        if (expected[index].baseName != supplied[index].baseName ||
+            expected[index].imageBase != supplied[index].imageBase ||
+            expected[index].hasTlsDirectory != supplied[index].hasTlsDirectory) {
+            return false;
         }
     }
-    return selected;
+    return true;
 }
 
 } // namespace
@@ -46,18 +99,22 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
     }
 
     GuestThreadTlsResult64 result{};
-    const auto reject = [this, &result](const std::string& message) {
+    const auto fail = [this, &result](
+        std::string module, std::string message) {
         const std::lock_guard<std::mutex> lock(mutex_);
         state_ = GuestThreadTlsState64::failed;
-        result.error = message;
+        result.success = false;
+        result.failedModule = std::move(module);
+        result.error = std::move(message);
         return result;
     };
+
     if (tebBase == 0U || processModuleLayout.empty() ||
         executable.baseName.empty() || executable.imageBase == 0U ||
         codeRegions.empty() || invocationStackBase == 0U ||
         invocationStackSize == 0U || invocationExitAddress == 0U ||
         instructionLimit == 0U) {
-        return reject("Thread TLS attach metadata is invalid");
+        return fail({}, "Thread TLS attach metadata is invalid");
     }
 
     std::vector<GuestTlsModuleLayout64> expectedLayout;
@@ -68,151 +125,116 @@ GuestThreadTlsResult64 GuestThreadTls64::attach(
             executable.baseName, executable.imageBase,
             executable.hasTlsDirectory, executable.tlsDirectory});
         for (const auto& dll : dependencyFirstDlls) {
+            if (dll.baseName.empty() || dll.imageBase == 0U ||
+                dll.imageSize == 0U) {
+                return fail(dll.baseName, "A DLL thread-attach snapshot entry is invalid");
+            }
             expectedLayout.push_back({
                 dll.baseName, dll.imageBase,
                 dll.hasTlsDirectory, dll.tlsDirectory});
         }
         ownedLayout.assign(processModuleLayout.begin(), processModuleLayout.end());
     } catch (...) {
-        return reject("Could not allocate thread TLS module metadata");
+        return fail({}, "Could not validate the process TLS module layout");
+    }
+    if (!moduleLayoutsMatch(expectedLayout, processModuleLayout)) {
+        return fail({}, "Thread TLS module order differs from process startup");
     }
 
-    if (expectedLayout.size() != processModuleLayout.size()) {
-        return reject("Thread TLS module layout differs from process startup");
-    }
-    for (std::size_t i = 0U; i < expectedLayout.size(); ++i) {
-        if (expectedLayout[i].baseName != processModuleLayout[i].baseName ||
-            expectedLayout[i].imageBase != processModuleLayout[i].imageBase ||
-            expectedLayout[i].hasTlsDirectory != processModuleLayout[i].hasTlsDirectory) {
-            return reject("Thread TLS module order differs from process startup");
-        }
-    }
-
-    GuestTlsStorageAllocation64 allocation{};
-    try {
-        allocation = allocateGuestTlsStorage64(
-            memory, ownedLayout, tlsMinimumAddress,
-            tlsMaximumAddressExclusive);
-    } catch (...) {
-        return reject("Could not allocate thread TLS storage metadata");
-    }
+    const auto allocation = allocateGuestTlsStorage64(
+        memory, ownedLayout, tlsMinimumAddress, tlsMaximumAddressExclusive);
     if (!allocation.valid) {
-        return reject(allocation.error);
+        return fail({}, allocation.error);
     }
 
-    std::vector<std::uint64_t> blockSizes;
+    GuestProcessStartupResult64 ownedStorage{};
     try {
-        blockSizes.reserve(allocation.blockBases.size());
-        for (const auto& module : processModuleLayout) {
+        ownedStorage.tlsBlockSizes.reserve(allocation.blockBases.size());
+        for (const auto& module : ownedLayout) {
             if (!module.hasTlsDirectory) continue;
-            const auto size = static_cast<std::uint64_t>(
-                module.tlsDirectory.rawDataSize) +
-                module.tlsDirectory.zeroFillSize;
-            blockSizes.push_back(size == 0U ? 1U : size);
+            const auto raw = static_cast<std::uint64_t>(
+                module.tlsDirectory.rawDataSize);
+            const auto zero = static_cast<std::uint64_t>(
+                module.tlsDirectory.zeroFillSize);
+            if (raw > std::numeric_limits<std::uint64_t>::max() - zero) {
+                throw std::overflow_error("TLS block size overflow");
+            }
+            const auto size = raw + zero;
+            ownedStorage.tlsBlockSizes.push_back(size == 0U ? 1U : size);
         }
+        ownedStorage.tlsBlockBases = allocation.blockBases;
     } catch (...) {
-        std::size_t index = 0U;
-        for (const auto& module : processModuleLayout) {
-            if (!module.hasTlsDirectory || index >= allocation.blockBases.size()) continue;
-            const auto size = static_cast<std::uint64_t>(
-                module.tlsDirectory.rawDataSize) +
-                module.tlsDirectory.zeroFillSize;
-            static_cast<void>(memory.unmap(
-                allocation.blockBases[index], size == 0U ? 1U : size));
-            ++index;
+        for (std::size_t index = 0U;
+             index < allocation.blockBases.size(); ++index) {
+            if (index < ownedStorage.tlsBlockSizes.size()) {
+                static_cast<void>(memory.unmap(
+                    allocation.blockBases[index],
+                    ownedStorage.tlsBlockSizes[index]));
+            }
         }
         if (allocation.vectorBase != 0U) {
-            static_cast<void>(memory.unmap(
-                allocation.vectorBase,
-                allocation.blockBases.size() * sizeof(std::uint64_t)));
+            const auto vectorSize = static_cast<std::uint64_t>(
+                allocation.blockBases.size()) * sizeof(std::uint64_t);
+            static_cast<void>(memory.unmap(allocation.vectorBase, vectorSize));
         }
-        return reject("Could not retain thread TLS block sizes");
+        return fail({}, "Could not retain thread TLS ownership metadata");
     }
 
-    const auto freeAllocation = [&]() {
-        std::size_t index = 0U;
-        for (const auto& module : processModuleLayout) {
-            if (!module.hasTlsDirectory || index >= allocation.blockBases.size()) continue;
-            static_cast<void>(memory.unmap(
-                allocation.blockBases[index], blockSizes[index]));
-            ++index;
-        }
-        if (allocation.vectorBase != 0U) {
-            static_cast<void>(memory.unmap(
-                allocation.vectorBase,
-                allocation.blockBases.size() * sizeof(std::uint64_t)));
-        }
-    };
-
-    auto tls = initializeGuestTlsForThread64(
-        memory, tebBase, allocation.vectorBase, processModuleLayout,
+    const auto tls = initializeGuestTlsForThread64(
+        memory, tebBase, allocation.vectorBase, ownedLayout,
         allocation.blockBases, true);
     if (!tls.valid) {
-        freeAllocation();
-        return reject(tls.error);
+        for (std::size_t index = 0U;
+             index < allocation.blockBases.size(); ++index) {
+            static_cast<void>(memory.unmap(
+                allocation.blockBases[index],
+                ownedStorage.tlsBlockSizes[index]));
+        }
+        if (allocation.vectorBase != 0U) {
+            const auto vectorSize = static_cast<std::uint64_t>(
+                allocation.blockBases.size()) * sizeof(std::uint64_t);
+            static_cast<void>(memory.unmap(allocation.vectorBase, vectorSize));
+        }
+        return fail({}, tls.error);
     }
 
+    ownedStorage.success = true;
+    ownedStorage.tebBase = tebBase;
+    ownedStorage.tlsVectorBase = tls.vectorBase;
+    ownedStorage.tlsVectorSize = tls.vectorSize;
+    ownedStorage.tlsBlockBases = tls.blockBases;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        storage_.success = true;
-        storage_.tebBase = tebBase;
-        storage_.tlsVectorBase = tls.vectorBase;
-        storage_.tlsVectorSize = tls.vectorSize;
-        storage_.tlsBlockBases = tls.blockBases;
-        storage_.tlsBlockSizes = blockSizes;
+        storage_ = std::move(ownedStorage);
     }
-    const auto rollback = [&]() {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        static_cast<void>(releaseGuestProcessTls64(memory, storage_));
-    };
 
+    // Windows thread notifications are sent in module initialization order:
+    // each DLL receives its TLS callbacks before its DllMain notification.
     for (const auto& dll : dependencyFirstDlls) {
-        const auto callbacks = callbacksForModule(tls.callbacks, dll);
-        if (!callbacks.empty()) {
-            const auto invoked = executeGuestTlsCallbacks64(
-                memory, tebBase, callbacks, codeRegions, dispatcher,
+        if (!runThreadTlsCallbacks(
+                memory, tebBase, dll, codeRegions, dispatcher,
                 invocationStackBase, invocationStackSize,
-                invocationExitAddress, instructionLimit, 2U);
-            result.callbacksExecuted += invoked.callbacksExecuted;
-            if (!invoked.success) {
-                rollback();
-                std::lock_guard<std::mutex> lock(mutex_);
-                state_ = GuestThreadTlsState64::failed;
-                result.failedModule = invoked.failedModule;
-                result.error = invoked.error;
-                return result;
-            }
+                invocationExitAddress, instructionLimit, 2U, result)) {
+            return fail(result.failedModule, result.error);
         }
         const auto entry = executeGuestDllMain64(
             memory, tebBase, dll, codeRegions, dispatcher,
             invocationStackBase, invocationStackSize,
             invocationExitAddress, instructionLimit, 2U, 0U);
         if (!entry.success) {
-            rollback();
-            std::lock_guard<std::mutex> lock(mutex_);
-            state_ = GuestThreadTlsState64::failed;
-            result.failedModule = entry.failedModule;
-            result.error = entry.error;
-            return result;
+            return fail(entry.failedModule.empty()
+                    ? dll.baseName : entry.failedModule,
+                entry.error.empty()
+                    ? "A DLL rejected DLL_THREAD_ATTACH" : entry.error);
         }
         ++result.dllsNotified;
     }
 
-    const auto exeCallbacks = callbacksForModule(tls.callbacks, executable);
-    if (!exeCallbacks.empty()) {
-        const auto invoked = executeGuestTlsCallbacks64(
-            memory, tebBase, exeCallbacks, codeRegions, dispatcher,
+    if (!runThreadTlsCallbacks(
+            memory, tebBase, executable, codeRegions, dispatcher,
             invocationStackBase, invocationStackSize,
-            invocationExitAddress, instructionLimit, 2U);
-        result.callbacksExecuted += invoked.callbacksExecuted;
-        if (!invoked.success) {
-            rollback();
-            std::lock_guard<std::mutex> lock(mutex_);
-            state_ = GuestThreadTlsState64::failed;
-            result.failedModule = invoked.failedModule;
-            result.error = invoked.error;
-            return result;
-        }
+            invocationExitAddress, instructionLimit, 2U, result)) {
+        return fail(result.failedModule, result.error);
     }
 
     {
@@ -248,57 +270,34 @@ GuestThreadTlsResult64 GuestThreadTls64::detach(
         std::string module, std::string message) {
         const std::lock_guard<std::mutex> lock(mutex_);
         state_ = GuestThreadTlsState64::failed;
+        result.success = false;
         result.failedModule = std::move(module);
         result.error = std::move(message);
         return result;
     };
-    if (codeRegions.empty() || invocationStackBase == 0U ||
+
+    if (!storage_.success || storage_.tebBase == 0U ||
+        codeRegions.empty() || invocationStackBase == 0U ||
         invocationStackSize == 0U || invocationExitAddress == 0U ||
-        instructionLimit == 0U) {
+        instructionLimit == 0U || executable.baseName.empty() ||
+        executable.imageBase == 0U) {
         return fail({}, "Thread TLS detach metadata is invalid");
     }
 
-    const auto runCallbacks = [&](const GuestLoadedModuleInfo64& module) {
-        if (!module.hasTlsDirectory) return true;
-        std::vector<GuestTlsCallback64> callbacks;
-        try {
-            callbacks.reserve(module.tlsDirectory.callbackRvas.size());
-            for (const auto rva : module.tlsDirectory.callbackRvas) {
-                if (module.imageBase >
-                    std::numeric_limits<std::uint64_t>::max() - rva) {
-                    result.failedModule = module.baseName;
-                    result.error = "A TLS detach callback address overflows";
-                    return false;
-                }
-                callbacks.push_back({
-                    module.baseName, module.imageBase, module.imageBase + rva});
-            }
-        } catch (...) {
-            result.failedModule = module.baseName;
-            result.error = "Could not allocate TLS detach callback metadata";
-            return false;
-        }
-        if (callbacks.empty()) return true;
-        const auto invoked = executeGuestTlsCallbacks64(
-            memory, storage_.tebBase, callbacks, codeRegions, dispatcher,
+    if (!runThreadTlsCallbacks(
+            memory, storage_.tebBase, executable, codeRegions, dispatcher,
             invocationStackBase, invocationStackSize,
-            invocationExitAddress, instructionLimit, 3U);
-        result.callbacksExecuted += invoked.callbacksExecuted;
-        if (!invoked.success) {
-            result.failedModule = invoked.failedModule;
-            result.error = invoked.error;
-            return false;
-        }
-        return true;
-    };
-
-    if (!runCallbacks(executable)) {
+            invocationExitAddress, instructionLimit, 3U, result)) {
         return fail(result.failedModule, result.error);
     }
+
     for (auto it = dependencyFirstDlls.rbegin();
          it != dependencyFirstDlls.rend(); ++it) {
         const auto& dll = *it;
-        if (!runCallbacks(dll)) {
+        if (!runThreadTlsCallbacks(
+                memory, storage_.tebBase, dll, codeRegions, dispatcher,
+                invocationStackBase, invocationStackSize,
+                invocationExitAddress, instructionLimit, 3U, result)) {
             return fail(result.failedModule, result.error);
         }
         const auto entry = executeGuestDllMain64(
@@ -306,34 +305,23 @@ GuestThreadTlsResult64 GuestThreadTls64::detach(
             invocationStackBase, invocationStackSize,
             invocationExitAddress, instructionLimit, 3U, 0U);
         if (!entry.success) {
-            return fail(entry.failedModule, entry.error);
+            return fail(entry.failedModule.empty()
+                    ? dll.baseName : entry.failedModule,
+                entry.error.empty()
+                    ? "A DLL_THREAD_DETACH notification failed" : entry.error);
         }
         ++result.dllsNotified;
     }
 
+    if (!releaseGuestProcessTls64(memory, storage_)) {
+        return fail({}, "Could not release thread TLS storage");
+    }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        if (!releaseGuestProcessTls64(memory, storage_)) {
-            state_ = GuestThreadTlsState64::failed;
-            result.error = "Could not release thread TLS storage";
-            return result;
-        }
         state_ = GuestThreadTlsState64::detached;
     }
     result.success = true;
     return result;
-}
-
-bool GuestThreadTls64::releaseAfterFailure(cpu::Memory64& memory) {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    if (state_ != GuestThreadTlsState64::failed || !storage_.success) {
-        return false;
-    }
-    if (!releaseGuestProcessTls64(memory, storage_)) {
-        return false;
-    }
-    state_ = GuestThreadTlsState64::detached;
-    return true;
 }
 
 GuestThreadTlsState64 GuestThreadTls64::state() const {
