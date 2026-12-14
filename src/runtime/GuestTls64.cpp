@@ -30,11 +30,19 @@ GuestTlsBlockResult64 initializeGuestTlsBlock64(
         !memory.canWrite(indexAddress,sizeof(std::uint32_t))) {
         return fail("The guest TLS template or index slot is not accessible");
     }
-    if (!memory.map(blockBase,allocationSize,cpu::MemoryPermissions64{true,true,false})) {
+    // The process-startup allocator may already have reserved this block.
+    // Reuse a fully writable reservation; otherwise create and own a mapping.
+    const bool ownsMapping = !memory.canWrite(blockBase,
+        static_cast<std::size_t>(allocationSize));
+    if (ownsMapping &&
+        !memory.map(blockBase,allocationSize,
+                    cpu::MemoryPermissions64{true,true,false})) {
         return fail("Could not reserve the guest thread TLS block");
     }
-    const auto rollback=[&memory,blockBase,allocationSize]() {
-        static_cast<void>(memory.unmap(blockBase,allocationSize));
+    const auto rollback=[&memory,blockBase,allocationSize,ownsMapping]() {
+        if (ownsMapping) {
+            static_cast<void>(memory.unmap(blockBase,allocationSize));
+        }
     };
     if (tls.rawDataSize!=0U) {
         std::vector<std::uint8_t> templateBytes;
