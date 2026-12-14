@@ -138,6 +138,11 @@ GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
             step.primaryBlocked = true;
             return step;
         }
+    } else if (workerTurn_) {
+        step.worker = workers_->runNextQuantum(instructionBudget);
+        step.ranWorker = step.worker.ranThread;
+        workerTurn_ = false;
+        if (step.ranWorker) return step;
     }
 
     if (workers_->consumePrimaryThreadWake()) {
@@ -149,6 +154,7 @@ GuestProcessCoordinatorStep64 GuestProcessThreadCoordinator64::runNextQuantum(
     step.primary = primary_->runQuantum(
         *memory_, codeRegions_, *dispatcher_, exitAddress_, instructionBudget);
     step.primaryBlocked = workers_->primaryThreadBlocked();
+    workerTurn_ = true;
     return step;
 }
 
