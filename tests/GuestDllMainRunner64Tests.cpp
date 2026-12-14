@@ -15,20 +15,16 @@ bool expect(bool condition, const char* message) {
 int main() {
     using namespace wincompat;
     bool ok = true;
-    constexpr std::uint64_t codeBase = 0x0000000145001000ULL;
-    constexpr std::uint64_t apiThunk = 0x0000000145002000ULL;
-    constexpr std::uint64_t falseEntry = 0x0000000145003000ULL;
+    constexpr std::uint64_t imageBase = 0x0000000146000000ULL;
+    constexpr std::uint64_t codeBase = imageBase + 0x1000U;
+    constexpr std::uint64_t apiThunk = imageBase + 0x1800U;
+    constexpr std::uint64_t falseEntry = imageBase + 0x2000U;
     constexpr std::uint64_t stackBase = 0x0000000079000000ULL;
     constexpr std::uint64_t tebBase = 0x000000007A000000ULL;
     constexpr std::uint64_t exitAddress = 0x000000007B000000ULL;
-    constexpr std::uint64_t imageBase = 0x0000000146000000ULL;
-
     cpu::Memory64 memory(0x10000U);
-    ok &= expect(memory.map(codeBase, 0x100U, {true, true, false}) &&
-                     memory.map(apiThunk, 0x10U, {true, false, true}) &&
-                     memory.map(falseEntry, 0x10U, {true, true, false}) &&
-                     memory.map(tebBase, 0x1000U, {true, true, false}) &&
-                     memory.map(imageBase, 0x1000U, {true, true, false}),
+    ok &= expect(memory.map(imageBase, 0x3000U, {true, true, true}) &&
+                     memory.map(tebBase, 0x1000U, {true, true, false}),
                  "maps DllMain code, image, TEB, and API thunk");
     // call apiThunk; mov eax, 1; ret
     const std::array<std::uint8_t, 11> successCode{
@@ -39,9 +35,7 @@ int main() {
         0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC3U
     };
     ok &= expect(memory.writeBytes(codeBase, successCode) &&
-                     memory.protect(codeBase, 0x100U, {true, false, true}) &&
-                     memory.writeBytes(falseEntry, falseCode) &&
-                     memory.protect(falseEntry, 0x10U, {true, false, true}),
+                     memory.writeBytes(falseEntry, falseCode),
                  "installs TRUE and FALSE DllMain fixtures");
 
     bool abiValid = true;
@@ -66,7 +60,7 @@ int main() {
     runtime::GuestLoadedModuleInfo64 module{};
     module.baseName = "sample.dll";
     module.imageBase = imageBase;
-    module.imageSize = 0x1000U;
+    module.imageSize = 0x3000U;
     module.entryPoint = codeBase;
 
     const auto success = runtime::executeGuestDllMain64(
