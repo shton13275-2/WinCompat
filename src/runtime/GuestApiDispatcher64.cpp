@@ -239,6 +239,13 @@ cpu::ExecutionResult64 run64WithApiDispatch(
                 return failure(state, cpu::StopReason64::apiDispatchFailed,
                                totalInstructions, dispatched.error);
             }
+            if (dispatched.yielded) {
+                cpu::ExecutionResult64 yielded{};
+                yielded.state = state;
+                yielded.reason = cpu::StopReason64::apiYielded;
+                yielded.instructionsExecuted = totalInstructions;
+                return yielded;
+            }
             continue;
         }
 
