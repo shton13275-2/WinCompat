@@ -173,7 +173,6 @@ bool ApiRegistry::unregisterFunction(std::string_view moduleName,
         }
     }
     return false;
-    return true;
 }
 
 bool ApiRegistry::unregisterOrdinal(std::string_view moduleName,
