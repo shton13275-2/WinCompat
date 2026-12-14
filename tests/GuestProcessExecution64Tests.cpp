@@ -202,6 +202,38 @@ int main() {
                      "resumes primary after worker exit and completes guest code");
     }
 
+
+    // If all workers are blocked in a dependency cycle while primary waits,
+    // the coordinator must report deadlock instead of silently spinning.
+    {
+        std::uint32_t firstBlocked = 0U, secondBlocked = 0U;
+        ok &= expect(workerScheduler.createThread(
+                         coordinatedCode + 0x20U, 0U,
+                         firstBlocked, coordinatedError) &&
+                         workerScheduler.createThread(
+                         coordinatedCode + 0x20U, 0U,
+                         secondBlocked, coordinatedError),
+                     "creates workers for coordinator deadlock detection");
+        ok &= expect(workerScheduler.blockThreadOn(firstBlocked, secondBlocked) ==
+                         runtime::GuestThreadWaitResult64::blocked &&
+                         workerScheduler.blockThreadOn(secondBlocked, firstBlocked) ==
+                         runtime::GuestThreadWaitResult64::blocked,
+                     "creates a worker wait cycle with no runnable worker");
+        coordinatedTarget = firstBlocked;
+        runtime::GuestProcessExecutionSession64 blockedPrimarySession(coordinatedStartup);
+        runtime::GuestProcessThreadCoordinator64 blockedCoordinator(
+            blockedPrimarySession, workerScheduler, coordinatedMemory,
+            std::span<const runtime::GuestCodeRegion64>(&coordinatedRegion, 1U),
+            coordinatedDispatcher, coordinatedExit);
+        const auto blockedPrimary = blockedCoordinator.runNextQuantum(16U);
+        const auto deadlockStep = blockedCoordinator.runNextQuantum(1U);
+        ok &= expect(blockedPrimary.primaryBlocked &&
+                         deadlockStep.primaryBlocked && deadlockStep.deadlocked &&
+                         !deadlockStep.ranWorker && !deadlockStep.ranPrimary &&
+                         !deadlockStep.error.empty(),
+                     "reports deadlock when primary waits and no worker can run");
+    }
+
     const auto invalid = runtime::executeGuestProcess64(
         memory, runtime::GuestProcessStartupResult64{}, regions,
         dispatcher, exitAddress, 100U);
