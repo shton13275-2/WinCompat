@@ -44,7 +44,9 @@ int main() {
     {
         cpu::Memory64 memory(0x100U);
         const std::vector<runtime::GuestTlsModuleLayout64> modules{
-            {"large.dll", 0x180000000ULL, true,
+            {"small.dll", 0x180000000ULL, true,
+             pe::TlsDirectory64{0U, 16U, 0U, 0U, 0U, 0U, {}}},
+            {"large.dll", 0x180010000ULL, true,
              pe::TlsDirectory64{0U, 0x100U, 0U, 0U, 0x100U, 0U, {}}}};
         const auto allocated = runtime::allocateGuestTlsStorage64(
             memory, modules, 0x60000000ULL, 0x60010000ULL);
