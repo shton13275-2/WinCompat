@@ -205,3 +205,21 @@ post-call context and RAX result.
 This is a control-transfer foundation, not yet a guest `WaitForSingleObject`
 implementation. Timeout policy, handle-to-thread validation, and an end-to-end
 worker wait/wake test remain pending.
+
+
+## WaitForSingleObject initial worker support (2026-12-14)
+
+The x64 thread API registrar now exposes `WaitForSingleObject` through its own
+yield-capable thunk. A worker waiting on another live worker transitions to
+blocked at the dispatcher boundary; when the target terminates or fails, the
+scheduler restores `WAIT_OBJECT_0` in the waiter's RAX and makes it runnable.
+A target that has already completed returns immediately. Invalid handles and
+self-waits return `WAIT_FAILED` with an appropriate last-error value.
+
+The first supported timeout is `INFINITE`. Finite timeout values are explicitly
+rejected with `ERROR_NOT_SUPPORTED`; instruction counts are not treated as
+milliseconds. A primary-thread wait on a still-running worker is also rejected
+because the process runner does not yet support suspending/resuming its primary
+execution context. The primary thread can still wait on an already-completed
+worker. This is intentionally a limited initial API surface, not full Win32
+wait semantics.
