@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestTlsCallbackRunner64.hpp"
 
 #include <limits>
+#include <utility>
 
 namespace wincompat::runtime {
 namespace {
@@ -42,7 +43,9 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
             std::numeric_limits<std::size_t>::max()) ||
         stackBase > std::numeric_limits<std::uint64_t>::max() - stackSize ||
         (stackBase & 0xFULL) != 0U || (stackSize & 0xFULL) != 0U ||
-        exitAddress == 0U || instructionLimit == 0U) {
+        exitAddress == 0U ||
+        exitAddress == std::numeric_limits<std::uint64_t>::max() ||
+        instructionLimit == 0U) {
         return failure({}, "TLS callback stack, TEB, exit sentinel, or instruction budget is invalid");
     }
 
@@ -65,7 +68,8 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
 
     for (const auto& callback : callbacks) {
         if (callback.moduleName.empty() || callback.imageBase == 0U ||
-            callback.address == 0U || !memory.canExecute(callback.address, 1U)) {
+            !memory.canRead(callback.imageBase, 1U) || callback.address == 0U ||
+            !memory.canExecute(callback.address, 1U)) {
             return failure(callback.moduleName,
                            "TLS callback address or owning module is invalid");
         }
