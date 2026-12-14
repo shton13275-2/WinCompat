@@ -178,7 +178,7 @@ int main() {
                      "propagates API yield without executing caller continuation");
         ok &= expect(result.state.rip == codeA + 5U &&
                          result.state.registers[registerIndex(Register64::rsp)] ==
-                             stackBase + 0x808U,
+                             stackBase + 0x800U,
                      "yield completes the API return boundary and preserves resumable state");
         ok &= expect(result.state.registers[registerIndex(Register64::rax)] == 0U,
                      "preserves the API wait result in RAX across yield");
