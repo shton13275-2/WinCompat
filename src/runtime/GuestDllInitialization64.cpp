@@ -1,0 +1,127 @@
+#include "wincompat/runtime/GuestDllInitialization64.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace wincompat::runtime {
+namespace {
+
+GuestDllInitializationResult64 failure(
+    const std::string& module, const std::string& message) {
+    GuestDllInitializationResult64 result{};
+    result.failedModule = module;
+    result.error = message;
+    return result;
+}
+
+} // namespace
+
+GuestDllInitializationResult64
+GuestDllInitialization64::initializeProcessAttach(
+    cpu::Memory64& memory,
+    std::span<const GuestLoadedModuleInfo64> dependencyFirstModules,
+    std::uint64_t tebBase, std::uint64_t tlsVectorBase,
+    std::span<const std::uint64_t> tlsBlockBases,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t stackBase, std::uint64_t stackSize,
+    std::uint64_t exitAddress, std::uint64_t instructionLimit) {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (state_ != GuestDllInitializationState64::uninitialized) {
+            auto result = failure(
+                {}, state_ == GuestDllInitializationState64::initializing
+                    ? "DLL initialization is already in progress"
+                    : state_ == GuestDllInitializationState64::initialized
+                        ? "DLL process attach has already completed"
+                        : "DLL initialization previously failed; retry is not permitted");
+            return result;
+        }
+        state_ = GuestDllInitializationState64::initializing;
+    }
+
+    const auto failAndLatch = [this](const std::string& module,
+                                     const std::string& message) {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            state_ = GuestDllInitializationState64::failed;
+        }
+        return failure(module, message);
+    };
+
+    if (dependencyFirstModules.empty()) {
+        return failAndLatch({}, "No loaded modules were supplied for initialization");
+    }
+
+    std::vector<GuestTlsModuleLayout64> tlsLayouts;
+    tlsLayouts.reserve(dependencyFirstModules.size());
+    for (const auto& module : dependencyFirstModules) {
+        if (module.baseName.empty() || module.imageBase == 0U ||
+            module.imageSize == 0U) {
+            return failAndLatch(module.baseName,
+                                "Module snapshot contains invalid image metadata");
+        }
+        tlsLayouts.push_back(GuestTlsModuleLayout64{
+            module.baseName, module.imageBase, module.hasTlsDirectory,
+            module.tlsDirectory});
+    }
+
+    auto tls = initializeGuestTlsForThread64(
+        memory, tebBase, tlsVectorBase, tlsLayouts, tlsBlockBases);
+    if (!tls.valid) {
+        return failAndLatch({}, tls.error.empty()
+            ? "Static TLS initialization failed" : tls.error);
+    }
+
+    GuestDllInitializationResult64 result{};
+    result.tlsBlockBases = tls.blockBases;
+    result.tlsVectorBase = tls.vectorBase;
+
+    for (const auto& module : dependencyFirstModules) {
+        std::vector<GuestTlsCallback64> moduleCallbacks;
+        for (const auto& callback : tls.callbacks) {
+            if (callback.moduleName == module.baseName) {
+                moduleCallbacks.push_back(callback);
+            }
+        }
+
+        if (!moduleCallbacks.empty()) {
+            const auto callbacks = executeGuestTlsCallbacks64(
+                memory, tebBase, moduleCallbacks, codeRegions, dispatcher,
+                stackBase, stackSize, exitAddress, instructionLimit);
+            result.callbacksExecuted += callbacks.callbacksExecuted;
+            if (!callbacks.success) {
+                return failAndLatch(
+                    callbacks.failedModule.empty()
+                        ? module.baseName : callbacks.failedModule,
+                    callbacks.error.empty()
+                        ? "TLS callback execution failed" : callbacks.error);
+            }
+        }
+
+        const auto entry = executeGuestDllMain64(
+            memory, tebBase, module, codeRegions, dispatcher,
+            stackBase, stackSize, exitAddress, instructionLimit);
+        if (!entry.success) {
+            return failAndLatch(
+                entry.failedModule.empty() ? module.baseName : entry.failedModule,
+                entry.error.empty() ? "DllMain execution failed" : entry.error);
+        }
+        ++result.modulesInitialized;
+    }
+
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        state_ = GuestDllInitializationState64::initialized;
+    }
+    result.success = true;
+    return result;
+}
+
+GuestDllInitializationState64
+GuestDllInitialization64::state() const noexcept {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return state_;
+}
+
+} // namespace wincompat::runtime
