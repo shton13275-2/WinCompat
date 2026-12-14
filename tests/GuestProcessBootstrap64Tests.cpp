@@ -1,4 +1,5 @@
 #include "wincompat/runtime/GuestProcessBootstrap64.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 #include "wincompat/runtime/GuestModuleManager64.hpp"
 #include "wincompat/runtime/Win32Api64.hpp"
 
@@ -168,6 +169,28 @@ int main() {
         ok &= expect(result.pebBase != 0U && result.tebBase != 0U &&
                          result.initialState.gsBase == result.tebBase,
                      "allocates PEB/TEB and sets GS base to the TEB");
+        std::uint64_t parametersPointer = 0U;
+        std::uint64_t imagePathBuffer = 0U;
+        std::uint64_t commandLineBuffer = 0U;
+        std::uint16_t imagePathLength = 0U;
+        std::uint16_t commandLineLength = 0U;
+        ok &= expect(result.processParametersBase != 0U &&
+                         memory.read64(result.pebBase +
+                             runtime::kGuestPeb64ProcessParametersOffset,
+                             parametersPointer) &&
+                         parametersPointer == result.processParametersBase &&
+                         memory.read64(parametersPointer +
+                             runtime::kGuestProcessParameters64ImagePathOffset + 8U,
+                             imagePathBuffer) &&
+                         memory.read64(parametersPointer +
+                             runtime::kGuestProcessParameters64CommandLineOffset + 8U,
+                             commandLineBuffer) &&
+                         memory.readBytes(parametersPointer +
+                             runtime::kGuestProcessParameters64ImagePathOffset,
+                             std::span<std::uint8_t>(
+                                 reinterpret_cast<std::uint8_t*>(&imagePathLength), 0U)) == false &&
+                         imagePathBuffer != 0U && commandLineBuffer != 0U,
+                     "publishes process parameters and UTF-16 path buffers through the PEB");
         std::uint64_t pebImageBase = 0U;
         std::uint64_t tebSelf = 0U;
         std::uint64_t tebPeb = 0U;
@@ -208,6 +231,7 @@ int main() {
                          released.image.sections.empty() &&
                          released.stackBase == 0U && released.stackSize == 0U &&
                          released.pebBase == 0U && released.tebBase == 0U &&
+                         released.processParametersBase == 0U &&
                          memory.mappedBytes() == 0U,
                      "releases the EXE image, stack, PEB, and TEB");
         ok &= expect(runtime::releaseGuestProcessBootstrap64(memory, released) &&
