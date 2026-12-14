@@ -13,6 +13,7 @@ GuestThreadTlsSchedulerAdapter64::GuestThreadTlsSchedulerAdapter64(
     const GuestApiDispatcher64& dispatcher,
     std::uint64_t invocationExitAddress,
     std::uint32_t processId,
+    std::uint64_t pebBase,
     std::uint64_t tebMinimumAddress,
     std::uint64_t tebMaximumAddressExclusive,
     std::uint64_t tlsMinimumAddress,
@@ -21,7 +22,7 @@ GuestThreadTlsSchedulerAdapter64::GuestThreadTlsSchedulerAdapter64(
       dependencyFirstDlls_(std::move(dependencyFirstDlls)),
       executable_(std::move(executable)), codeRegions_(std::move(codeRegions)),
       dispatcher_(&dispatcher), invocationExitAddress_(invocationExitAddress),
-      processId_(processId), tebMinimumAddress_(tebMinimumAddress),
+      processId_(processId), pebBase_(pebBase), tebMinimumAddress_(tebMinimumAddress),
       tebMaximumAddressExclusive_(tebMaximumAddressExclusive),
       tlsMinimumAddress_(tlsMinimumAddress),
       tlsMaximumAddressExclusive_(tlsMaximumAddressExclusive) {}
@@ -44,7 +45,8 @@ bool GuestThreadTlsSchedulerAdapter64::attach(
     std::uint64_t stackSize, cpu::CpuState64& state, std::uint32_t& error) {
     error = 0U;
     if (memory_ == nullptr || dispatcher_ == nullptr || threadId == 0U ||
-        stackBase == 0U || stackSize == 0U || invocationExitAddress_ == 0U ||
+        stackBase == 0U || stackSize == 0U || pebBase_ == 0U ||
+        stackSize > UINT64_MAX - stackBase || invocationExitAddress_ == 0U ||
         records_.contains(threadId)) {
         error = kGuestThreadErrorInvalidParameter64;
         return false;
@@ -62,10 +64,13 @@ bool GuestThreadTlsSchedulerAdapter64::attach(
     // Minimal x64 TEB fields used by the guest ABI: NT_TIB.Self,
     // ClientId.UniqueProcess/UniqueThread, and ThreadLocalStoragePointer.
     const bool tebInitialized =
+        memory_->write64(tebBase + 0x08U, stackBase + stackSize) &&
+        memory_->write64(tebBase + 0x10U, stackBase) &&
         memory_->write64(tebBase + 0x30U, tebBase) &&
         memory_->write64(tebBase + 0x40U, processId_) &&
         memory_->write64(tebBase + 0x48U, threadId) &&
-        memory_->write64(tebBase + 0x58U, 0U);
+        memory_->write64(tebBase + 0x58U, 0U) &&
+        memory_->write64(tebBase + 0x60U, pebBase_);
     if (!tebInitialized) {
         static_cast<void>(memory_->unmap(tebBase, 0x1000U));
         error = kGuestThreadErrorNotEnoughMemory64;
