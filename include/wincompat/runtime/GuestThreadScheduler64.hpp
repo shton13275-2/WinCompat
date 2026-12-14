@@ -16,7 +16,9 @@ inline constexpr std::uint32_t kGuestThreadErrorInvalidParameter64 = 87U;
 inline constexpr std::uint32_t kGuestThreadErrorNotEnoughMemory64 = 8U;
 inline constexpr std::uint32_t kGuestThreadStillActive64 = 259U;
 
-enum class GuestThreadState64 { ready, running, terminated, failed };
+enum class GuestThreadState64 { ready, running, blocked, terminated, failed };
+
+enum class GuestThreadWaitResult64 { blocked, alreadyCompleted, invalidHandle, selfWait };
 
 struct GuestThreadInfo64 {
     std::uint32_t threadId{0U};
@@ -65,6 +67,10 @@ public:
         std::uint32_t& error) const noexcept;
     [[nodiscard]] bool closeThread(
         std::uint32_t threadHandle, std::uint32_t& error) noexcept;
+    // Scheduler primitive for blocking a ready worker until another exits.
+    // Guest WaitForSingleObject dispatch/yield integration is a separate step.
+    [[nodiscard]] GuestThreadWaitResult64 blockThreadOn(
+        std::uint32_t waiterId, std::uint32_t targetId) noexcept;
     [[nodiscard]] std::uint32_t currentThreadId() const noexcept;
     [[nodiscard]] std::uint32_t primaryThreadId() const noexcept;
     [[nodiscard]] std::size_t threadCount() const noexcept;
@@ -95,6 +101,7 @@ private:
         std::uint64_t instructionsExecuted{0U};
         bool handleOpen{true};
         bool lifecycleAttached{false};
+        std::uint32_t waitingOnThreadId{0U};
         std::string error;
     };
     [[nodiscard]] Thread* findThread(std::uint32_t id) noexcept;
