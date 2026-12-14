@@ -520,8 +520,9 @@ int main() {
         queriedExport.name = "SampleData";
         std::uint64_t queriedAddress = 0U;
         ok &= expect(dynamicManager.getProcAddress(
-                         dynamicHandle, queriedExport, queriedAddress, queryError) &&
-                         queriedAddress == dynamicHandle + 0x2100U &&
+                         dynamicModules[1U].imageBase, queriedExport,
+                         queriedAddress, queryError) &&
+                         queriedAddress == dynamicModules[1U].imageBase + 0x2100U &&
                          queryError == 0U,
                      "resolves a named export from a loaded PE32+ DLL");
         ok &= expect(!dynamicManager.getModuleHandle(
