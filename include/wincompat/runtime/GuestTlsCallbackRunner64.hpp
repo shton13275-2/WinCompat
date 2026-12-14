@@ -17,10 +17,10 @@ struct GuestTlsCallbackExecutionResult64 {
     std::string error;
 };
 
-// Executes process-attach TLS callbacks in the supplied order. Each callback
-// receives (DLL image base, DLL_PROCESS_ATTACH, nullptr) using the Windows x64
-// ABI, a 32-byte shadow space, and a temporary bounded guest stack. GS is set
-// to the guest TEB so callbacks can access the published TLS vector.
+// Executes TLS callbacks in the supplied order with the requested loader
+// notification reason. Each callback receives (DLL image base, reason, nullptr)
+// using the Windows x64 ABI, a 32-byte shadow space, and a temporary bounded
+// guest stack. GS is set to the guest TEB so callbacks can access the TLS vector.
 [[nodiscard]] GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
     cpu::Memory64& memory, std::uint64_t tebBase,
     std::span<const GuestTlsCallback64> callbacks,
