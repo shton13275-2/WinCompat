@@ -246,8 +246,6 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
     if (!memory.writeBytes(thunkBase, bytes) ||
         !memory.protect(thunkBase, static_cast<std::size_t>(kThunkBytes),
                         executable)) {
-        static_cast<void>(memory.unmap(
-            thunkBase, static_cast<std::size_t>(kThunkBytes)));
         result.error = "Could not initialize executable x64 API thunk slots";
         return result;
     }
