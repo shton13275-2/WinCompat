@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cctype>
 #include <limits>
+#include <functional>
 #include <utility>
 
 namespace wincompat::runtime {
@@ -228,6 +229,18 @@ bool GuestModuleManager64::loadLibraryInternal(
                                  transaction)) {
             return false;
         }
+        // Recursive loading can reallocate modules_; reacquire the importer.
+        auto* importer = findByName(baseName);
+        if (importer == nullptr) {
+            error = "Importer disappeared while recording its dependencies";
+            return false;
+        }
+        const auto dependencyName = moduleNameFromPath(dependencyPath);
+        if (std::find(importer->dependencies.begin(),
+                      importer->dependencies.end(), dependencyName) ==
+            importer->dependencies.end()) {
+            importer->dependencies.push_back(dependencyName);
+        }
     }
 
     // Resolve forwarded exports after normal dependencies are available.
@@ -278,6 +291,17 @@ bool GuestModuleManager64::loadLibraryInternal(
         std::uint64_t targetHandle = 0U;
         if (!loadLibraryInternal(targetPath, targetHandle, error, transaction)) {
             return false;
+        }
+        auto* importer = findByName(baseName);
+        if (importer == nullptr) {
+            error = "Forwarder source disappeared while recording its dependency";
+            return false;
+        }
+        const auto targetName = moduleNameFromPath(targetPath);
+        if (std::find(importer->dependencies.begin(),
+                      importer->dependencies.end(), targetName) ==
+            importer->dependencies.end()) {
+            importer->dependencies.push_back(targetName);
         }
         const auto targetResolution =
             registry_->resolve(targetModuleName, targetSymbol);
@@ -429,6 +453,47 @@ GuestModuleManager64::snapshotLoadedModules() const {
     result.reserve(modules_.size());
     for (const auto& module : modules_) {
         result.push_back(module.info);
+    }
+    return result;
+}
+
+std::vector<GuestLoadedModuleInfo64>
+GuestModuleManager64::snapshotInitializationOrder() const {
+    // 0 = unvisited, 1 = visiting, 2 = emitted. A back-edge into a
+    // visiting node is ignored, which makes a strongly connected component
+    // deterministic and prevents unbounded recursion on circular imports.
+    std::vector<std::uint8_t> states(modules_.size(), 0U);
+    std::vector<GuestLoadedModuleInfo64> result;
+    result.reserve(modules_.size());
+
+    const auto findIndex = [this](std::string_view name) {
+        for (std::size_t index = 0U; index < modules_.size(); ++index) {
+            if (modules_[index].info.baseName == name) {
+                return index;
+            }
+        }
+        return modules_.size();
+    };
+
+    std::function<void(std::size_t)> visit = [&](std::size_t index) {
+        if (index >= modules_.size() || states[index] != 0U) {
+            return;
+        }
+        states[index] = 1U;
+        for (const auto& dependency : modules_[index].dependencies) {
+            const auto dependencyIndex = findIndex(dependency);
+            if (dependencyIndex < modules_.size() &&
+                states[dependencyIndex] == 0U) {
+                visit(dependencyIndex);
+            }
+        }
+        states[index] = 2U;
+        result.push_back(modules_[index].info);
+    };
+
+    // Preserve load order among otherwise independent roots.
+    for (std::size_t index = 0U; index < modules_.size(); ++index) {
+        visit(index);
     }
     return result;
 }
