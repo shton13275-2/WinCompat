@@ -2,9 +2,13 @@
 
 #include "wincompat/pe/PEImage.hpp"
 #include "wincompat/runtime/GuestModuleManager64.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <string>
+#include <vector>
 #include <utility>
 
 namespace wincompat::runtime {
@@ -34,6 +38,65 @@ void unmapImage(cpu::Memory64& memory,
             static_cast<void>(memory.unmap(section.base, section.mappedSize));
         }
     }
+}
+
+
+bool appendUtf16(std::string_view input, std::vector<std::uint8_t>& output) {
+    output.clear();
+    for (std::size_t index = 0U; index < input.size();) {
+        const auto first = static_cast<std::uint8_t>(input[index]);
+        std::uint32_t codePoint = 0U;
+        std::size_t count = 0U;
+        if (first <= 0x7FU) { codePoint = first; count = 1U; }
+        else if (first >= 0xC2U && first <= 0xDFU) { codePoint = first & 0x1FU; count = 2U; }
+        else if (first >= 0xE0U && first <= 0xEFU) { codePoint = first & 0x0FU; count = 3U; }
+        else if (first >= 0xF0U && first <= 0xF4U) { codePoint = first & 0x07U; count = 4U; }
+        else return false;
+        if (count > input.size() - index) return false;
+        for (std::size_t part = 1U; part < count; ++part) {
+            const auto next = static_cast<std::uint8_t>(input[index + part]);
+            if ((next & 0xC0U) != 0x80U) return false;
+            codePoint = (codePoint << 6U) | (next & 0x3FU);
+        }
+        if ((count == 2U && codePoint < 0x80U) ||
+            (count == 3U && codePoint < 0x800U) ||
+            (count == 4U && codePoint < 0x10000U) ||
+            codePoint == 0U || codePoint > 0x10FFFFU ||
+            (codePoint >= 0xD800U && codePoint <= 0xDFFFU)) return false;
+        const auto append16 = [&output](std::uint16_t value) {
+            output.push_back(static_cast<std::uint8_t>(value & 0xFFU));
+            output.push_back(static_cast<std::uint8_t>(value >> 8U));
+        };
+        if (codePoint <= 0xFFFFU) append16(static_cast<std::uint16_t>(codePoint));
+        else {
+            codePoint -= 0x10000U;
+            append16(static_cast<std::uint16_t>(0xD800U + (codePoint >> 10U)));
+            append16(static_cast<std::uint16_t>(0xDC00U + (codePoint & 0x3FFU)));
+        }
+        index += count;
+    }
+    return true;
+}
+
+bool writeUnicodeString64(cpu::Memory64& memory, std::uint64_t structure,
+                          std::uint64_t buffer, std::string_view value) {
+    std::vector<std::uint8_t> encoded;
+    try {
+        if (!appendUtf16(value, encoded) ||
+            encoded.size() > 0xFFFCU) return false;
+    } catch (...) { return false; }
+    const auto length = static_cast<std::uint16_t>(encoded.size());
+    const auto maximum = static_cast<std::uint16_t>(encoded.size() + 2U);
+    encoded.push_back(0U);
+    encoded.push_back(0U);
+    const std::array<std::uint8_t, 4U> lengths{
+        static_cast<std::uint8_t>(length & 0xFFU),
+        static_cast<std::uint8_t>(length >> 8U),
+        static_cast<std::uint8_t>(maximum & 0xFFU),
+        static_cast<std::uint8_t>(maximum >> 8U)};
+    return memory.writeBytes(buffer, encoded) &&
+        memory.writeBytes(structure, lengths) &&
+        memory.write64(structure + kGuestUnicodeString64BufferOffset, buffer);
 }
 
 GuestProcessBootstrapResult64 failure(std::string message) {
@@ -89,6 +152,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         (options.tebBase % kEnvironmentPageSize) != 0U ||
         options.pebBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
         options.tebBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
+        options.processParametersBase == 0U ||
+        (options.processParametersBase % kEnvironmentPageSize) != 0U ||
+        options.processParametersBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
         options.processId == 0U || options.threadId == 0U) {
         return failure("The x64 process stack or exit sentinel is invalid");
     }
@@ -168,6 +234,14 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                  options.stackBase, options.stackSize) ||
         overlaps(options.tebBase, kEnvironmentPageSize,
                  options.stackBase, options.stackSize) ||
+        overlaps(options.processParametersBase, kEnvironmentPageSize,
+                 options.stackBase, options.stackSize) ||
+        overlaps(options.processParametersBase, kEnvironmentPageSize,
+                 options.pebBase, kEnvironmentPageSize) ||
+        overlaps(options.processParametersBase, kEnvironmentPageSize,
+                 options.tebBase, kEnvironmentPageSize) ||
+        overlaps(options.processParametersBase, kEnvironmentPageSize,
+                 options.exitAddress, 1U) ||
         overlaps(options.pebBase, kEnvironmentPageSize,
                  options.exitAddress, 1U) ||
         overlaps(options.tebBase, kEnvironmentPageSize,
@@ -177,6 +251,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                 return overlaps(options.pebBase, kEnvironmentPageSize,
                                 region.base, region.size) ||
                     overlaps(options.tebBase, kEnvironmentPageSize,
+                             region.base, region.size) ||
+                    overlaps(options.processParametersBase, kEnvironmentPageSize,
                              region.base, region.size);
             })) {
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -197,6 +273,53 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
         rollback();
         return failure("Could not reserve the x64 process TEB");
+    }
+
+    if (!memory.map(options.processParametersBase, kEnvironmentPageSize,
+                    environmentPermissions)) {
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not reserve x64 process parameters");
+    }
+
+    const std::string effectiveImagePath = imagePath.empty()
+        ? std::string("C:\\program.exe") : std::string(imagePath);
+    const std::string commandLine = effectiveImagePath;
+    const auto imagePathBuffer = options.processParametersBase + 0x200U;
+    const auto commandLineBuffer = options.processParametersBase + 0x400U;
+    const auto currentDirectoryBuffer = options.processParametersBase + 0x600U;
+    const auto separator = effectiveImagePath.find_last_of("/\\");
+    const std::string currentDirectory = separator == std::string::npos
+        ? std::string("C:\\") : effectiveImagePath.substr(0U, separator + 1U);
+    const bool parametersInitialized =
+        memory.write32(options.processParametersBase +
+                           kGuestProcessParameters64MaximumLengthOffset,
+                       static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
+        memory.write32(options.processParametersBase +
+                           kGuestProcessParameters64LengthOffset,
+                       static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
+        memory.write32(options.processParametersBase +
+                           kGuestProcessParameters64FlagsOffset, 1U) &&
+        writeUnicodeString64(memory, options.processParametersBase +
+                                 kGuestProcessParameters64CurrentDirectoryOffset,
+                             currentDirectoryBuffer, currentDirectory) &&
+        writeUnicodeString64(memory, options.processParametersBase +
+                                 kGuestProcessParameters64ImagePathOffset,
+                             imagePathBuffer, effectiveImagePath) &&
+        writeUnicodeString64(memory, options.processParametersBase +
+                                 kGuestProcessParameters64CommandLineOffset,
+                             commandLineBuffer, commandLine) &&
+        memory.write64(options.pebBase + kGuestPeb64ProcessParametersOffset,
+                       options.processParametersBase);
+    if (!parametersInitialized) {
+        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
+        rollback();
+        return failure("Could not initialize x64 process parameters");
     }
 
     const std::uint8_t notDebugged = 0U;
@@ -228,6 +351,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         std::string dependencyError;
         if (!moduleManager->loadDependenciesForImage(
                 imagePath, file, loaded, dependencyError)) {
+            static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
             static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
             static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
             static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -250,6 +374,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     result.exitAddress = options.exitAddress;
     result.pebBase = options.pebBase;
     result.tebBase = options.tebBase;
+    result.processParametersBase = options.processParametersBase;
     result.initialState.rip = result.image.entryPoint;
     result.initialState.gsBase = options.tebBase;
     result.initialState.registers[
@@ -307,6 +432,12 @@ bool releaseGuestProcessBootstrap64(
     }
 
     constexpr std::uint64_t environmentPageSize = 0x1000U;
+    if (bootstrap.processParametersBase != 0U) {
+        if (!memory.unmap(bootstrap.processParametersBase, environmentPageSize)) {
+            return false;
+        }
+        bootstrap.processParametersBase = 0U;
+    }
     if (bootstrap.tebBase != 0U) {
         if (!memory.unmap(bootstrap.tebBase, environmentPageSize)) {
             return false;
