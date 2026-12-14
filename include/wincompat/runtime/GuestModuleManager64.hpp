@@ -18,6 +18,10 @@ namespace wincompat::runtime {
 
 class GuestPebLoaderLists64;
 
+inline constexpr std::uint32_t kErrorModuleNotFound64 = 126U;
+inline constexpr std::uint32_t kErrorProcedureNotFound64 = 127U;
+inline constexpr std::uint32_t kErrorInvalidParameter64 = 87U;
+
 struct GuestLoadedModuleInfo64 {
     std::string baseName;
     std::string fullName;
@@ -41,6 +45,16 @@ public:
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint64_t& moduleHandle,
                                    std::string& error);
+    // Query-only equivalents of GetModuleHandle/GetProcAddress. These never
+    // load a module and never return an address for an unknown handle.
+    [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
+                                       std::uint64_t& moduleHandle,
+                                       std::uint32_t& error) const noexcept;
+    [[nodiscard]] bool getProcAddress(
+        std::uint64_t moduleHandle,
+        const pe::ImportedSymbol& symbol,
+        std::uint64_t& procedureAddress,
+        std::uint32_t& error) const noexcept;
     [[nodiscard]] bool loadDependenciesForImage(
         std::string_view importerPath,
         std::span<const std::uint8_t> file,
