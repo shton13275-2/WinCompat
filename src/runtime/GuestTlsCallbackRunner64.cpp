@@ -35,9 +35,11 @@ GuestTlsCallbackExecutionResult64 executeGuestTlsCallbacks64(
         return result;
     }
 
+    std::uint64_t tlsVector = 0U;
     if (tebBase == 0U ||
         tebBase > std::numeric_limits<std::uint64_t>::max() - 0x60U ||
-        !memory.canRead(tebBase + 0x58U, sizeof(std::uint64_t)) ||
+        !memory.read64(tebBase + 0x58U, tlsVector) || tlsVector == 0U ||
+        !memory.canRead(tlsVector, sizeof(std::uint64_t)) ||
         stackBase == 0U || stackSize < 0x1000U ||
         stackSize > static_cast<std::uint64_t>(
             std::numeric_limits<std::size_t>::max()) ||
