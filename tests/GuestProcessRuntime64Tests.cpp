@@ -78,9 +78,11 @@ int main() {
                      step.primary.state == runtime::GuestProcessExecutionState64::completed,
                  "runs the primary EXE entry point through the process coordinator");
     const auto shutdown = process.shutdown();
+    if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\\n';
     ok &= expect(shutdown.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
-                     memory.mappedBytes() == 0U,
-                 "detaches and releases the complete x64 process in lifecycle order");
+                     memory.mappedBytes() == 0U &&
+                     process.apiRegistry().moduleCount() == 0U,
+                 "detaches and releases the complete x64 process and its API mappings");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

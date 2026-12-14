@@ -47,6 +47,7 @@ bool GuestProcessRuntime64::initialize() {
         return fail("Core x64 Win32 API installation failed: " + installed.error);
     }
     registeredApiCount_ += installed.apiCount;
+    coreThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::initialized;
     return true;
 }
@@ -189,6 +190,7 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
         return result;
     }
     registeredApiCount_ += threadApis.apiCount;
+    threadThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::running;
     result.success = true;
     result.bootstrap = bootstrap_;
@@ -240,15 +242,65 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
         *memory_, *coordinator_, *threadTls_, processTeardown_, startup_,
         moduleManager_, bootstrap_, executable_, dispatcher_,
         processTerminating);
-    if (result.success) {
-        state_ = GuestProcessRuntimeState64::released;
-    } else {
+    if (!result.success) {
         error_ = result.error;
         state_ = result.state == GuestProcessLifecycleState64::failed
             ? GuestProcessRuntimeState64::failed
             : GuestProcessRuntimeState64::shuttingDown;
+        return result;
     }
+    std::string apiError;
+    if (!releaseApiSurface(apiError)) {
+        result.success = false;
+        result.error = apiError;
+        error_ = apiError;
+        state_ = GuestProcessRuntimeState64::shuttingDown;
+        return result;
+    }
+    state_ = GuestProcessRuntimeState64::released;
     return result;
+}
+
+bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
+    constexpr std::uint64_t thunkStride = 16U;
+    const auto releaseRange = [this, &error](
+        std::uint64_t base, std::size_t count, bool& mapped) {
+        if (!mapped) return true;
+        const auto bytes = static_cast<std::uint64_t>(count) * thunkStride;
+        if (!memory_->unmap(base, bytes)) {
+            error = "Could not unmap a process-owned x64 API thunk range";
+            return false;
+        }
+        for (std::size_t index = 0U; index < count; ++index) {
+            static_cast<void>(dispatcher_.unregisterHandler(
+                base + static_cast<std::uint64_t>(index) * thunkStride));
+        }
+        mapped = false;
+        return true;
+    };
+    if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
+                      threadThunksMapped_) ||
+        !releaseRange(options_.coreThunkBase, kCoreWin32Api64Count,
+                      coreThunksMapped_)) {
+        return false;
+    }
+    if (!kernel32RegistryReleased_) {
+        if (registry_.hasModule("kernel32.dll") &&
+            !registry_.unregisterModule("kernel32.dll")) {
+            error = "Could not unregister the process kernel32 API namespace";
+            return false;
+        }
+        kernel32RegistryReleased_ = true;
+    }
+    if (!kernelbaseRegistryReleased_) {
+        if (registry_.hasModule("kernelbase.dll") &&
+            !registry_.unregisterModule("kernelbase.dll")) {
+            error = "Could not unregister the process kernelbase API namespace";
+            return false;
+        }
+        kernelbaseRegistryReleased_ = true;
+    }
+    return true;
 }
 
 GuestProcessRuntimeState64 GuestProcessRuntime64::state() const noexcept {

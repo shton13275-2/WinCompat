@@ -91,6 +91,7 @@ public:
 
 private:
     bool fail(std::string message);
+    [[nodiscard]] bool releaseApiSurface(std::string& error);
 
     GuestProcessRuntimeOptions64 options_;
     cpu::Memory64* memory_{nullptr};
@@ -118,6 +119,10 @@ private:
 
     std::string error_;
     std::size_t registeredApiCount_{0U};
+    bool coreThunksMapped_{false};
+    bool threadThunksMapped_{false};
+    bool kernel32RegistryReleased_{false};
+    bool kernelbaseRegistryReleased_{false};
     GuestProcessRuntimeState64 state_{GuestProcessRuntimeState64::uninitialized};
 };
 
