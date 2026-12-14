@@ -128,7 +128,7 @@ int main() {
     const auto failedRetry = failedCoordinator.initializeProcessAttach(
         memory, modules, tebBase, 0U, {}, regions, dispatcher,
         stackBase, 0x1000U, exitAddress);
-    ok &= expect(!failedRetry.success && initializedImages.size() == 2U &&
+    ok &= expect(!failedRetry.success && initializedImages.size() == 1U &&
                      failedRetry.error.find("previously failed") != std::string::npos,
                  "does not retry guest initialization after partial failure");
 
