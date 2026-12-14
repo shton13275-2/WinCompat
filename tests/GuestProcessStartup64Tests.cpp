@@ -46,6 +46,7 @@ int main() {
     ok &= expect(memory.map(dllBase, 0x1000U, {true, true, false}) &&
                  memory.map(exeBase, 0x1000U, {true, true, false}) &&
                  memory.map(dllEntry, 0x200U, {true, true, true}) &&
+                 memory.map(exeEntry, 0x200U, {true, true, true}) &&
                  memory.map(apiThunk, 0x10U, {true, false, true}) &&
                  memory.map(tebBase, 0x1000U, {true, true, false}),
                  "maps DLL/EXE images, executable code, API thunk, and TEB");
@@ -54,7 +55,8 @@ int main() {
     const auto exeCallbackCode = makeCallThenReturn(exeTlsCallback, apiThunk);
     ok &= expect(memory.writeBytes(dllEntry, dllCode) &&
                  memory.writeBytes(exeTlsCallback, exeCallbackCode) &&
-                 memory.protect(dllEntry, 0x200U, {true, false, true}),
+                 memory.protect(dllEntry, 0x200U, {true, false, true}) &&
+                 memory.protect(exeEntry, 0x200U, {true, false, true}),
                  "installs DLL entry point and EXE TLS callback code");
 
     std::vector<std::uint64_t> guestCalls;
