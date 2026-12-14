@@ -61,7 +61,7 @@ int main() {
                          argumentsValid = argumentsValid && rdx == 1U &&
                              r8 == 0U && state.gsBase == tebBase;
                          stackAbiValid = stackAbiValid && (rsp & 0xFULL) == 0U &&
-                             memory.canWrite(rsp + 8U, 32U);
+                             memory.canWrite(rsp + 16U, 32U);
                          observedImages.push_back(rcx);
                          return true;
                      }),
@@ -87,6 +87,27 @@ int main() {
                  "provides aligned entry RSP and 32-byte x64 shadow space");
     ok &= expect(!memory.canRead(stackBase, 1U),
                  "releases the temporary callback stack after execution");
+
+    constexpr std::uint64_t truncatedCallback = codeBase + 0x1000U;
+    const std::array<std::uint8_t, 1> truncatedCode{0x48U};
+    ok &= expect(memory.map(truncatedCallback, 0x10U, {true, true, false}) &&
+                     memory.writeBytes(truncatedCallback, truncatedCode) &&
+                     memory.protect(truncatedCallback, 0x10U, {true, false, true}),
+                 "installs a deliberately truncated callback instruction");
+    const std::array<runtime::GuestCodeRegion64, 2> failureRegions{{
+        {codeBase, callbackCode.size()}, {truncatedCallback, truncatedCode.size()}
+    }};
+    const std::array<runtime::GuestTlsCallback64, 2> failingCallbacks{{
+        {"dependency.dll", firstImage, codeBase},
+        {"importer.dll", secondImage, truncatedCallback}
+    }};
+    const auto failed = runtime::executeGuestTlsCallbacks64(
+        memory, tebBase, failingCallbacks, failureRegions, dispatcher,
+        stackBase, 0x1000U, exitAddress);
+    ok &= expect(!failed.success && failed.callbacksExecuted == 1U &&
+                     failed.failedModule == "importer.dll" &&
+                     !memory.canRead(stackBase, 1U),
+                 "stops at the failing callback, reports its module, and releases the stack");
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
