@@ -1,0 +1,160 @@
+#include "wincompat/runtime/GuestThreadTlsSchedulerAdapter64.hpp"
+
+#include <utility>
+
+namespace wincompat::runtime {
+
+GuestThreadTlsSchedulerAdapter64::GuestThreadTlsSchedulerAdapter64(
+    cpu::Memory64& memory,
+    std::vector<GuestTlsModuleLayout64> processModuleLayout,
+    std::vector<GuestLoadedModuleInfo64> dependencyFirstDlls,
+    GuestLoadedModuleInfo64 executable,
+    std::vector<GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t invocationExitAddress,
+    std::uint32_t processId,
+    std::uint64_t tebMinimumAddress,
+    std::uint64_t tebMaximumAddressExclusive,
+    std::uint64_t tlsMinimumAddress,
+    std::uint64_t tlsMaximumAddressExclusive)
+    : memory_(&memory), processModuleLayout_(std::move(processModuleLayout)),
+      dependencyFirstDlls_(std::move(dependencyFirstDlls)),
+      executable_(std::move(executable)), codeRegions_(std::move(codeRegions)),
+      dispatcher_(&dispatcher), invocationExitAddress_(invocationExitAddress),
+      processId_(processId), tebMinimumAddress_(tebMinimumAddress),
+      tebMaximumAddressExclusive_(tebMaximumAddressExclusive),
+      tlsMinimumAddress_(tlsMinimumAddress),
+      tlsMaximumAddressExclusive_(tlsMaximumAddressExclusive) {}
+
+void GuestThreadTlsSchedulerAdapter64::bind(GuestThreadScheduler64& scheduler) {
+    scheduler.setThreadCreatedCallback(
+        [this](std::uint32_t id, std::uint64_t stackBase,
+               std::uint64_t stackSize, cpu::CpuState64& state,
+               std::uint32_t& error) {
+            return attach(id, stackBase, stackSize, state, error);
+        });
+    scheduler.setThreadTerminatedCallback(
+        [this](std::uint32_t id, cpu::CpuState64& state, std::string& error) {
+            return detach(id, state, error);
+        });
+}
+
+bool GuestThreadTlsSchedulerAdapter64::attach(
+    std::uint32_t threadId, std::uint64_t stackBase,
+    std::uint64_t stackSize, cpu::CpuState64& state, std::uint32_t& error) {
+    error = 0U;
+    if (memory_ == nullptr || dispatcher_ == nullptr || threadId == 0U ||
+        stackBase == 0U || stackSize == 0U || invocationExitAddress_ == 0U ||
+        records_.contains(threadId)) {
+        error = kGuestThreadErrorInvalidParameter64;
+        return false;
+    }
+
+    std::uint64_t tebBase = 0U;
+    if (!memory_->mapFirstAvailable(
+            0x1000U, 0x1000U, tebMinimumAddress_,
+            tebMaximumAddressExclusive_,
+            cpu::MemoryPermissions64{true, true, false}, tebBase)) {
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+
+    // Minimal x64 TEB fields used by the guest ABI: NT_TIB.Self,
+    // ClientId.UniqueProcess/UniqueThread, and ThreadLocalStoragePointer.
+    const bool tebInitialized =
+        memory_->write64(tebBase + 0x30U, tebBase) &&
+        memory_->write64(tebBase + 0x40U, processId_) &&
+        memory_->write64(tebBase + 0x48U, threadId) &&
+        memory_->write64(tebBase + 0x58U, 0U);
+    if (!tebInitialized) {
+        static_cast<void>(memory_->unmap(tebBase, 0x1000U));
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+
+    std::unique_ptr<GuestThreadTls64> tls;
+    try { tls = std::make_unique<GuestThreadTls64>(); }
+    catch (...) {
+        static_cast<void>(memory_->unmap(tebBase, 0x1000U));
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+    const auto initialized = tls->attach(
+        *memory_, tebBase, processModuleLayout_, dependencyFirstDlls_,
+        executable_, codeRegions_, *dispatcher_, stackBase, stackSize,
+        invocationExitAddress_, tlsMinimumAddress_,
+        tlsMaximumAddressExclusive_);
+    if (!initialized.success) {
+        static_cast<void>(tls->releaseAfterFailure(*memory_));
+        static_cast<void>(memory_->unmap(tebBase, 0x1000U));
+        error = kGuestThreadErrorInvalidParameter64;
+        return false;
+    }
+
+    try {
+        records_.emplace(threadId, Record{tebBase, stackBase, stackSize,
+                                          std::move(tls)});
+    } catch (...) {
+        // The TEB and TLS storage are still owned locally and can be rolled back.
+        if (tls) static_cast<void>(tls->releaseAfterFailure(*memory_));
+        static_cast<void>(memory_->unmap(tebBase, 0x1000U));
+        error = kGuestThreadErrorNotEnoughMemory64;
+        return false;
+    }
+    state.gsBase = tebBase;
+    return true;
+}
+
+bool GuestThreadTlsSchedulerAdapter64::detach(
+    std::uint32_t threadId, cpu::CpuState64& state, std::string& error) {
+    const auto it = records_.find(threadId);
+    if (it == records_.end()) {
+        error = "No TEB/TLS record exists for the terminating x64 thread";
+        return false;
+    }
+    auto& record = it->second;
+    if (state.gsBase != record.tebBase) {
+        error = "The terminating x64 thread has an unexpected GS base";
+        return false;
+    }
+    const auto detached = record.tls->detach(
+        *memory_, dependencyFirstDlls_, executable_, codeRegions_,
+        *dispatcher_, record.stackBase, record.stackSize,
+        invocationExitAddress_);
+    if (!detached.success) {
+        error = detached.error.empty() ? "Thread TLS detach failed" : detached.error;
+        static_cast<void>(record.tls->releaseAfterFailure(*memory_));
+        static_cast<void>(memory_->unmap(record.tebBase, 0x1000U));
+        records_.erase(it);
+        return false;
+    }
+    if (!memory_->unmap(record.tebBase, 0x1000U)) {
+        error = "Could not release the detached thread TEB";
+        records_.erase(it);
+        return false;
+    }
+    records_.erase(it);
+    return true;
+}
+
+bool GuestThreadTlsSchedulerAdapter64::shutdown(std::string& error) {
+    error.clear();
+    while (!records_.empty()) {
+        auto it = records_.begin();
+        cpu::CpuState64 state{};
+        state.gsBase = it->second.tebBase;
+        if (!detach(it->first, state, error)) return false;
+    }
+    return true;
+}
+
+std::uint64_t GuestThreadTlsSchedulerAdapter64::tebForThread(
+    std::uint32_t threadId) const noexcept {
+    const auto it = records_.find(threadId);
+    return it == records_.end() ? 0U : it->second.tebBase;
+}
+std::size_t GuestThreadTlsSchedulerAdapter64::attachedThreadCount() const noexcept {
+    return records_.size();
+}
+
+} // namespace wincompat::runtime
