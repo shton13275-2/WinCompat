@@ -187,3 +187,21 @@ The guest wait API must be implemented as a dispatcher control transfer, not as 
 5. Verify WAIT_OBJECT_0, WAIT_TIMEOUT, and WAIT_FAILED, invalid handles, self-wait, already-completed targets, and close-handle interactions.
 
 A primary-thread wait requires a separate process-runner integration because the current scheduler owns worker contexts only. It must not be implemented by blocking the host thread inside an API callback.
+
+
+## Dispatcher yield foundation (2026-12-14)
+
+The dispatcher now supports a separate `registerYieldHandler` callback. The
+callback explicitly reports whether it requests a yield; ordinary API handlers
+retain their synchronous contract. On a requested yield, the dispatcher
+validates the caller return address, restores the normal x64 call boundary
+(RIP becomes the return address and RSP advances by eight), and reports a
+distinct `apiYielded` stop reason. `run64WithApiDispatch` propagates that result
+without executing the caller continuation. The scheduler preserves the worker
+as blocked only when the callback has already transitioned the currently
+running worker to the blocked state. A dispatcher test covers the saved
+post-call context and RAX result.
+
+This is a control-transfer foundation, not yet a guest `WaitForSingleObject`
+implementation. Timeout policy, handle-to-thread validation, and an end-to-end
+worker wait/wake test remain pending.
