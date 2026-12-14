@@ -61,7 +61,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     }
 
     constexpr std::array<const char*, kThreadWin32Api64Count> names{
-        "CreateThread", "GetExitCodeThread", "CloseHandle"
+        "CreateThread", "GetExitCodeThread", "CloseHandle", "ExitThread"
     };
     for (std::size_t i = 0U; i < names.size(); ++i) {
         pe::ImportedSymbol symbol{};
@@ -161,12 +161,19 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             }
             ret(state, 1U);
             return true;
+        },
+        [](CpuState64& state, Memory64&) {
+            ret(state, static_cast<std::uint32_t>(arg(state, Register64::rcx)));
+            return true;
         }
     }};
 
     for (std::size_t i = 0U; i < handlers.size(); ++i) {
         const auto address = thunkBase + i * kThunkStride;
-        if (!dispatcher.registerHandler(address, handlers[i]) ||
+        const bool handlerRegistered = i == 3U
+            ? dispatcher.registerThreadExitHandler(address, handlers[i])
+            : dispatcher.registerHandler(address, handlers[i]);
+        if (!handlerRegistered ||
             !registry.registerFunction("kernel32.dll", names[i], address) ||
             !registry.registerFunction("kernelbase.dll", names[i], address)) {
             result.error = "Could not register an x64 thread API handler";
