@@ -103,6 +103,42 @@ int main() {
     ok &= expect(create.success && handle != 0U &&
                      read32(memory, output, writtenId) && writtenId == handle,
                  "CreateThread returns a handle and writes the thread ID");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares oversized-handle GetExitCodeThread call");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, 0x100000000ULL | handle);
+    set(state, cpu::Register64::rdx, output);
+    const auto oversizedQuery = dispatcher.dispatch(
+        resolve(registry, "GetExitCodeThread"), state, memory, exitAddress);
+    ok &= expect(oversizedQuery.success && get(state, cpu::Register64::rax) == 0U &&
+                     environment.lastError() == 6U,
+                 "GetExitCodeThread rejects oversized handles instead of truncating");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares oversized-handle CloseHandle call");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, 0x100000000ULL | handle);
+    const auto oversizedClose = dispatcher.dispatch(
+        resolve(registry, "CloseHandle"), state, memory, exitAddress);
+    ok &= expect(oversizedClose.success && get(state, cpu::Register64::rax) == 0U &&
+                     environment.lastError() == 6U,
+                 "CloseHandle rejects oversized handles instead of truncating");
+
+    state = {};
+    ok &= expect(memory.write64(rsp, returnAddress),
+                 "prepares invalid-handle WaitForSingleObject call");
+    set(state, cpu::Register64::rsp, rsp);
+    set(state, cpu::Register64::rcx, 0xFFFFFFFFU);
+    set(state, cpu::Register64::rdx, 0xFFFFFFFFU);
+    const auto invalidWait = dispatcher.dispatch(
+        waitAddress, state, memory, exitAddress);
+    ok &= expect(invalidWait.success && get(state, cpu::Register64::rax) == 0xFFFFFFFFU &&
+                     environment.lastError() == 6U,
+                 "WaitForSingleObject reports invalid handles");
+
     state = {};
     ok &= expect(memory.write64(rsp, returnAddress),
                  "prepares primary-thread wait return address");
