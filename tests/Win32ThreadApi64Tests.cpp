@@ -368,6 +368,13 @@ int main() {
                                            {true, false, true}),
                  "maps executable code for API rollback fault-injection scheduler");
     GuestApiDispatcher64 failureDispatcher;
+    ApiRegistry failureRegistry;
+    constexpr std::uint64_t failureCoreThunk = 0x0000000052000000ULL;
+    const auto failureCore = registerCoreWin32Apis64(
+        failureRegistry, failureDispatcher, failureMemory, environment,
+        failureCoreThunk);
+    ok &= expect(failureCore.success,
+                 "registers core APIs in the isolated thread rollback registry");
     const std::array<GuestCodeRegion64, 1U> failureRegions{{
         {failureCode, failureCodeBytes.size()}
     }};
@@ -377,13 +384,13 @@ int main() {
                  "creates scheduler for thread API rollback fault injection");
     for (std::size_t failAt = 0U; failAt < 15U; ++failAt) {
         const auto failure = registerThreadWin32Apis64(
-            registry, failureDispatcher, failureMemory, environment,
+            failureRegistry, failureDispatcher, failureMemory, environment,
             failureScheduler, failureThunk, failAt);
         ok &= expect(!failure.success &&
                          !failureMemory.canRead(failureThunk, 1U) &&
-                         registry.hasModule("kernel32.dll") &&
-                         registry.hasModule("kernelbase.dll") &&
-                         resolve(registry, "CreateThread") == 0U,
+                         failureRegistry.hasModule("kernel32.dll") &&
+                         failureRegistry.hasModule("kernelbase.dll") &&
+                         resolve(failureRegistry, "CreateThread") == 0U,
                      "thread API registration failure rolls back only its exports and thunk mapping");
         for (std::size_t i = 0U; i < kThreadWin32Api64Count; ++i) {
             ok &= expect(!failureDispatcher.hasHandler(
