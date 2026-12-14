@@ -114,7 +114,21 @@ Implemented in the current branch:
   thread-detach notifications before the stack is released.
 - Dedicated scheduler tests registered in CMake.
 
-Not yet implemented: a concrete adapter that owns each worker's TEB and
-`GuestThreadTls64` instance, the primary-thread context registration/switch
-path, and x64 Win32 thread API integration. The hooks are lifecycle seams,
-not a claim that DLL thread notifications are already executed.
+Implemented after the initial scheduler hooks:
+
+- `GuestThreadTlsSchedulerAdapter64` allocates a unique guest TEB for each
+  worker, initializes the self pointer and ClientId fields, creates a private
+  `GuestThreadTls64`, and sets the worker GS base before it becomes runnable.
+- The adapter calls `GuestThreadTls64::attach` before scheduling and
+  `GuestThreadTls64::detach` at termination, using the worker's guest stack
+  for TLS callback and DllMain invocation. Failed detach attempts use the
+  existing forced TLS-storage cleanup path.
+- Adapter shutdown explicitly detaches any remaining attached workers; it
+  must be called while their guest stacks are still mapped.
+- `CloseHandle` semantics were corrected at the scheduler layer: closing a
+  live worker handle no longer prevents that worker from running to completion.
+
+Still pending: a complete Windows TEB layout (including stack bounds and PEB
+pointer), primary-thread context/GS switching, and x64 Win32 thread API
+integration. The current adapter initializes only the TEB fields currently
+consumed by this runtime; it is not a full native Windows TEB implementation.
