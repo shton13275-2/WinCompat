@@ -14,7 +14,7 @@ bool expect(bool value, const char* message) {
 }
 
 
-bool runTlsIsolationFixture() {
+bool runTlsIsolationFixture(bool failDetach = false) {
     using namespace wincompat;
     bool ok = true;
     cpu::Memory64 memory(4U * 1024U * 1024U);
@@ -70,11 +70,12 @@ bool runTlsIsolationFixture() {
     std::vector<std::pair<std::uint64_t, std::uint64_t>> notifications;
     runtime::GuestApiDispatcher64 dispatcher;
     ok &= expect(dispatcher.registerHandler(
-        apiThunk, [&notifications](cpu::CpuState64& state, cpu::Memory64&) {
-            notifications.emplace_back(
-                state.gsBase,
-                state.registers[cpu::registerIndex(cpu::Register64::rdx)]);
-            return true;
+        apiThunk, [&notifications, failDetach](
+            cpu::CpuState64& state, cpu::Memory64&) {
+            const auto reason =
+                state.registers[cpu::registerIndex(cpu::Register64::rdx)];
+            notifications.emplace_back(state.gsBase, reason);
+            return !(failDetach && reason == 3U);
         }), "registers an observer for actual DLL TLS notifications");
 
     runtime::GuestThreadScheduler64 scheduler(
@@ -130,8 +131,20 @@ bool runTlsIsolationFixture() {
                  "executes DLL_THREAD_ATTACH callbacks under each worker's own GS/TEB");
 
     std::string shutdownError;
-    ok &= expect(scheduler.shutdown(shutdownError) &&
-                     adapter.attachedThreadCount() == 0U &&
+    const bool shutdownSucceeded = scheduler.shutdown(shutdownError);
+    if (failDetach) {
+        ok &= expect(!shutdownSucceeded && adapter.attachedThreadCount() == 2U &&
+                         memory.canRead(firstTeb, 1U) &&
+                         memory.canRead(secondTeb, 1U) &&
+                         memory.canWrite(0x70000000ULL, 0x4000U) &&
+                         memory.canWrite(0x70005000ULL, 0x4000U),
+                     "retains worker TEB/TLS records and stacks when detach callbacks fail");
+        ok &= expect(!adapter.shutdown(shutdownError) &&
+                         adapter.attachedThreadCount() == 2U,
+                     "refuses to discard failed worker TLS ownership during adapter shutdown");
+        return ok;
+    }
+    ok &= expect(shutdownSucceeded && adapter.attachedThreadCount() == 0U &&
                      !memory.canRead(firstTeb, 1U) &&
                      !memory.canRead(secondTeb, 1U),
                  "runs detach callbacks and releases both workers' TEB/TLS resources");
@@ -219,5 +232,7 @@ int main() {
                  "adapter shutdown succeeds after scheduler lifecycle cleanup");
     ok &= expect(runTlsIsolationFixture(),
                  "integrates two-worker TLS isolation and real DLL notifications");
+    ok &= expect(runTlsIsolationFixture(true),
+                 "retains guest resources when a real DLL thread-detach callback fails");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

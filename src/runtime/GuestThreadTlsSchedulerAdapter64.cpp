@@ -134,20 +134,28 @@ bool GuestThreadTlsSchedulerAdapter64::detach(
         error = "The terminating x64 thread has an unexpected GS base";
         return false;
     }
-    const auto detached = record.tls->detach(
-        *memory_, dependencyFirstDlls_, executable_, codeRegions_,
-        *dispatcher_, record.stackBase, record.stackSize,
-        invocationExitAddress_);
-    if (!detached.success) {
-        error = detached.error.empty() ? "Thread TLS detach failed" : detached.error;
-        static_cast<void>(record.tls->releaseAfterFailure(*memory_));
-        static_cast<void>(memory_->unmap(record.tebBase, 0x1000U));
-        records_.erase(it);
+    const auto tlsState = record.tls->state();
+    if (tlsState == GuestThreadTlsState64::failed) {
+        error = "Thread TLS detach previously failed; guest mappings are retained";
+        return false;
+    }
+    if (tlsState == GuestThreadTlsState64::attached) {
+        const auto detached = record.tls->detach(
+            *memory_, dependencyFirstDlls_, executable_, codeRegions_,
+            *dispatcher_, record.stackBase, record.stackSize,
+            invocationExitAddress_);
+        if (!detached.success) {
+            // Do not force-release TLS/TEB here. The scheduler will retain the
+            // worker stack too, and the process owner must decide how to recover.
+            error = detached.error.empty() ? "Thread TLS detach failed" : detached.error;
+            return false;
+        }
+    } else if (tlsState != GuestThreadTlsState64::detached) {
+        error = "Thread TLS is not in a detachable state";
         return false;
     }
     if (!memory_->unmap(record.tebBase, 0x1000U)) {
         error = "Could not release the detached thread TEB";
-        records_.erase(it);
         return false;
     }
     records_.erase(it);
