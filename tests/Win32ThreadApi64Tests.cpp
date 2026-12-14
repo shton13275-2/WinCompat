@@ -355,5 +355,23 @@ int main() {
         ok &= expect(waitScheduler.shutdown(waitShutdownError),
                      "shuts down real wait-thunk integration scheduler");
     }
+    // Force failure at every dispatcher/export registration boundary and
+    // verify the transaction releases all partial state.
+    for (std::size_t failAt = 0U; failAt < 15U; ++failAt) {
+        constexpr std::uint64_t failureThunk = 0x0000000053000000ULL;
+        const auto failure = registerThreadWin32Apis64(
+            registry, dispatcher, memory, environment, scheduler,
+            failureThunk, failAt);
+        ok &= expect(!failure.success && !memory.canRead(failureThunk, 1U) &&
+                         !registry.hasModule("kernel32.dll") &&
+                         !registry.hasModule("kernelbase.dll"),
+                     "thread API registration failure rolls back thunk mapping and modules");
+        for (std::size_t i = 0U; i < kThreadWin32Api64Count; ++i) {
+            ok &= expect(!dispatcher.hasHandler(
+                             failureThunk + static_cast<std::uint64_t>(i) * 16U),
+                         "thread API registration failure removes every dispatcher handler");
+        }
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
