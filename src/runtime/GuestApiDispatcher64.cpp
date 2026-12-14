@@ -22,7 +22,8 @@ cpu::ExecutionResult64 failure(cpu::CpuState64 state,
 
 bool GuestApiDispatcher64::registerHandler(
     std::uint64_t guestAddress, GuestApiHandler64 handler) {
-    if (guestAddress == 0U || !handler) {
+    if (guestAddress == 0U || !handler ||
+        yieldHandlers_.contains(guestAddress)) {
         return false;
     }
     return handlers_.emplace(guestAddress, std::move(handler)).second;
