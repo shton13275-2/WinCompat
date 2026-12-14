@@ -576,7 +576,7 @@ int main() {
             module.imageBase = 0x0000000100000000ULL +
                 static_cast<std::uint64_t>(index) * 0x10000U;
             module.imageSize = 0x4000U;
-            existingModules.push_back(std::move(module));
+            existingModules.push_back(module);
         }
         runtime::GuestPebLoaderLists64 capacityPebLists;
         std::string capacityError;
