@@ -254,14 +254,28 @@ int main() {
                  "binds the EXE IAT to the runtime-owned core API thunk");
     const auto step = process.runNextQuantum(32U);
     ok &= expect(step.ranPrimary &&
-                     step.primary.state == runtime::GuestProcessExecutionState64::completed,
-                 "runs the primary EXE entry point through the process coordinator");
+                     step.primary.state == runtime::GuestProcessExecutionState64::completed &&
+                     process.state() == runtime::GuestProcessRuntimeState64::completed,
+                 "runs the primary EXE entry point and records process completion");
+    const auto mainImageBase = process.bootstrap().image.imageBase;
     const auto shutdown = process.shutdown();
-    if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
+    if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\\n';
     ok &= expect(shutdown.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
                      memory.mappedBytes() == 0U &&
                      process.apiRegistry().moduleCount() == 0U,
                  "detaches and releases the complete x64 process and its API mappings");
+    std::uint64_t staleMainHandle = 0U;
+    std::uint32_t staleMainError = 0U;
+    std::string staleMainPath;
+    ok &= expect(!process.moduleManager().getModuleHandle(
+                         "", staleMainHandle, staleMainError) &&
+                     staleMainHandle == 0U &&
+                     staleMainError == runtime::kErrorModuleNotFound64 &&
+                     !process.moduleManager().getModuleFileName(
+                         mainImageBase, staleMainPath, staleMainError) &&
+                     staleMainPath.empty() &&
+                     staleMainError == runtime::kErrorModuleNotFound64,
+                 "invalidates main executable lookup by name and stale HMODULE after process teardown");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
