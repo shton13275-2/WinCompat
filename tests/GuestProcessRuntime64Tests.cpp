@@ -259,6 +259,52 @@ int main() {
                      "releases an initialized API-only runtime without requiring a guest process");
     }
 
+    {
+        // A PE32+ image with no import directory must be independently
+        // loadable and able to return through the normal process exit path.
+        auto minimalImage = makeExe();
+        write32(minimalImage, kOptionalOffset + 112U + 8U, 0U);
+        write32(minimalImage, kOptionalOffset + 112U + 12U, 0U);
+        minimalImage[0x200U] = 0xC3U; // ret to the bootstrap exit thunk
+        for (std::size_t i = 0x201U; i < 0x20AU; ++i) {
+            minimalImage[i] = 0U;
+        }
+
+        cpu::Memory64 minimalMemory(0x400000U);
+        runtime::VirtualFileSystem minimalFs(1024U);
+        runtime::GuestProcessRuntime64 minimalProcess(minimalMemory, minimalFs);
+        const bool initialized = minimalProcess.initialize();
+        const auto minimalLoad = initialized
+            ? minimalProcess.loadProcess(minimalImage, "C:/app/minimal.exe")
+            : runtime::GuestProcessRuntimeLoadResult64{};
+        const auto loaderLists = minimalProcess.bootstrap().pebLoaderLists;
+        ok &= expect(initialized && minimalLoad.success &&
+                         minimalProcess.state() == runtime::GuestProcessRuntimeState64::running &&
+                         loaderLists != nullptr && loaderLists->size() == 1U &&
+                         minimalProcess.moduleManager().loadedModuleCount() == 1U,
+                     "loads a standalone PE32+ executable without importing or loading a DLL");
+        const auto minimalStep = minimalLoad.success
+            ? minimalProcess.runNextQuantum(8U)
+            : runtime::GuestProcessCoordinatorStep64{};
+        ok &= expect(minimalStep.ranPrimary &&
+                         minimalStep.primary.state == runtime::GuestProcessExecutionState64::completed &&
+                         minimalStep.primary.exitCode == 0U &&
+                         minimalProcess.state() == runtime::GuestProcessRuntimeState64::completed,
+                     "runs a DLL-free executable entry point through the normal process exit path");
+        const auto minimalImageBase = minimalProcess.bootstrap().image.imageBase;
+        const auto minimalLoaderData = minimalProcess.bootstrap().loaderDataBase;
+        const auto minimalShutdown = minimalProcess.shutdown();
+        ok &= expect(minimalShutdown.success &&
+                         minimalProcess.state() == runtime::GuestProcessRuntimeState64::released &&
+                         minimalMemory.mappedBytes() == 0U &&
+                         minimalProcess.apiRegistry().moduleCount() == 0U &&
+                         minimalProcess.moduleManager().loadedModuleCount() == 0U &&
+                         minimalImageBase != 0U && minimalLoaderData != 0U &&
+                         !minimalMemory.canRead(minimalImageBase, 1U) &&
+                         !minimalMemory.canRead(minimalLoaderData, 1U),
+                     "releases all image, loader, stack, and API mappings after standalone EXE exit");
+    }
+
     const auto image = makeExe();
     auto dependencyDll = makeDllWithEntryPoint();
     // Give the dependency a distinct preferred image base; the fixture DLLs
