@@ -188,11 +188,16 @@ std::vector<std::uint8_t> makeExe() {
         b[0x392U + i] = static_cast<std::uint8_t>(functionName[i]);
     b[0x392U + functionName.size()] = 0U;
 
-    // CALL qword ptr [RIP+0x15A] addresses the IAT slot at RVA 0x1160.
-    b[0x200U] = 0xFFU;
-    b[0x201U] = 0x15U;
-    write32(b, 0x202U, 0x15AU);
-    b[0x206U] = 0xC3U;
+    // Execute XORPS in the real PE entry path, then call the imported
+    // DLL export through the IAT and return.
+    b[0x200U] = 0x0FU;
+    b[0x201U] = 0x57U;
+    b[0x202U] = 0xC0U; // xorps xmm0, xmm0
+    // CALL qword ptr [RIP+0x157] addresses the IAT slot at RVA 0x1160.
+    b[0x203U] = 0xFFU;
+    b[0x204U] = 0x15U;
+    write32(b, 0x205U, 0x157U);
+    b[0x209U] = 0xC3U;
     return b;
 }
 bool expect(bool value, const char* message) {
@@ -458,10 +463,12 @@ int main() {
     ok &= expect(loaderLists != nullptr && loaderLists->size() == 3U,
                  "publishes the EXE and both imported DLLs in the PEB loader list");
     const auto step = process.runNextQuantum(32U);
+    std::array<std::uint8_t, 16U> zeroXmm{};
     ok &= expect(step.ranPrimary &&
                      step.primary.state == runtime::GuestProcessExecutionState64::completed &&
+                     step.primary.execution.state.xmmRegisters[0U] == zeroXmm &&
                      process.state() == runtime::GuestProcessRuntimeState64::completed,
-                 "runs the primary EXE entry point and records process completion");
+                 "loads a PE32+ EXE, executes SSE and its imported DLL call, then completes");
     const auto mainImageBase = process.bootstrap().image.imageBase;
     const auto loaderDataBase = process.bootstrap().loaderDataBase;
     const auto shutdown = process.shutdown();
