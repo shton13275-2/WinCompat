@@ -68,14 +68,16 @@ bool writeModulePath(Memory64& memory, std::uint64_t buffer,
  }
  std::vector<std::uint8_t> bytes;
  std::size_t copied=0U;
+ std::size_t pathLength=0U;
  try {
   if(wide) {
    std::u16string converted;
    if(!utf8ToUtf16(path,converted)||converted.size()>32767U) {
     error=kErrorInvalidParameter64;return false;
    }
+   pathLength=converted.size();
    copied=static_cast<std::size_t>(
-       std::min<std::uint64_t>(converted.size(),capacity-1U));
+       std::min<std::uint64_t>(pathLength,capacity-1U));
    bytes.reserve((copied+1U)*2U);
    for(std::size_t i=0;i<copied;++i) {
     const auto unit=static_cast<std::uint16_t>(converted[i]);
@@ -84,8 +86,9 @@ bool writeModulePath(Memory64& memory, std::uint64_t buffer,
    }
    bytes.push_back(0U);bytes.push_back(0U);
   } else {
+   pathLength=path.size();
    copied=static_cast<std::size_t>(
-       std::min<std::uint64_t>(path.size(),capacity-1U));
+       std::min<std::uint64_t>(pathLength,capacity-1U));
    bytes.reserve(copied+1U);
    for(std::size_t i=0;i<copied;++i) {
     const auto c=static_cast<unsigned char>(path[i]);
@@ -96,7 +99,6 @@ bool writeModulePath(Memory64& memory, std::uint64_t buffer,
   }
  } catch(...) {error=kErrorInvalidParameter64;return false;}
  if(!memory.writeBytes(buffer,bytes)) {error=kErrorInvalidParameter64;return false;}
- const auto pathLength=wide?([&](){std::u16string v;return utf8ToUtf16(path,v)?v.size():0U;}()):path.size();
  const bool truncated=copied<pathLength;
  returned=truncated?capacity:static_cast<std::uint64_t>(copied);
  if(truncated) error=kErrorInsufficientBuffer64;
