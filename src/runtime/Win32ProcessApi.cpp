@@ -798,7 +798,9 @@ Win32ApiInstallResult registerProcessWin32Apis(
         }
         setEax(state, 1U);
         state.registers[static_cast<std::size_t>(Register32::edx)] = exitCode;
-        state.eip = kGuestApiProcessExitAddress;
+        if (processManager.terminationRequested()) {
+            state.eip = kGuestApiProcessExitAddress;
+        }
         return true;
     };
 

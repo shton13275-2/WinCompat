@@ -98,9 +98,11 @@ int main() {
     VirtualFileSystem fileSystem(1024U * 1024U);
     std::uint32_t launcherCalls = 0U;
     bool launcherShouldFail = false;
+    bool childTerminationCalled = false;
+    std::uint32_t childTerminationExitCode = 0U;
     runtime::GuestChildProcessRequest32 lastChildRequest{};
     processes.setChildProcessLauncher(
-        [&launcherCalls, &launcherShouldFail, &lastChildRequest](
+        [&launcherCalls, &launcherShouldFail, &childTerminationCalled,\n         &childTerminationExitCode, &lastChildRequest](
             const runtime::GuestChildProcessRequest32& request,
             Memory32&,
             runtime::GuestChildProcessOperations32& operations,
@@ -119,8 +121,10 @@ int main() {
                 waitError = 0U;
                 return true;
             };
-            operations.terminate = [](
-                std::uint32_t, std::uint32_t& terminateError) {
+            operations.terminate = [&childTerminationCalled, &childTerminationExitCode](
+                std::uint32_t exitCode, std::uint32_t& terminateError) {
+                childTerminationCalled = true;
+                childTerminationExitCode = exitCode;
                 terminateError = 0U;
                 return true;
             };
@@ -205,6 +209,16 @@ int main() {
                      childProcessHandle != 0U && childThreadHandle != 0U &&
                      childProcessId == 5001U && childThreadId == 6001U,
                  "CreateProcessA dispatches to the configured launcher and writes PROCESS_INFORMATION");
+
+    constexpr std::uint32_t kChildExitCode = 0x1234ABCDU;
+    state = invoke(memory, stack, dispatcher, terminateProcess,
+                   {childProcessHandle, kChildExitCode});
+    ok &= expect(reg(state, Register32::eax) == 1U &&
+                     state.eip != runtime::kGuestApiProcessExitAddress &&
+                     !processes.terminationRequested() &&
+                     childTerminationCalled &&
+                     childTerminationExitCode == kChildExitCode,
+                 "TerminateProcess ends a child without terminating the parent guest");
 
     state = invoke(
         memory, stack, dispatcher, createProcessW,
