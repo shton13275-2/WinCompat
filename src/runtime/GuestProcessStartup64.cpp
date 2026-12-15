@@ -158,51 +158,55 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         }
     };
 
-    std::vector<GuestLoadedModuleInfo64> initializedDlls;
-    try {
-        initializedDlls.reserve(dependencyFirstDlls.size());
-    } catch (...) {
-        releaseStorage();
-        return fail({}, "Could not allocate DLL rollback metadata");
-    }
-    std::vector<GuestTlsCallback64> initializedTlsCallbacks;
-    const auto rollbackInitializedDlls = [&]() {
-        for (auto module = initializedDlls.rbegin();
-             module != initializedDlls.rend(); ++module) {
-            static_cast<void>(executeGuestDllMain64(
-                memory, bootstrap.tebBase, *module, codeRegions, dispatcher,
-                invocationStackBase, invocationStackSize,
-                invocationExitAddress, instructionLimit, 0U));
-        }
-        initializedDlls.clear();
-        for (auto callback = initializedTlsCallbacks.rbegin();
-             callback != initializedTlsCallbacks.rend(); ++callback) {
-            static_cast<void>(executeGuestTlsCallbacks64(
-                memory, bootstrap.tebBase,
-                std::span<const GuestTlsCallback64>(&*callback, 1U),
-                codeRegions, dispatcher, invocationStackBase,
-                invocationStackSize, invocationExitAddress,
-                instructionLimit, 0U));
-        }
-        initializedTlsCallbacks.clear();
+    struct AttachNotification {
+        bool isDllMain{false};
+        GuestLoadedModuleInfo64 dll;
+        GuestTlsCallback64 tlsCallback;
     };
-
-    try {
-        std::size_t callbackCapacity = 0U;
-        for (const auto& module : layouts) {
-            if (module.tlsDirectory.callbackRvas.size() >
-                std::numeric_limits<std::size_t>::max() - callbackCapacity) {
-                releaseStorage();
-                return fail(module.baseName,
-                    "TLS callback rollback metadata size overflows");
-            }
-            callbackCapacity += module.tlsDirectory.callbackRvas.size();
+    std::vector<AttachNotification> completedNotifications;
+    std::size_t callbackCapacity = 0U;
+    for (const auto& module : layouts) {
+        if (module.tlsDirectory.callbackRvas.size() >
+            std::numeric_limits<std::size_t>::max() - callbackCapacity) {
+            releaseStorage();
+            return fail(module.baseName,
+                "TLS callback rollback metadata size overflows");
         }
-        initializedTlsCallbacks.reserve(callbackCapacity);
+        callbackCapacity += module.tlsDirectory.callbackRvas.size();
+    }
+    if (dependencyFirstDlls.size() >
+        std::numeric_limits<std::size_t>::max() - callbackCapacity) {
+        releaseStorage();
+        return fail({}, "DLL rollback metadata size overflows");
+    }
+    try {
+        completedNotifications.reserve(
+            callbackCapacity + dependencyFirstDlls.size());
     } catch (...) {
         releaseStorage();
-        return fail({}, "Could not allocate TLS callback rollback metadata");
+        return fail({}, "Could not allocate process attach rollback metadata");
     }
+    const auto rollbackAttachNotifications = [&]() {
+        for (auto notification = completedNotifications.rbegin();
+             notification != completedNotifications.rend(); ++notification) {
+            if (notification->isDllMain) {
+                static_cast<void>(executeGuestDllMain64(
+                    memory, bootstrap.tebBase, notification->dll,
+                    codeRegions, dispatcher, invocationStackBase,
+                    invocationStackSize, invocationExitAddress,
+                    instructionLimit, 0U));
+            } else {
+                static_cast<void>(executeGuestTlsCallbacks64(
+                    memory, bootstrap.tebBase,
+                    std::span<const GuestTlsCallback64>(
+                        &notification->tlsCallback, 1U),
+                    codeRegions, dispatcher, invocationStackBase,
+                    invocationStackSize, invocationExitAddress,
+                    instructionLimit, 0U));
+            }
+        }
+        completedNotifications.clear();
+    };
 
     auto tls = initializeGuestTlsForThread64(
         memory, bootstrap.tebBase, storage.vectorBase, layouts,
@@ -226,12 +230,13 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
                 invocationStackBase, invocationStackSize,
                 invocationExitAddress, instructionLimit);
             result.callbacksExecuted += callbackResult.callbacksExecuted;
-            initializedTlsCallbacks.insert(
-                initializedTlsCallbacks.end(), callbacks.begin(),
-                callbacks.begin() + static_cast<std::ptrdiff_t>(
-                    callbackResult.callbacksExecuted));
+            for (std::size_t index = 0U;
+                 index < callbackResult.callbacksExecuted; ++index) {
+                completedNotifications.push_back(
+                    AttachNotification{false, {}, callbacks[index]});
+            }
             if (!callbackResult.success) {
-                rollbackInitializedDlls();
+                rollbackAttachNotifications();
                 releaseStorage();
                 return fail(callbackResult.failedModule,
                     callbackResult.error.empty()
@@ -244,13 +249,14 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
             invocationStackBase, invocationStackSize,
             invocationExitAddress, instructionLimit);
         if (!entry.success) {
-            rollbackInitializedDlls();
+            rollbackAttachNotifications();
             releaseStorage();
             return fail(entry.failedModule.empty()
                     ? dll.baseName : entry.failedModule,
                 entry.error.empty() ? "A DLL DllMain failed" : entry.error);
         }
-        initializedDlls.push_back(dll);
+        completedNotifications.push_back(
+            AttachNotification{true, dll, {}});
         ++result.dllsInitialized;
     }
 
@@ -266,12 +272,13 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
             dispatcher, invocationStackBase, invocationStackSize,
             invocationExitAddress, instructionLimit);
         result.callbacksExecuted += callbackResult.callbacksExecuted;
-        initializedTlsCallbacks.insert(
-            initializedTlsCallbacks.end(), executableCallbacks.begin(),
-            executableCallbacks.begin() + static_cast<std::ptrdiff_t>(
-                callbackResult.callbacksExecuted));
+        for (std::size_t index = 0U;
+             index < callbackResult.callbacksExecuted; ++index) {
+            completedNotifications.push_back(
+                AttachNotification{false, {}, executableCallbacks[index]});
+        }
         if (!callbackResult.success) {
-            rollbackInitializedDlls();
+            rollbackAttachNotifications();
             releaseStorage();
             return fail(callbackResult.failedModule.empty()
                     ? executable.baseName : callbackResult.failedModule,
@@ -292,7 +299,7 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         }
         result.tlsBlockBases = tls.blockBases;
     } catch (...) {
-        rollbackInitializedDlls();
+        rollbackAttachNotifications();
         releaseStorage();
         return fail({}, "Could not retain process TLS ownership metadata");
     }
