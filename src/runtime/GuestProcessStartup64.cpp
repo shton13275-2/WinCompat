@@ -167,6 +167,14 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
     }
     std::vector<GuestTlsCallback64> initializedTlsCallbacks;
     const auto rollbackInitializedDlls = [&]() {
+        for (auto module = initializedDlls.rbegin();
+             module != initializedDlls.rend(); ++module) {
+            static_cast<void>(executeGuestDllMain64(
+                memory, bootstrap.tebBase, *module, codeRegions, dispatcher,
+                invocationStackBase, invocationStackSize,
+                invocationExitAddress, instructionLimit, 0U));
+        }
+        initializedDlls.clear();
         for (auto callback = initializedTlsCallbacks.rbegin();
              callback != initializedTlsCallbacks.rend(); ++callback) {
             static_cast<void>(executeGuestTlsCallbacks64(
@@ -177,14 +185,6 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
                 instructionLimit, 0U));
         }
         initializedTlsCallbacks.clear();
-        for (auto module = initializedDlls.rbegin();
-             module != initializedDlls.rend(); ++module) {
-            static_cast<void>(executeGuestDllMain64(
-                memory, bootstrap.tebBase, *module, codeRegions, dispatcher,
-                invocationStackBase, invocationStackSize,
-                invocationExitAddress, instructionLimit, 0U));
-        }
-        initializedDlls.clear();
     };
 
     auto tls = initializeGuestTlsForThread64(
