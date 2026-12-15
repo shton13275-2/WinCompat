@@ -259,6 +259,7 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
             state_ = GuestProcessRuntimeState64::shuttingDown;
             return result;
         }
+        moduleManager_.clearMainExecutable();
         result.success = true;
         result.state = GuestProcessLifecycleState64::released;
         state_ = GuestProcessRuntimeState64::released;
