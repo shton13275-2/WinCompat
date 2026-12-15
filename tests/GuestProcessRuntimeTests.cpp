@@ -75,6 +75,36 @@ int main() {
     firstOptions.processId = 4242U;
     firstOptions.primaryThreadId = 77U;
     firstOptions.firstApiThunkBase = 0x6F000000U;
+    bool childLauncherCalled = false;
+    firstOptions.childProcessLauncher =
+        [&childLauncherCalled](
+            const wincompat::runtime::GuestChildProcessRequest32&,
+            Memory32&,
+            wincompat::runtime::GuestChildProcessOperations32& operations,
+            std::uint32_t& error) {
+            childLauncherCalled = true;
+            error = 0U;
+            operations.processId = 4243U;
+            operations.threadId = 4244U;
+            operations.wait = [](
+                bool, std::uint32_t, bool& signaled, std::uint32_t& waitError) {
+                signaled = false; waitError = 0U; return true;
+            };
+            operations.terminate = [](
+                std::uint32_t, std::uint32_t& terminateError) {
+                terminateError = 0U; return true;
+            };
+            operations.processExitCode = [](
+                std::uint32_t& exitCode, std::uint32_t& exitError) {
+                exitCode = wincompat::runtime::kProcessStillActive;
+                exitError = 0U; return true;
+            };
+            operations.threadExitCode = [](
+                std::uint32_t& exitCode, std::uint32_t& exitError) {
+                exitCode = 0U; exitError = 0U; return true;
+            };
+            return true;
+        };
     GuestProcessRuntime32 firstRuntime(
         firstMemory, firstStack, firstFileSystem,
         std::span<const GuestCodeRegion32>(&firstCodeRegion, 1U),
@@ -95,6 +125,27 @@ int main() {
     ok &= expect(firstRuntime.environment().processId() == 4242U &&
                      firstRuntime.environment().threadId() == 77U,
                  "initializes the process and primary-thread identity");
+
+    ok &= expect(firstMemory.map(0x50000U, 16U,
+                                  MemoryPermissions{true, true, false}),
+                 "maps child PROCESS_INFORMATION output");
+    wincompat::runtime::GuestChildProcessRequest32 childRequest{};
+    childRequest.applicationName = "child.exe";
+    childRequest.processInformationAddress = 0x50000U;
+    std::uint32_t childError = 0U;
+    ok &= expect(firstRuntime.processManager().launchChild(
+                     childRequest, firstMemory, childError) &&
+                     childLauncherCalled && childError == 0U,
+                 "routes child process creation through runtime options");
+    std::uint32_t childProcessHandle = 0U, childThreadHandle = 0U;
+    std::uint32_t childProcessId = 0U, childThreadId = 0U;
+    ok &= expect(firstMemory.read32(0x50000U, childProcessHandle) &&
+                     firstMemory.read32(0x50004U, childThreadHandle) &&
+                     firstMemory.read32(0x50008U, childProcessId) &&
+                     firstMemory.read32(0x5000CU, childThreadId) &&
+                     childProcessHandle != 0U && childThreadHandle != 0U &&
+                     childProcessId == 4243U && childThreadId == 4244U,
+                 "writes child process and thread information to guest memory");
 
     constexpr std::array<std::string_view, 19> representativeApis{
         "GetLastError", "VirtualAlloc", "CreateEventA",
