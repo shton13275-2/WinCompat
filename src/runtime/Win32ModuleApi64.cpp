@@ -1,5 +1,6 @@
 #include "wincompat/runtime/Win32ModuleApi64.hpp"
 #include "wincompat/pe/PEImage.hpp"
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <new>
@@ -119,7 +120,7 @@ Win32ApiInstallResult64 registerModuleWin32Apis64(ApiRegistry& registry,
   if(!had32)static_cast<void>(registry.unregisterModuleIfEmpty("kernel32.dll"));
   if(!hadbase)static_cast<void>(registry.unregisterModuleIfEmpty("kernelbase.dll"));
   static_cast<void>(memory.unmap(base,static_cast<std::size_t>(bytes)));guard.active=false;};
- try{for(std::size_t i=0;i<3;++i){auto a=base+i*stride;
+ try{for(std::size_t i=0;i<5;++i){auto a=base+i*stride;
   d[i]=dispatcher.registerHandler(a,handlers[i]);if(!d[i])throw 0;
   k[i]=registry.registerFunction("kernel32.dll",names[i],a);if(!k[i])throw 0;
   kb[i]=registry.registerFunction("kernelbase.dll",names[i],a);if(!kb[i])throw 0;}}
