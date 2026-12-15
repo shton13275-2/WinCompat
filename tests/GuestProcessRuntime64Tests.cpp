@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestProcessRuntime64.hpp"
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
+#include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -23,6 +24,74 @@ void write32(std::vector<std::uint8_t>& b, std::size_t o, std::uint32_t v) {
 void write64(std::vector<std::uint8_t>& b, std::size_t o, std::uint64_t v) {
     for (unsigned i = 0; i < 8U; ++i) b[o + i] = static_cast<std::uint8_t>(v >> (i * 8U));
 }
+
+std::vector<std::uint8_t> makeDll() {
+    constexpr std::uint64_t imageBase = 0x0000000180000000ULL;
+    const std::size_t dataSection = kSectionOffset + 40U;
+    std::vector<std::uint8_t> b(0x600U, 0U);
+    b[0] = 'M'; b[1] = 'Z';
+    write32(b, 0x3CU, static_cast<std::uint32_t>(kPeOffset));
+    b[kPeOffset] = 'P'; b[kPeOffset + 1U] = 'E';
+    write16(b, kPeOffset + 4U, 0x8664U);
+    write16(b, kPeOffset + 6U, 2U);
+    write16(b, kPeOffset + 20U, 0xF0U);
+    write16(b, kPeOffset + 22U, 0x2022U);
+    write16(b, kOptionalOffset, 0x020BU);
+    write64(b, kOptionalOffset + 24U, imageBase);
+    write32(b, kOptionalOffset + 32U, 0x1000U);
+    write32(b, kOptionalOffset + 36U, 0x0200U);
+    write32(b, kOptionalOffset + 56U, 0x3000U);
+    write32(b, kOptionalOffset + 60U, 0x0200U);
+    write32(b, kOptionalOffset + 108U, 16U);
+    write32(b, kOptionalOffset + 112U, 0x2000U);
+    write32(b, kOptionalOffset + 116U, 0x100U);
+    const std::string textName = ".text";
+    for (std::size_t i = 0U; i < textName.size(); ++i)
+        b[kSectionOffset + i] = static_cast<std::uint8_t>(textName[i]);
+    write32(b, kSectionOffset + 8U, 0x0200U);
+    write32(b, kSectionOffset + 12U, 0x1000U);
+    write32(b, kSectionOffset + 16U, 0x0200U);
+    write32(b, kSectionOffset + 20U, 0x0200U);
+    write32(b, kSectionOffset + 36U, 0x60000020U);
+    const std::string dataName = ".rdata";
+    for (std::size_t i = 0U; i < dataName.size(); ++i)
+        b[dataSection + i] = static_cast<std::uint8_t>(dataName[i]);
+    write32(b, dataSection + 8U, 0x0200U);
+    write32(b, dataSection + 12U, 0x2000U);
+    write32(b, dataSection + 16U, 0x0200U);
+    write32(b, dataSection + 20U, 0x0400U);
+    write32(b, dataSection + 36U, 0x40000040U);
+    // One named code export, GetTickCount64, at RVA 0x1000.
+    write32(b, 0x40CU, 0x2080U);
+    write32(b, 0x410U, 1U);
+    write32(b, 0x414U, 1U);
+    write32(b, 0x418U, 1U);
+    write32(b, 0x41CU, 0x2040U);
+    write32(b, 0x420U, 0x2044U);
+    write32(b, 0x424U, 0x2048U);
+    write32(b, 0x440U, 0x1000U);
+    write32(b, 0x444U, 0x2090U);
+    write16(b, 0x448U, 0U);
+    const std::string moduleName = "sample.dll";
+    for (std::size_t i = 0U; i < moduleName.size(); ++i)
+        b[0x480U + i] = static_cast<std::uint8_t>(moduleName[i]);
+    const std::string exportName = "GetTickCount64";
+    for (std::size_t i = 0U; i < exportName.size(); ++i)
+        b[0x490U + i] = static_cast<std::uint8_t>(exportName[i]);
+    b[0x200U] = 0xC3U;
+    return b;
+}
+bool putFile(wincompat::runtime::VirtualFileSystem& fs, const std::string& path,
+             const std::vector<std::uint8_t>& bytes) {
+    std::uint32_t handle = 0U, error = 0U, written = 0U;
+    if (!fs.createFile(path, wincompat::runtime::kGenericWrite, wincompat::runtime::kCreateAlways,
+                       handle, error)) return false;
+    const bool writeOk = fs.writeFile(handle, bytes, written, error) &&
+        written == bytes.size();
+    std::uint32_t closeError = 0U;
+    return fs.closeHandle(handle, closeError) && writeOk;
+}
+
 std::vector<std::uint8_t> makeExe() {
     std::vector<std::uint8_t> b(0x400U, 0U);
     b[0] = 'M'; b[1] = 'Z';
@@ -48,7 +117,7 @@ std::vector<std::uint8_t> makeExe() {
     write32(b, kSectionOffset + 16U, 0x0200U);
     write32(b, kSectionOffset + 20U, 0x0200U);
     write32(b, kSectionOffset + 36U, 0x60000020U);
-    // Import GetTickCount64 from the built-in kernel32 API surface.
+    // Import GetTickCount64 from a guest DLL that is loaded with this EXE.
     write32(b, kOptionalOffset + 112U + 8U, 0x1100U);
     write32(b, kOptionalOffset + 112U + 12U, 40U);
     write32(b, 0x300U, 0x1140U);
@@ -58,7 +127,7 @@ std::vector<std::uint8_t> makeExe() {
     write64(b, 0x348U, 0U);
     write64(b, 0x360U, 0x1190U);
     write64(b, 0x368U, 0U);
-    const std::string moduleName = "kernel32.dll";
+    const std::string moduleName = "sample.dll";
     for (std::size_t i = 0U; i < moduleName.size(); ++i)
         b[0x380U + i] = static_cast<std::uint8_t>(moduleName[i]);
     b[0x380U + moduleName.size()] = 0U;
@@ -104,6 +173,9 @@ int main() {
     }
 
     const auto image = makeExe();
+    const auto dll = makeDll();
+    ok &= expect(putFile(fileSystem, "C:/app/sample.dll", dll),
+                 "places the imported PE32+ DLL in the process virtual filesystem");
     const auto loaded = process.loadProcess(image, "C:/app/sample.exe");
     ok &= expect(loaded.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::running &&
@@ -246,24 +318,51 @@ int main() {
     std::uint64_t importedThunk = 0U;
     pe::ImportedSymbol importedTickCount{};
     importedTickCount.name = "GetTickCount64";
-    const auto tickResolution = process.apiRegistry().resolve(
-        "kernel32.dll", importedTickCount);
-    ok &= expect(memory.read64(0x0000000140001160ULL, importedThunk) &&
-                     importedThunk == tickResolution.guestAddress &&
-                     process.dispatcher().hasHandler(importedThunk),
-                 "binds the EXE IAT to the runtime-owned core API thunk");
+    const auto dllResolution = process.apiRegistry().resolve(
+        "sample.dll", importedTickCount);
+    std::uint64_t dllHandle = 0U;
+    std::uint32_t moduleError = 0U;
+    std::string dllPath;
+    std::uint64_t exportedAddress = 0U;
+    ok &= expect(dllResolution.status == runtime::ApiLookupStatus::found,
+                 "registers the imported DLL export namespace");
+    const bool dllHandleFound = process.moduleManager().getModuleHandle(
+        "sample.dll", dllHandle, moduleError);
+    ok &= expect(dllHandleFound, "publishes the imported DLL by module name");
+    const bool dllPathFound = dllHandleFound &&
+        process.moduleManager().getModuleFileName(dllHandle, dllPath, moduleError);
+    ok &= expect(dllPathFound && dllPath == "c:/app/sample.dll",
+                 "returns the loaded DLL path for its HMODULE");
+    const bool exportFound = dllHandleFound &&
+        process.moduleManager().getProcAddress(
+            dllHandle, importedTickCount, exportedAddress, moduleError);
+    ok &= expect(exportFound && exportedAddress == dllHandle + 0x1000U,
+                 "resolves the named DLL export to its mapped code address");
+    const bool iatRead = memory.read64(
+        0x0000000140001160ULL, importedThunk);
+    ok &= expect(iatRead && importedThunk == exportedAddress,
+                 "binds the EXE IAT to the guest DLL export");
+    ok &= expect(iatRead && memory.canExecute(importedThunk, 1U),
+                 "maps the imported DLL export as executable guest code");
+    const auto loaderLists = process.bootstrap().pebLoaderLists;
+    ok &= expect(loaderLists != nullptr && loaderLists->size() == 2U,
+                 "publishes the EXE and imported DLL in the PEB loader list");
     const auto step = process.runNextQuantum(32U);
     ok &= expect(step.ranPrimary &&
                      step.primary.state == runtime::GuestProcessExecutionState64::completed &&
                      process.state() == runtime::GuestProcessRuntimeState64::completed,
                  "runs the primary EXE entry point and records process completion");
     const auto mainImageBase = process.bootstrap().image.imageBase;
+    const auto loaderDataBase = process.bootstrap().loaderDataBase;
     const auto shutdown = process.shutdown();
     if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
     ok &= expect(shutdown.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
                      memory.mappedBytes() == 0U &&
-                     process.apiRegistry().moduleCount() == 0U,
+                     process.apiRegistry().moduleCount() == 0U &&
+                     process.moduleManager().loadedModuleCount() == 0U &&
+                     loaderDataBase != 0U &&
+                     !memory.canRead(loaderDataBase, 1U),
                  "detaches and releases the complete x64 process and its API mappings");
     std::uint64_t staleMainHandle = 0U;
     std::uint32_t staleMainError = 0U;
