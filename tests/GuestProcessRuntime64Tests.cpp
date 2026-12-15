@@ -183,6 +183,10 @@ int main() {
     cpu::Memory64 memory(0x800000U);
     runtime::VirtualFileSystem fileSystem(1024U * 1024U);
     runtime::GuestProcessRuntime64 process(memory, fileSystem);
+    const bool observerThunkMapped = memory.map(
+        kDllMainObserverThunk, 0x1000U, {true, false, true});
+    ok &= expect(observerThunkMapped,
+                 "maps the guest DLL notification observer thunk");
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
     std::vector<DllNotification> dllNotifications;
     ok &= expect(process.dispatcher().registerHandler(
@@ -405,7 +409,11 @@ int main() {
     const auto loaderDataBase = process.bootstrap().loaderDataBase;
     const auto shutdown = process.shutdown();
     if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
-    ok &= expect(shutdown.success &&
+    const bool observerThunkUnmapped = memory.unmap(
+        kDllMainObserverThunk, 0x1000U);
+    ok &= expect(observerThunkUnmapped,
+                 "releases the test-owned DLL notification observer mapping");
+    ok &= expect(shutdown.success && observerThunkUnmapped &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
                      memory.mappedBytes() == 0U &&
                      process.apiRegistry().moduleCount() == 0U &&
