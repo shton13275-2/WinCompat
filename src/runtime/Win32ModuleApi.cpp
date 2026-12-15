@@ -78,6 +78,87 @@ bool readGuestAnsiString(const Memory32& memory,
     return false;
 }
 
+
+bool readGuestWideString(const Memory32& memory,
+                         std::uint32_t address,
+                         std::string& value) {
+    value.clear();
+    if (address == 0U) {
+        return false;
+    }
+    try {
+        for (std::uint32_t index = 0U; index < kMaximumAnsiStringLength; ++index) {
+            const auto current = static_cast<std::uint64_t>(address) +
+                static_cast<std::uint64_t>(index) * 2ULL;
+            if (current + 1ULL > std::numeric_limits<std::uint32_t>::max()) {
+                value.clear();
+                return false;
+            }
+            std::uint8_t low = 0U;
+            std::uint8_t high = 0U;
+            if (!memory.read8(static_cast<std::uint32_t>(current), low) ||
+                !memory.read8(static_cast<std::uint32_t>(current + 1ULL), high)) {
+                value.clear();
+                return false;
+            }
+            const auto unit = static_cast<std::uint16_t>(
+                static_cast<std::uint16_t>(low) |
+                (static_cast<std::uint16_t>(high) << 8U));
+            if (unit == 0U) {
+                return !value.empty();
+            }
+            std::uint32_t point = unit;
+            if (unit >= 0xD800U && unit <= 0xDBFFU) {
+                if (index + 1U >= kMaximumAnsiStringLength) {
+                    value.clear();
+                    return false;
+                }
+                std::uint8_t nextLow = 0U;
+                std::uint8_t nextHigh = 0U;
+                if (!memory.read8(static_cast<std::uint32_t>(current + 2ULL), nextLow) ||
+                    !memory.read8(static_cast<std::uint32_t>(current + 3ULL), nextHigh)) {
+                    value.clear();
+                    return false;
+                }
+                const auto next = static_cast<std::uint16_t>(
+                    static_cast<std::uint16_t>(nextLow) |
+                    (static_cast<std::uint16_t>(nextHigh) << 8U));
+                if (next < 0xDC00U || next > 0xDFFFU) {
+                    value.clear();
+                    return false;
+                }
+                point = 0x10000U +
+                    ((static_cast<std::uint32_t>(unit) - 0xD800U) << 10U) +
+                    (static_cast<std::uint32_t>(next) - 0xDC00U);
+                ++index;
+            } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+                value.clear();
+                return false;
+            }
+            if (point <= 0x7FU) {
+                value.push_back(static_cast<char>(point));
+            } else if (point <= 0x7FFU) {
+                value.push_back(static_cast<char>(0xC0U | (point >> 6U)));
+                value.push_back(static_cast<char>(0x80U | (point & 0x3FU)));
+            } else if (point <= 0xFFFFU) {
+                value.push_back(static_cast<char>(0xE0U | (point >> 12U)));
+                value.push_back(static_cast<char>(0x80U | ((point >> 6U) & 0x3FU)));
+                value.push_back(static_cast<char>(0x80U | (point & 0x3FU)));
+            } else {
+                value.push_back(static_cast<char>(0xF0U | (point >> 18U)));
+                value.push_back(static_cast<char>(0x80U | ((point >> 12U) & 0x3FU)));
+                value.push_back(static_cast<char>(0x80U | ((point >> 6U) & 0x3FU)));
+                value.push_back(static_cast<char>(0x80U | (point & 0x3FU)));
+            }
+        }
+    } catch (...) {
+        value.clear();
+        return false;
+    }
+    value.clear();
+    return false;
+}
+
 struct Definition {
     const char* name;
     std::uint32_t cleanup;
@@ -502,6 +583,9 @@ bool GuestModuleManager::freeLibrary(
         return false;
     }
 
+    if (target->pinned) {
+        return true;
+    }
     --target->referenceCount;
     std::vector<std::string> unloadOrder;
     try {
@@ -1156,6 +1240,46 @@ bool GuestModuleManager::getModuleHandle(
     return false;
 }
 
+bool GuestModuleManager::getModuleHandleEx(
+    std::uint32_t flags, std::string_view moduleName, std::uint32_t address,
+    std::uint32_t& moduleHandle, std::uint32_t& error) {
+    constexpr std::uint32_t kFromAddress=4U, kUnchanged=2U, kPin=1U;
+    moduleHandle=0U; error=0U;
+    if ((flags & ~7U)!=0U || ((flags&kPin)!=0U && (flags&kUnchanged)!=0U)) {
+        error=kWin32ErrorInvalidParameter; return false;
+    }
+    LoadedModule* selected=nullptr;
+    if ((flags&kFromAddress)!=0U) {
+        const auto it=std::find_if(modules_.begin(),modules_.end(),
+            [address](const LoadedModule& m) {
+                const auto begin=static_cast<std::uint64_t>(m.image.imageBase);
+                return static_cast<std::uint64_t>(address)>=begin &&
+                    static_cast<std::uint64_t>(address)<begin+m.metadata.sizeOfImage;
+            });
+        if(it!=modules_.end()) selected=&*it;
+    } else {
+        if(moduleName.empty()){error=kWin32ErrorInvalidParameter;return false;}
+        const auto normalized=moduleNameFromPath(moduleName);
+        const auto it=std::find_if(modules_.begin(),modules_.end(),
+            [&normalized](const LoadedModule& m){return m.name==normalized;});
+        if(it!=modules_.end()) selected=&*it;
+        else if(registry_!=nullptr && registry_->hasModule(normalized)) {
+            if(normalized=="kernel32.dll"){moduleHandle=kBuiltinKernel32Handle;return true;}
+            if(normalized=="kernelbase.dll"){moduleHandle=kBuiltinKernelbaseHandle;return true;}
+        }
+    }
+    if(selected==nullptr){error=kErrorModuleNotFound;return false;}
+    if((flags&kUnchanged)==0U) {
+        if(selected->referenceCount==std::numeric_limits<std::uint32_t>::max()){
+            error=534U;return false;
+        }
+        ++selected->referenceCount;
+    }
+    if((flags&kPin)!=0U) selected->pinned=true;
+    moduleHandle=selected->image.imageBase;
+    return true;
+}
+
 bool GuestModuleManager::getProcAddress(
     std::uint32_t moduleHandle,
     const pe::ImportedSymbol& symbol,
@@ -1302,8 +1426,9 @@ Win32ApiInstallResult registerModuleWin32Apis(
     }
 
     constexpr std::array<const char*, kModuleWin32ApiCount> names{
-        "LoadLibraryA", "GetModuleHandleA",
-        "GetProcAddress", "GetModuleFileNameA", "FreeLibrary"
+        "LoadLibraryA", "GetModuleHandleA", "LoadLibraryW", "GetModuleHandleW",
+        "GetProcAddress", "GetModuleFileNameA", "GetModuleFileNameW", "FreeLibrary",
+        "GetModuleHandleExA", "GetModuleHandleExW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -1412,6 +1537,90 @@ Win32ApiInstallResult registerModuleWin32Apis(
         return true;
     };
 
+
+    const auto loadLibraryW = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t pathAddress = 0U;
+        std::string path;
+        if (!readArgument(guestMemory, stack, 0U, pathAddress) ||
+            !readGuestWideString(guestMemory, pathAddress, path)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t handle = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.loadLibrary(path, handle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, handle);
+        return true;
+    };
+
+    const auto getModuleHandleW = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t nameAddress = 0U;
+        std::string name;
+        if (!readArgument(guestMemory, stack, 0U, nameAddress) ||
+            !readGuestWideString(guestMemory, nameAddress, name)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t handle = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.getModuleHandle(name, handle, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, handle);
+        return true;
+    };
+
+    const auto getModuleHandleExA = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t flags=0U, nameOrAddress=0U, output=0U;
+        if(!readArgument(guestMemory,stack,0U,flags) ||
+           !readArgument(guestMemory,stack,1U,nameOrAddress) ||
+           !readArgument(guestMemory,stack,2U,output) ||
+           output==0U || !guestMemory.canWrite(output,4U)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);setEax(state,0U);return true;
+        }
+        std::string name;
+        if((flags&4U)==0U && !readGuestAnsiString(guestMemory,nameOrAddress,name)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);setEax(state,0U);return true;
+        }
+        std::uint32_t handle=0U,error=0U;
+        if(!moduleManager.getModuleHandleEx(flags,name,nameOrAddress,handle,error) ||
+           !guestMemory.write32(output,handle)) {
+            environment.setLastError(error==0U?kErrorNoAccess:error);setEax(state,0U);return true;
+        }
+        setEax(state,1U);return true;
+    };
+    const auto getModuleHandleExW = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t flags=0U, nameOrAddress=0U, output=0U;
+        if(!readArgument(guestMemory,stack,0U,flags) ||
+           !readArgument(guestMemory,stack,1U,nameOrAddress) ||
+           !readArgument(guestMemory,stack,2U,output) ||
+           output==0U || !guestMemory.canWrite(output,4U)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);setEax(state,0U);return true;
+        }
+        std::string name;
+        if((flags&4U)==0U && !readGuestWideString(guestMemory,nameOrAddress,name)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);setEax(state,0U);return true;
+        }
+        std::uint32_t handle=0U,error=0U;
+        if(!moduleManager.getModuleHandleEx(flags,name,nameOrAddress,handle,error) ||
+           !guestMemory.write32(output,handle)) {
+            environment.setLastError(error==0U?kErrorNoAccess:error);setEax(state,0U);return true;
+        }
+        setEax(state,1U);return true;
+    };
+
     const auto getProcAddress = [&moduleManager, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t moduleHandle = 0U;
@@ -1496,12 +1705,157 @@ Win32ApiInstallResult registerModuleWin32Apis(
         return true;
     };
 
+    const auto getModuleFileNameW = [&moduleManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t moduleHandle = 0U;
+        std::uint32_t outputAddress = 0U;
+        std::uint32_t outputSize = 0U;
+        if (!readArgument(guestMemory, stack, 0U, moduleHandle) ||
+            !readArgument(guestMemory, stack, 1U, outputAddress) ||
+            !readArgument(guestMemory, stack, 2U, outputSize)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (outputAddress == 0U || outputSize == 0U ||
+            static_cast<std::uint64_t>(outputAddress) +
+                static_cast<std::uint64_t>(outputSize) * 2ULL >
+                static_cast<std::uint64_t>(
+                    std::numeric_limits<std::uint32_t>::max()) + 1ULL ||
+            !guestMemory.canWrite(outputAddress, outputSize * 2U)) {
+            environment.setLastError(outputSize == 0U
+                ? kErrorInsufficientBuffer : kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::vector<char> pathBuffer;
+        try {
+            pathBuffer.resize(32768U);
+        } catch (...) {
+            environment.setLastError(8U);
+            setEax(state, 0U);
+            return true;
+        }
+        std::uint32_t pathLength = 0U;
+        std::uint32_t error = 0U;
+        if (!moduleManager.getModuleFileName(
+                moduleHandle, pathBuffer, pathLength, error)) {
+            environment.setLastError(error);
+            setEax(state, 0U);
+            return true;
+        }
+
+        std::vector<std::uint16_t> widePath;
+        try {
+            for (std::size_t i = 0U; i < pathLength;) {
+                const auto first = static_cast<std::uint8_t>(pathBuffer[i]);
+                std::uint32_t point = 0U;
+                std::size_t count = 0U;
+                if (first <= 0x7FU) {
+                    point = first;
+                    count = 1U;
+                } else if ((first & 0xE0U) == 0xC0U) {
+                    point = first & 0x1FU;
+                    count = 2U;
+                } else if ((first & 0xF0U) == 0xE0U) {
+                    point = first & 0x0FU;
+                    count = 3U;
+                } else if ((first & 0xF8U) == 0xF0U) {
+                    point = first & 0x07U;
+                    count = 4U;
+                } else {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (i + count > pathLength) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                for (std::size_t j = 1U; j < count; ++j) {
+                    const auto next = static_cast<std::uint8_t>(pathBuffer[i + j]);
+                    if ((next & 0xC0U) != 0x80U) {
+                        environment.setLastError(kWin32ErrorInvalidParameter);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                    point = (point << 6U) | (next & 0x3FU);
+                }
+                const bool invalid = (count == 2U && point < 0x80U) ||
+                    (count == 3U && point < 0x800U) ||
+                    (count == 4U && point < 0x10000U) ||
+                    point > 0x10FFFFU ||
+                    (point >= 0xD800U && point <= 0xDFFFU);
+                if (invalid) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (point <= 0xFFFFU) {
+                    widePath.push_back(static_cast<std::uint16_t>(point));
+                } else {
+                    point -= 0x10000U;
+                    widePath.push_back(static_cast<std::uint16_t>(
+                        0xD800U + (point >> 10U)));
+                    widePath.push_back(static_cast<std::uint16_t>(
+                        0xDC00U + (point & 0x3FFU)));
+                }
+                i += count;
+            }
+        } catch (...) {
+            environment.setLastError(8U);
+            setEax(state, 0U);
+            return true;
+        }
+
+        const auto copied = std::min<std::size_t>(
+            widePath.size(), static_cast<std::size_t>(outputSize - 1U));
+        for (std::size_t i = 0U; i < copied; ++i) {
+            const auto value = widePath[i];
+            if (!guestMemory.write8(
+                    outputAddress + static_cast<std::uint32_t>(i * 2U),
+                    static_cast<std::uint8_t>(value & 0xFFU)) ||
+                !guestMemory.write8(
+                    outputAddress + static_cast<std::uint32_t>(i * 2U) + 1U,
+                    static_cast<std::uint8_t>(value >> 8U))) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+        }
+        const auto terminator = outputAddress +
+            static_cast<std::uint32_t>(copied * 2U);
+        if (!guestMemory.write8(terminator, 0U) ||
+            !guestMemory.write8(terminator + 1U, 0U)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        if (copied != widePath.size()) {
+            environment.setLastError(kErrorInsufficientBuffer);
+            setEax(state, outputSize);
+        } else {
+            if (error != 0U) {
+                environment.setLastError(error);
+            }
+            setEax(state, static_cast<std::uint32_t>(copied));
+        }
+        return true;
+    };
+
     const std::array<Definition, kModuleWin32ApiCount> definitions{{
         {"LoadLibraryA", 4U, loadLibrary},
         {"GetModuleHandleA", 4U, getModuleHandle},
+        {"LoadLibraryW", 4U, loadLibraryW},
+        {"GetModuleHandleW", 4U, getModuleHandleW},
         {"GetProcAddress", 8U, getProcAddress},
         {"GetModuleFileNameA", 12U, getModuleFileName},
-        {"FreeLibrary", 4U, freeLibrary}
+        {"GetModuleFileNameW", 12U, getModuleFileNameW},
+        {"FreeLibrary", 4U, freeLibrary},
+        {"GetModuleHandleExA", 12U, getModuleHandleExA},
+        {"GetModuleHandleExW", 12U, getModuleHandleExW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

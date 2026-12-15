@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/Win32MemoryApi.hpp"
 
 #include <array>
@@ -100,13 +101,20 @@ cpu::ExecutionResult invoke(
 
 int main() {
     bool ok = true;
-    cpu::Memory32 memory(32768U);
+    cpu::Memory32 memory(65536U);
     cpu::Stack32 stack(memory, kStackBase, kStackSize);
     runtime::ApiRegistry registry;
     runtime::GuestApiDispatcher dispatcher;
     runtime::Win32ApiEnvironment environment(11U, 22U);
     runtime::GuestMemoryManager memoryManager(memory);
     runtime::VirtualFileSystem fileSystem(1024U * 1024U);
+    runtime::GuestProcessEnvironment32 processEnvironment(memory, {});
+    std::uint32_t processEnvironmentError = 0U;
+    ok &= expect(processEnvironment.initialize(
+                     0x4000U, 11U, 22U, stack,
+                     "C:\\app\\demo.exe", "C:\\app\\demo.exe",
+                     "C:\\app", processEnvironmentError),
+                 "initializes guest process paths for directory APIs");
 
     ok &= expect(stack.valid(), "creates the guest stack");
     ok &= expect(prepareGuest(memory), "maps guest code, IAT and file buffers");
@@ -116,13 +124,643 @@ int main() {
     const auto memoryApis = runtime::registerMemoryWin32Apis(
         registry, dispatcher, memory, environment, memoryManager, kMemoryThunk);
     const auto fileApis = runtime::registerFileWin32Apis(
-        registry, dispatcher, memory, environment, fileSystem, kFileThunk);
-    ok &= expect(core.success && core.apiCount == 10U,
+        registry, dispatcher, memory, environment, fileSystem, kFileThunk,
+        nullptr, nullptr, nullptr, &processEnvironment);
+    ok &= expect(core.success && core.apiCount == 12U,
                  "installs core Win32 APIs");
-    ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
+    ok &= expect(memoryApis.success && memoryApis.apiCount == 10U,
                  "installs memory and heap APIs");
-    ok &= expect(fileApis.success && fileApis.apiCount == 32U,
-                 "installs file, attribute, directory, search, copy/move, time and handle APIs");
+    ok &= expect(fileApis.success && fileApis.apiCount == 50U,
+                 "installs file, directory, environment, search, copy/move and handle APIs");
+
+    const auto getCurrentDirectoryA =
+        resolve(registry, "kernel32.dll", "GetCurrentDirectoryA");
+    ok &= expect(getCurrentDirectoryA != 0U,
+                 "registers GetCurrentDirectoryA");
+    auto currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryA, {32U, kData});
+    std::array<std::uint8_t, 8U> currentDirectoryBytes{};
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData, currentDirectoryBytes) &&
+                     std::string(currentDirectoryBytes.begin(),
+                                 currentDirectoryBytes.begin() + 6) == "C:\\app",
+                 "returns the guest current directory in an ANSI buffer");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryA, {3U, kData});
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
+                 "reports required ANSI buffer size including terminator");
+
+    const auto getCurrentDirectoryW =
+        resolve(registry, "kernel32.dll", "GetCurrentDirectoryW");
+    ok &= expect(getCurrentDirectoryW != 0U,
+                 "registers GetCurrentDirectoryW");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {32U, kData + 0x100U});
+    std::array<std::uint8_t, 14U> currentDirectoryWideBytes{};
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData + 0x100U, currentDirectoryWideBytes) &&
+                     currentDirectoryWideBytes[0] == 'C' &&
+                     currentDirectoryWideBytes[2] == ':' &&
+                     currentDirectoryWideBytes[4] == 0x5CU &&
+                     currentDirectoryWideBytes[12] == 0U &&
+                     currentDirectoryWideBytes[13] == 0U,
+                 "returns the guest current directory as UTF-16");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {6U, kData + 0x100U});
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 7U,
+                 "reports required UTF-16 buffer size including terminator");
+
+    const auto getCommandLineW =
+        resolve(registry, "kernel32.dll", "GetCommandLineW");
+    const auto commandLineResult = invoke(
+        memory, stack, dispatcher, getCommandLineW);
+    std::uint8_t commandLineFirstByte = 0U;
+    std::uint8_t commandLineSecondByte = 0xFFU;
+    ok &= expect(getCommandLineW != 0U &&
+                     commandLineResult.completed() &&
+                     reg(commandLineResult.state, cpu::Register32::eax) != 0U &&
+                     memory.read8(reg(commandLineResult.state, cpu::Register32::eax),
+                                  commandLineFirstByte) &&
+                     memory.read8(reg(commandLineResult.state, cpu::Register32::eax) + 1U,
+                                  commandLineSecondByte) &&
+                     commandLineFirstByte == static_cast<std::uint8_t>('C') &&
+                     commandLineSecondByte == 0U,
+                 "returns the process command line buffer as UTF-16");
+
+    const auto getCommandLineA =
+        resolve(registry, "kernel32.dll", "GetCommandLineA");
+    const auto commandLineAResult = invoke(
+        memory, stack, dispatcher, getCommandLineA);
+    std::array<std::uint8_t, 16U> commandLineABytes{};
+    ok &= expect(getCommandLineA != 0U &&
+                     commandLineAResult.completed() &&
+                     reg(commandLineAResult.state, cpu::Register32::eax) != 0U &&
+                     memory.readBytes(
+                         reg(commandLineAResult.state, cpu::Register32::eax),
+                         commandLineABytes) &&
+                     std::string(
+                         commandLineABytes.begin(),
+                         commandLineABytes.end() - 1) == "C:\\app\\demo.exe" &&
+                     commandLineABytes.back() == 0U,
+                 "returns the process command line buffer as ANSI");
+
+    const auto setCurrentDirectoryA =
+        resolve(registry, "kernel32.dll", "SetCurrentDirectoryA");
+    const auto getFullPathNameA =
+        resolve(registry, "kernel32.dll", "GetFullPathNameA");
+    const auto getFullPathNameW =
+        resolve(registry, "kernel32.dll", "GetFullPathNameW");
+    const char relativeFullPath[] = "..\\subdir\\.\\file.txt";
+    const auto relativeFullPathBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(relativeFullPath),
+        sizeof(relativeFullPath));
+    ok &= expect(getFullPathNameA != 0U && getFullPathNameW != 0U &&
+                     memory.writeBytes(kPath, relativeFullPathBytes),
+                 "registers GetFullPathNameA/W and writes a relative path");
+    std::uint32_t filePartAddress = 0U;
+    auto fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameA,
+        {kPath, 64U, kData + 0x300U, kData + 0x200U});
+    std::array<std::uint8_t, 32U> fullPathBytes{};
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 18U &&
+                     memory.readBytes(kData + 0x300U, fullPathBytes) &&
+                     std::string(fullPathBytes.begin(),
+                                 fullPathBytes.begin() + 18) ==
+                         "C:\\subdir\\file.txt" &&
+                     memory.read32(kData + 0x200U, filePartAddress) &&
+                     filePartAddress == kData + 0x300U + 10U,
+                 "resolves dot segments and returns the ANSI file-part pointer");
+    fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameA,
+        {kPath, 4U, kData + 0x300U, 0U});
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 19U,
+                 "reports required ANSI buffer size when output is too small");
+
+    const char16_t unicodeFullPath[] = u"child\\item.txt";
+    for (std::size_t index = 0U;
+         index < sizeof(unicodeFullPath) / sizeof(unicodeFullPath[0]);
+         ++index) {
+        const auto unit = static_cast<std::uint16_t>(unicodeFullPath[index]);
+        ok &= expect(
+            memory.write8(
+                kUnicodePath + static_cast<std::uint32_t>(index * 2U),
+                static_cast<std::uint8_t>(unit & 0xFFU)) &&
+                memory.write8(
+                    kUnicodePath + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U)),
+            "writes a UTF-16 full-path input");
+    }
+    fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameW,
+        {kUnicodePath, 64U, kData + 0x400U, kData + 0x204U});
+    std::array<std::uint8_t, 32U> fullPathWideBytes{};
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 21U &&
+                     memory.readBytes(kData + 0x400U, fullPathWideBytes) &&
+                     fullPathWideBytes[0U] == 'C' &&
+                     fullPathWideBytes[2U] == ':' &&
+                     fullPathWideBytes[4U] == '\\' &&
+                     memory.read32(kData + 0x204U, filePartAddress) &&
+                     filePartAddress == kData + 0x400U + 26U,
+                 "resolves a UTF-16 relative path and returns its file-part pointer");
+
+    const char16_t unicodeAbsolutePath[] = u"C:\\資料\\テスト.txt";
+    for (std::size_t index = 0U;
+         index < sizeof(unicodeAbsolutePath) / sizeof(unicodeAbsolutePath[0]);
+         ++index) {
+        const auto unit = static_cast<std::uint16_t>(unicodeAbsolutePath[index]);
+        ok &= expect(
+            memory.write8(
+                kUnicodePath + static_cast<std::uint32_t>(index * 2U),
+                static_cast<std::uint8_t>(unit & 0xFFU)) &&
+                memory.write8(
+                    kUnicodePath + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U)),
+            "writes a non-ASCII UTF-16 full path");
+    }
+    fullPathResult = invoke(
+        memory, stack, dispatcher, getFullPathNameW,
+        {kUnicodePath, 64U, kData + 0x500U, kData + 0x208U});
+    std::uint8_t unicodeFilePartFirstByte = 0U;
+    ok &= expect(fullPathResult.completed() &&
+                     reg(fullPathResult.state, cpu::Register32::eax) == 13U &&
+                     memory.read32(kData + 0x208U, filePartAddress) &&
+                     filePartAddress == kData + 0x500U + 12U &&
+                     memory.read8(filePartAddress, unicodeFilePartFirstByte) &&
+                     unicodeFilePartFirstByte == 0xC6U,
+                 "computes the UTF-16 file-part pointer in code units");
+
+    const auto getEnvironmentVariableA =
+        resolve(registry, "kernel32.dll", "GetEnvironmentVariableA");
+    const auto getEnvironmentVariableW =
+        resolve(registry, "kernel32.dll", "GetEnvironmentVariableW");
+    const auto setEnvironmentVariableA =
+        resolve(registry, "kernel32.dll", "SetEnvironmentVariableA");
+    const auto setEnvironmentVariableW =
+        resolve(registry, "kernel32.dll", "SetEnvironmentVariableW");
+    const char tempNameA[] = "TEMP";
+    const char tempValueA[] = "C:\\Temp";
+    ok &= expect(getEnvironmentVariableA != 0U &&
+                     getEnvironmentVariableW != 0U &&
+                     setEnvironmentVariableA != 0U &&
+                     setEnvironmentVariableW != 0U &&
+                     memory.writeBytes(
+                         kPath,
+                         std::span<const std::uint8_t>(
+                             reinterpret_cast<const std::uint8_t*>(tempNameA),
+                             sizeof(tempNameA))) &&
+                     memory.writeBytes(
+                         kData + 0x600U,
+                         std::span<const std::uint8_t>(
+                             reinterpret_cast<const std::uint8_t*>(tempValueA),
+                             sizeof(tempValueA))),
+                 "registers environment-variable APIs and writes ANSI values");
+    auto environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, kData + 0x600U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA stores a process variable");
+
+    const char tempNameLowerA[] = "temp";
+    ok &= expect(memory.writeBytes(
+                     kPath,
+                     std::span<const std::uint8_t>(
+                         reinterpret_cast<const std::uint8_t*>(tempNameLowerA),
+                         sizeof(tempNameLowerA))),
+                 "writes a case-variant environment variable name");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 32U});
+    std::array<std::uint8_t, 8U> tempValueRead{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 7U &&
+                     memory.readBytes(kData + 0x700U, tempValueRead) &&
+                     std::string(tempValueRead.begin(), tempValueRead.end() - 1) ==
+                         "C:\\Temp" &&
+                     tempValueRead.back() == 0U,
+                 "GetEnvironmentVariableA performs case-insensitive lookup");
+
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 4U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 8U,
+                 "reports required ANSI environment buffer size");
+
+    const char16_t unicodeNameW[] = u"UNICODE_TEST";
+    const char16_t unicodeValueW[] = u"日本語";
+    const char16_t unicodeNameLowerW[] = u"unicode_test";
+    const auto writeWideTestString = [&memory](
+        std::uint32_t address, const char16_t* value, std::size_t count) {
+        for (std::size_t index = 0U; index < count; ++index) {
+            const auto unit = static_cast<std::uint16_t>(value[index]);
+            if (!memory.write8(
+                    address + static_cast<std::uint32_t>(index * 2U),
+                    static_cast<std::uint8_t>(unit & 0xFFU)) ||
+                !memory.write8(
+                    address + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    ok &= expect(
+        writeWideTestString(
+            kUnicodePath, unicodeNameW,
+            sizeof(unicodeNameW) / sizeof(unicodeNameW[0])) &&
+            writeWideTestString(
+                kDirectoryPath, unicodeValueW,
+                sizeof(unicodeValueW) / sizeof(unicodeValueW[0])),
+        "writes UTF-16 environment variable name and value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableW,
+        {kUnicodePath, kDirectoryPath});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableW stores a Unicode value");
+    ok &= expect(
+        writeWideTestString(
+            kUnicodePath, unicodeNameLowerW,
+            sizeof(unicodeNameLowerW) / sizeof(unicodeNameLowerW[0])),
+        "writes a lowercase UTF-16 environment variable name");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableW,
+        {kUnicodePath, kData + 0x800U, 8U});
+    std::array<std::uint8_t, 8U> unicodeValueRead{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 3U &&
+                     memory.readBytes(kData + 0x800U, unicodeValueRead) &&
+                     unicodeValueRead[0U] == 0xE5U &&
+                     unicodeValueRead[1U] == 0x65U &&
+                     unicodeValueRead[2U] == 0x2CU &&
+                     unicodeValueRead[3U] == 0x67U &&
+                     unicodeValueRead[4U] == 0x9EU &&
+                     unicodeValueRead[5U] == 0x8A &&
+                     unicodeValueRead[6U] == 0U &&
+                     unicodeValueRead[7U] == 0U,
+                 "GetEnvironmentVariableW returns UTF-16 values");
+
+    std::uint32_t environmentBlockPointer = 0U;
+    std::uint8_t environmentBlockFirstByte = 0U;
+    ok &= expect(
+        memory.read32(
+            processEnvironment.processParametersAddress() +
+                runtime::kGuestProcessParameters32EnvironmentOffset,
+            environmentBlockPointer) &&
+            environmentBlockPointer == processEnvironment.environmentAddress() &&
+            memory.canRead(environmentBlockPointer, 4U) &&
+            memory.read8(environmentBlockPointer, environmentBlockFirstByte) &&
+            environmentBlockFirstByte == static_cast<std::uint8_t>('T'),
+        "PEB process parameters reference the live sorted environment block");
+
+    const auto expandEnvironmentStringsA =
+        resolve(registry, "kernel32.dll", "ExpandEnvironmentStringsA");
+    const auto expandEnvironmentStringsW =
+        resolve(registry, "kernel32.dll", "ExpandEnvironmentStringsW");
+    const char expansionSourceA[] = "Path=%TEMP%\\bin";
+    ok &= expect(
+        expandEnvironmentStringsA != 0U &&
+            expandEnvironmentStringsW != 0U &&
+            memory.writeBytes(
+                kData + 0x500U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(expansionSourceA),
+                    sizeof(expansionSourceA))),
+        "registers environment expansion APIs and writes an ANSI template");
+    environmentResult = invoke(
+        memory, stack, dispatcher, expandEnvironmentStringsA,
+        {kData + 0x500U, kData + 0xA00U, 64U});
+    std::array<std::uint8_t, 17U> expandedAnsi{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 17U &&
+                     memory.readBytes(kData + 0xA00U, expandedAnsi) &&
+                     std::string(
+                         expandedAnsi.begin(), expandedAnsi.end() - 1) ==
+                         "Path=C:\\Temp\\bin" &&
+                     expandedAnsi.back() == 0U,
+                 "ExpandEnvironmentStringsA expands process variables");
+
+    const char16_t expansionSourceW[] = u"Value=%UNICODE_TEST%";
+    ok &= expect(
+        writeWideTestString(
+            kUnicodePath, expansionSourceW,
+            sizeof(expansionSourceW) / sizeof(expansionSourceW[0])),
+        "writes a UTF-16 environment expansion template");
+    environmentResult = invoke(
+        memory, stack, dispatcher, expandEnvironmentStringsW,
+        {kUnicodePath, kData + 0xB00U, 64U});
+    std::array<std::uint8_t, 20U> expandedWide{};
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 10U &&
+                     memory.readBytes(kData + 0xB00U, expandedWide) &&
+                     expandedWide[0U] == 'V' &&
+                     expandedWide[12U] == 0xE5U &&
+                     expandedWide[13U] == 0x65U &&
+                     expandedWide[14U] == 0x2CU &&
+                     expandedWide[15U] == 0x67U &&
+                     expandedWide[16U] == 0x9EU &&
+                     expandedWide[17U] == 0x8AU &&
+                     expandedWide[18U] == 0U &&
+                     expandedWide[19U] == 0U,
+                 "ExpandEnvironmentStringsW expands Unicode values");
+
+    const auto getEnvironmentStringsA =
+        resolve(registry, "kernel32.dll", "GetEnvironmentStringsA");
+    const auto getEnvironmentStringsW =
+        resolve(registry, "kernel32.dll", "GetEnvironmentStringsW");
+    const auto freeEnvironmentStringsA =
+        resolve(registry, "kernel32.dll", "FreeEnvironmentStringsA");
+    const auto freeEnvironmentStringsW =
+        resolve(registry, "kernel32.dll", "FreeEnvironmentStringsW");
+    const char snapshotName[] = "SNAPSHOT_TEST";
+    const char snapshotBefore[] = "before";
+    ok &= expect(
+        getEnvironmentStringsA != 0U && getEnvironmentStringsW != 0U &&
+            freeEnvironmentStringsA != 0U && freeEnvironmentStringsW != 0U &&
+            memory.writeBytes(
+                kData + 0xC00U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(snapshotName),
+                    sizeof(snapshotName))) &&
+            memory.writeBytes(
+                kData + 0xC40U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(snapshotBefore),
+                    sizeof(snapshotBefore))),
+        "registers environment string APIs and prepares a snapshot variable");
+    auto snapshotResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kData + 0xC00U, kData + 0xC40U});
+    ok &= expect(snapshotResult.completed() &&
+                     reg(snapshotResult.state, cpu::Register32::eax) == 1U,
+                 "sets the environment value before taking snapshots");
+    const auto snapshotAResult = invoke(
+        memory, stack, dispatcher, getEnvironmentStringsA);
+    const auto snapshotWResult = invoke(
+        memory, stack, dispatcher, getEnvironmentStringsW);
+    const auto snapshotA = reg(snapshotAResult.state, cpu::Register32::eax);
+    const auto snapshotW = reg(snapshotWResult.state, cpu::Register32::eax);
+    std::array<std::uint8_t, 21U> snapshotABytes{};
+    std::array<std::uint8_t, 40U> snapshotWBytes{};
+    ok &= expect(
+        snapshotAResult.completed() && snapshotWResult.completed() &&
+            snapshotA != 0U && snapshotW != 0U &&
+            memory.readBytes(snapshotA, snapshotABytes) &&
+            memory.readBytes(snapshotW, snapshotWBytes) &&
+            std::string(snapshotABytes.begin(), snapshotABytes.begin() + 20U)
+                .find("SNAPSHOT_TEST=before") != std::string::npos &&
+            snapshotWBytes[0U] == 'S' && snapshotWBytes[1U] == 0U &&
+            snapshotWBytes[2U] == 'N' && snapshotWBytes[3U] == 0U,
+        "returns separately allocated ANSI and UTF-16 environment snapshots");
+    const char snapshotAfter[] = "after";
+    ok &= expect(
+        memory.writeBytes(
+            kData + 0xC40U,
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(snapshotAfter),
+                sizeof(snapshotAfter))),
+        "prepares a changed environment value");
+    snapshotResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kData + 0xC00U, kData + 0xC40U});
+    std::array<std::uint8_t, 21U> unchangedSnapshot{};
+    ok &= expect(
+        snapshotResult.completed() &&
+            memory.readBytes(snapshotA, unchangedSnapshot) &&
+            std::string(unchangedSnapshot.begin(), unchangedSnapshot.begin() + 20U)
+                .find("SNAPSHOT_TEST=before") != std::string::npos,
+        "keeps an acquired environment snapshot immutable");
+    auto freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsA, {snapshotW});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 0U,
+        "rejects freeing a UTF-16 snapshot through the ANSI API");
+    freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsW, {snapshotW});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 1U,
+        "frees a UTF-16 environment snapshot");
+    freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsW, {snapshotW});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 0U,
+        "rejects a second free of the same environment snapshot");
+    freeResult = invoke(
+        memory, stack, dispatcher, freeEnvironmentStringsA, {snapshotA});
+    ok &= expect(
+        freeResult.completed() &&
+            reg(freeResult.state, cpu::Register32::eax) == 1U,
+        "frees an ANSI environment snapshot");
+
+    environmentResult = invoke(
+        memory, stack, dispatcher, expandEnvironmentStringsA,
+        {kData + 0x500U, kData + 0xA00U, 4U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 17U,
+                 "ExpandEnvironmentStringsA reports required buffer size");
+
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, 0U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA removes a variable when value is null");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 32U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 0U &&
+                     environment.lastError() == 203U,
+                 "reports a missing environment variable");
+
+    const char emptyEnvironmentName[] = "EMPTY_TEST";
+    const char emptyEnvironmentValue[] = "";
+    ok &= expect(
+        memory.writeBytes(
+            kPath,
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(emptyEnvironmentName),
+                sizeof(emptyEnvironmentName))) &&
+            memory.writeBytes(
+                kData + 0x600U,
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(emptyEnvironmentValue),
+                    sizeof(emptyEnvironmentValue))),
+        "writes an empty environment-variable value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, kData + 0x600U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "SetEnvironmentVariableA accepts an empty value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, getEnvironmentVariableA,
+        {kPath, kData + 0x700U, 1U});
+    std::uint8_t emptyEnvironmentOutput = 0xFFU;
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 0U &&
+                     memory.read8(kData + 0x700U, emptyEnvironmentOutput) &&
+                     emptyEnvironmentOutput == 0U,
+                 "GetEnvironmentVariableA writes a terminator for an empty value");
+    environmentResult = invoke(
+        memory, stack, dispatcher, setEnvironmentVariableA,
+        {kPath, 0U});
+    ok &= expect(environmentResult.completed() &&
+                     reg(environmentResult.state, cpu::Register32::eax) == 1U,
+                 "deletes the empty environment variable");
+
+    const auto setCurrentDirectoryW =
+        resolve(registry, "kernel32.dll", "SetCurrentDirectoryW");
+    std::uint32_t directorySetupError = 0U;
+    ok &= expect(setCurrentDirectoryA != 0U && setCurrentDirectoryW != 0U &&
+                     fileSystem.createDirectory("C:\\app", directorySetupError) &&
+                     fileSystem.createDirectory(
+                         "C:\\app\\subdir", directorySetupError) &&
+                     fileSystem.createDirectory(
+                         "C:\\app\\subdir\\child", directorySetupError),
+                 "registers current-directory setters and creates test directories");
+
+    const char subdirectoryA[] = "C:\\app\\subdir";
+    const auto subdirectoryABytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(subdirectoryA),
+        sizeof(subdirectoryA));
+    ok &= expect(memory.writeBytes(kPath, subdirectoryABytes),
+                 "writes an ANSI directory path");
+    auto setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 1U &&
+                     processEnvironment.currentDirectory() == "C:\\app\\subdir",
+                 "SetCurrentDirectoryA updates the process current directory");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryA, {32U, kData});
+    std::array<std::uint8_t, 14U> updatedCurrentDirectoryA{};
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 13U &&
+                     memory.readBytes(kData, updatedCurrentDirectoryA) &&
+                     std::string(
+                         updatedCurrentDirectoryA.begin(),
+                         updatedCurrentDirectoryA.end() - 1) ==
+                         "C:\\app\\subdir" &&
+                     updatedCurrentDirectoryA.back() == 0U,
+                 "GetCurrentDirectoryA observes the updated process directory");
+
+    const char relativeChildA[] = "child";
+    const auto relativeChildBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(relativeChildA),
+        sizeof(relativeChildA));
+    ok &= expect(memory.writeBytes(kPath, relativeChildBytes),
+                 "writes a relative current-directory path");
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 1U &&
+                     processEnvironment.currentDirectory() ==
+                         "C:\\app\\subdir\\child",
+                 "SetCurrentDirectoryA resolves paths relative to the current directory");
+
+    const char16_t parentDirectoryW[] = u"C:\\app";
+    for (std::size_t index = 0U;
+         index < sizeof(parentDirectoryW) / sizeof(parentDirectoryW[0]);
+         ++index) {
+        const auto unit = static_cast<std::uint16_t>(parentDirectoryW[index]);
+        ok &= expect(
+            memory.write8(
+                kUnicodePath + static_cast<std::uint32_t>(index * 2U),
+                static_cast<std::uint8_t>(unit & 0xFFU)) &&
+                memory.write8(
+                    kUnicodePath + static_cast<std::uint32_t>(index * 2U) + 1U,
+                    static_cast<std::uint8_t>(unit >> 8U)),
+            "writes a UTF-16 current-directory path");
+    }
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryW, {kUnicodePath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 1U &&
+                     processEnvironment.currentDirectory() == "C:\\app",
+                 "SetCurrentDirectoryW updates the process current directory");
+    currentDirectoryResult = invoke(
+        memory, stack, dispatcher, getCurrentDirectoryW, {32U, kData + 0x100U});
+    std::array<std::uint8_t, 14U> updatedCurrentDirectoryW{};
+    ok &= expect(currentDirectoryResult.completed() &&
+                     reg(currentDirectoryResult.state, cpu::Register32::eax) == 6U &&
+                     memory.readBytes(kData + 0x100U, updatedCurrentDirectoryW) &&
+                     updatedCurrentDirectoryW[0] == 'C' &&
+                     updatedCurrentDirectoryW[2] == ':' &&
+                     updatedCurrentDirectoryW[4] == 0x5CU &&
+                     updatedCurrentDirectoryW[12] == 0U &&
+                     updatedCurrentDirectoryW[13] == 0U,
+                 "GetCurrentDirectoryW observes the updated process directory");
+
+    std::uint32_t currentDirectoryDescriptorBuffer = 0U;
+    std::uint8_t processParametersDirectoryFirstByte = 0U;
+    ok &= expect(
+        memory.read32(
+            processEnvironment.processParametersAddress() +
+                runtime::kGuestProcessParameters32CurrentDirectoryOffset +
+                runtime::kGuestUnicodeString32BufferOffset,
+            currentDirectoryDescriptorBuffer) &&
+            currentDirectoryDescriptorBuffer != 0U &&
+            memory.read8(currentDirectoryDescriptorBuffer,
+                         processParametersDirectoryFirstByte) &&
+            processParametersDirectoryFirstByte ==
+                static_cast<std::uint8_t>('C'),
+        "updates the PEB process-parameters current-directory UNICODE_STRING");
+
+    const char fileInsteadOfDirectory[] = "C:\\app\\not-a-directory.txt";
+    std::uint32_t directoryTestFile = runtime::kInvalidFileHandle;
+    ok &= expect(
+        fileSystem.createFile(
+            fileInsteadOfDirectory, runtime::kGenericRead,
+            runtime::kFileShareRead, runtime::kCreateNew,
+            directoryTestFile, directorySetupError) &&
+            fileSystem.closeHandle(directoryTestFile, directorySetupError),
+        "creates a file for the not-a-directory error test");
+    const auto filePathBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(fileInsteadOfDirectory),
+        sizeof(fileInsteadOfDirectory));
+    ok &= expect(memory.writeBytes(kPath, filePathBytes),
+                 "writes a file path for SetCurrentDirectoryA");
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 0U &&
+                     environment.lastError() == 267U &&
+                     processEnvironment.currentDirectory() == "C:\\app",
+                 "rejects a file path without changing the current directory");
+    ok &= expect(
+        fileSystem.deleteFile(fileInsteadOfDirectory, directorySetupError),
+        "removes the temporary not-a-directory test file");
+
+    const char missingDirectory[] = "C:\\app\\missing";
+    const auto missingDirectoryBytes = std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(missingDirectory),
+        sizeof(missingDirectory));
+    ok &= expect(memory.writeBytes(kPath, missingDirectoryBytes),
+                 "writes a missing directory path");
+    setCurrentDirectoryResult = invoke(
+        memory, stack, dispatcher, setCurrentDirectoryA, {kPath});
+    ok &= expect(setCurrentDirectoryResult.completed() &&
+                     reg(setCurrentDirectoryResult.state,
+                         cpu::Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kErrorPathNotFound &&
+                     processEnvironment.currentDirectory() == "C:\\app",
+                 "reports a missing directory without changing process state");
 
     const auto createFile = resolve(registry, "kernel32.dll", "CreateFileA");
     const auto createFileW = resolve(registry, "kernel32.dll", "CreateFileW");
@@ -180,6 +818,8 @@ int main() {
                      closeHandle && getFileSize && setFilePointer &&
                      getFileAttributesA && getFileAttributesW &&
                      setFileAttributesA && setFileAttributesW &&
+                     resolve(registry, "kernel32.dll", "SetCurrentDirectoryA") &&
+                     resolve(registry, "kernel32.dll", "SetCurrentDirectoryW") &&
                      createDirectoryA && createDirectoryW &&
                      removeDirectoryA && removeDirectoryW &&
                      deleteFileA && deleteFileW &&

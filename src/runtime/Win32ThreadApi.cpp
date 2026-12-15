@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32ThreadApi.hpp"
+#include "wincompat/runtime/Win32ProcessApi.hpp"
 #include "wincompat/runtime/Win32SyncObjects.hpp"
 
 #include <algorithm>
@@ -68,7 +69,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
     Win32ApiEnvironment& environment,
     GuestThreadScheduler32& scheduler,
     std::uint32_t thunkBase,
-    GuestSyncObjectManager* syncObjects) {
+    GuestSyncObjectManager* syncObjects,
+    GuestProcessManager32* processManager) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
 
@@ -85,7 +87,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
     }
 
     constexpr std::array<const char*, kThreadWin32ApiCount> names{
-        "CreateThread", "ExitThread", "GetExitCodeThread",
+        "CreateThread", "ExitThread", "GetExitCodeThread", "GetThreadId",
         "WaitForSingleObject", "WaitForSingleObjectEx",
         "WaitForMultipleObjects", "WaitForMultipleObjectsEx",
         "SwitchToThread", "Sleep", "QueueUserAPC", "SleepEx",
@@ -200,7 +202,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
-    const auto getExitCodeThread = [&scheduler, &environment](
+    const auto getExitCodeThread = [&scheduler, &environment, processManager](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t threadHandle = 0U;
         std::uint32_t exitCodeAddress = 0U;
@@ -220,9 +222,13 @@ Win32ApiInstallResult registerThreadWin32Apis(
         GuestThreadInfo32 info{};
         std::uint32_t error = 0U;
         if (!scheduler.getThreadInfo(threadHandle, info, error)) {
-            environment.setLastError(error);
-            setEax(state, 0U);
-            return true;
+            if (processManager == nullptr ||
+                !processManager->getChildExitCode(
+                    threadHandle, info.exitCode, error)) {
+                environment.setLastError(error);
+                setEax(state, 0U);
+                return true;
+            }
         }
         if (!guestMemory.write32(exitCodeAddress, info.exitCode)) {
             environment.setLastError(kThreadErrorNoAccess);
@@ -233,18 +239,46 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return true;
     };
 
+    const auto getThreadId = [&scheduler, &environment, processManager](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t threadHandle = 0U;
+        if (!readArgument(guestMemory, stack, 0U, threadHandle)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        GuestThreadInfo32 info{};
+        std::uint32_t error = 0U;
+        if (scheduler.getThreadInfo(threadHandle, info, error)) {
+            setEax(state, info.threadId);
+            return true;
+        }
+        std::uint32_t threadId = 0U;
+        if (processManager != nullptr &&
+            processManager->getChildThreadId(
+                threadHandle, threadId, error)) {
+            setEax(state, threadId);
+            return true;
+        }
+        environment.setLastError(error);
+        setEax(state, 0U);
+        return true;
+    };
+
     enum class WaitObjectKind {
         event,
         mutex,
         semaphore,
-        thread
+        thread,
+        child
     };
     struct WaitObject {
         std::uint32_t handle{0U};
         WaitObjectKind kind{WaitObjectKind::thread};
     };
 
-    const auto waitForSingleObjectImpl = [&scheduler, &environment, syncObjects](
+    const auto waitForSingleObjectImpl = [
+        &scheduler, &environment, syncObjects, processManager](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack,
         bool extended) {
         std::uint32_t threadHandle = 0U;
@@ -256,6 +290,59 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 guestMemory, stack, 2U, alertableValue))) {
             environment.setLastError(kWin32ErrorInvalidParameter);
             setEax(state, kWaitFailed);
+            return true;
+        }
+
+        bool childThreadHandle = false;
+        if (processManager != nullptr &&
+            processManager->isChildHandle(threadHandle, childThreadHandle)) {
+            static_cast<void>(childThreadHandle);
+            if (extended && alertableValue != 0U) {
+                bool childWaitFailed = false;
+                std::uint32_t childWaitError = 0U;
+                const auto childSignaled = [&]() {
+                    bool signaled = false;
+                    std::uint32_t error = 0U;
+                    if (!processManager->waitForChild(
+                            threadHandle, 0U, signaled, error)) {
+                        childWaitFailed = true;
+                        childWaitError = error;
+                        return true;
+                    }
+                    return signaled;
+                };
+                bool conditionSatisfied = false;
+                bool ioCompletion = false;
+                if (!scheduler.runUntilConditionAlertableFor(
+                        childSignaled, timeout, kWaitInstructionBudget, state,
+                        const_cast<Stack32&>(stack), conditionSatisfied,
+                        ioCompletion)) {
+                    environment.setLastError(kErrorNotSupported);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+                if (ioCompletion) {
+                    setEax(state, kWaitIoCompletion);
+                    return true;
+                }
+                if (childWaitFailed) {
+                    environment.setLastError(childWaitError);
+                    setEax(state, kWaitFailed);
+                    return true;
+                }
+                setEax(state, conditionSatisfied
+                    ? kWaitObject0 : kWaitTimeout);
+                return true;
+            }
+            bool signaled = false;
+            std::uint32_t error = 0U;
+            if (!processManager->waitForChild(
+                    threadHandle, timeout, signaled, error)) {
+                environment.setLastError(error);
+                setEax(state, kWaitFailed);
+                return true;
+            }
+            setEax(state, signaled ? kWaitObject0 : kWaitTimeout);
             return true;
         }
 
@@ -312,6 +399,20 @@ Win32ApiInstallResult registerThreadWin32Apis(
                     }
                     return info.state == GuestThreadState32::terminated ||
                         info.state == GuestThreadState32::failed;
+                }
+                case WaitObjectKind::child: {
+                    if (processManager == nullptr) {
+                        invalidHandle = true;
+                        return true;
+                    }
+                    bool signaled = false;
+                    std::uint32_t error = 0U;
+                    if (!processManager->waitForChild(
+                            threadHandle, 0U, signaled, error)) {
+                        invalidHandle = true;
+                        return true;
+                    }
+                    return signaled;
                 }
                 }
                 return false;
@@ -514,7 +615,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
         return waitForSingleObjectImpl(state, guestMemory, stack, true);
     };
 
-    const auto waitForMultipleObjectsImpl = [&scheduler, &environment, syncObjects](
+    const auto waitForMultipleObjectsImpl = [
+        &scheduler, &environment, syncObjects, processManager](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack,
         bool extended) {
         std::uint32_t count = 0U;
@@ -567,6 +669,21 @@ Win32ApiInstallResult registerThreadWin32Apis(
             } else if (syncObjects != nullptr &&
                        syncObjects->isSemaphoreHandle(handle)) {
                 objects[index].kind = WaitObjectKind::semaphore;
+            } else if (processManager != nullptr) {
+                bool childThreadHandle = false;
+                if (processManager->isChildHandle(
+                        handle, childThreadHandle)) {
+                    objects[index].kind = WaitObjectKind::child;
+                } else {
+                    GuestThreadInfo32 info{};
+                    std::uint32_t error = 0U;
+                    if (!scheduler.getThreadInfo(handle, info, error)) {
+                        environment.setLastError(error);
+                        setEax(state, kWaitFailed);
+                        return true;
+                    }
+                    objects[index].kind = WaitObjectKind::thread;
+                }
             } else {
                 GuestThreadInfo32 info{};
                 std::uint32_t error = 0U;
@@ -581,10 +698,12 @@ Win32ApiInstallResult registerThreadWin32Apis(
 
         const auto waitingThreadId = environment.threadId();
         bool invalidHandle = false;
+        std::uint32_t waitError = 0U;
         const auto evaluateReady = [&]() {
             bool allReady = true;
             bool anyReady = false;
             invalidHandle = false;
+            waitError = 0U;
             for (std::uint32_t index = 0U; index < count; ++index) {
                 bool objectReady = false;
                 const auto& object = objects[index];
@@ -623,6 +742,23 @@ Win32ApiInstallResult registerThreadWin32Apis(
                         info.state == GuestThreadState32::failed;
                     break;
                 }
+                case WaitObjectKind::child: {
+                    if (processManager == nullptr) {
+                        invalidHandle = true;
+                        waitError = kGuestErrorInvalidHandle;
+                        return true;
+                    }
+                    bool childReady = false;
+                    std::uint32_t error = 0U;
+                    if (!processManager->waitForChild(
+                            object.handle, 0U, childReady, error)) {
+                        invalidHandle = true;
+                        waitError = error;
+                        return true;
+                    }
+                    objectReady = childReady;
+                    break;
+                }
                 }
                 ready[index] = objectReady;
                 allReady = allReady && objectReady;
@@ -646,7 +782,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 setEax(state, kWaitIoCompletion);
                 return true;
             }
-            conditionSatisfied = evaluateReady();
+            if (!invalidHandle) conditionSatisfied = evaluateReady();
         } else {
             conditionSatisfied = evaluateReady();
             if (!conditionSatisfied && timeout != 0U) {
@@ -661,7 +797,8 @@ Win32ApiInstallResult registerThreadWin32Apis(
             }
         }
         if (invalidHandle) {
-            environment.setLastError(kGuestErrorInvalidHandle);
+            environment.setLastError(
+                waitError == 0U ? kGuestErrorInvalidHandle : waitError);
             setEax(state, kWaitFailed);
             return true;
         }
@@ -707,7 +844,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                         setEax(state, kWaitFailed);
                         return true;
                     }
-                } else {
+                } else if (object.kind == WaitObjectKind::thread) {
                     GuestThreadInfo32 info{};
                     std::uint32_t error = 0U;
                     if (!scheduler.getThreadInfo(object.handle, info, error) ||
@@ -770,7 +907,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
                 setEax(state, kWaitFailed);
                 return true;
             }
-        } else {
+        } else if (object.kind == WaitObjectKind::thread) {
             GuestThreadInfo32 info{};
             std::uint32_t error = 0U;
             if (!scheduler.getThreadInfo(object.handle, info, error) ||
@@ -932,6 +1069,7 @@ Win32ApiInstallResult registerThreadWin32Apis(
         {"CreateThread", 24U, createThread},
         {"ExitThread", 4U, exitThread, true},
         {"GetExitCodeThread", 8U, getExitCodeThread},
+        {"GetThreadId", 4U, getThreadId},
         {"WaitForSingleObject", 8U, waitForSingleObject},
         {"WaitForSingleObjectEx", 12U, waitForSingleObjectEx},
         {"WaitForMultipleObjects", 16U, waitForMultipleObjects},

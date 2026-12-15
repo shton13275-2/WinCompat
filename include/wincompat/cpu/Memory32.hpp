@@ -13,6 +13,12 @@ struct MemoryPermissions {
     bool executable{false};
 };
 
+struct MemoryRegionInfo32 {
+    std::uint32_t base{0U};
+    std::uint32_t size{0U};
+    MemoryPermissions permissions{};
+};
+
 class Memory32 {
 public:
     explicit Memory32(std::size_t capacityBytes = 16U * 1024U * 1024U);
@@ -38,6 +44,8 @@ public:
                                 std::size_t length = 1U) const noexcept;
     [[nodiscard]] bool permissionsAt(std::uint32_t address,
                                      MemoryPermissions& permissions) const noexcept;
+    [[nodiscard]] bool queryRegion(
+        std::uint32_t address, MemoryRegionInfo32& info) const noexcept;
     [[nodiscard]] bool readBytes(std::uint32_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool readExecutableBytes(

@@ -4,9 +4,12 @@
 #include "wincompat/cpu/X86Interpreter.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 #include <unordered_map>
 
 namespace wincompat::runtime {
@@ -74,13 +77,16 @@ struct GuestProcessEnvironmentOptions32 {
     std::uint32_t primaryTebAddress{0x7FFDD000U};
     std::uint32_t processParametersAddress{0x7FFDC000U};
     std::uint32_t processHeapAddress{0x7FFDB000U};
+    std::uint32_t environmentAddress{0x7FFD8000U};
+    std::uint32_t environmentBlockAddress{0x7FFD8000U};
+    std::uint32_t commandLineAnsiAddress{0x7FFD9000U};
 };
 
 // Minimal x86 process environment: a PEB, primary-thread TEB, normalized
 // RTL_USER_PROCESS_PARAMETERS prefix, and guest-visible module loader lists.
 // The lists are refreshed after successful dynamic DLL load/unload. PEB.ProcessHeap
 // points to the runtime's opaque guest heap anchor, not a full RTL_HEAP layout.
-// Custom environment variables and TLS expansion slots remain out of scope.
+// TLS expansion slots remain out of scope.
 // The CPU runtime supplies this environment's TEB address as the x86 FS base.
 class GuestProcessEnvironment32 {
 public:
@@ -141,12 +147,22 @@ public:
         std::uint32_t value) noexcept;
 
     [[nodiscard]] bool initialized() const noexcept;
+    [[nodiscard]] const std::string& currentDirectory() const noexcept;
+    [[nodiscard]] bool setCurrentDirectory(
+        std::string_view path, std::uint32_t& error);
     [[nodiscard]] bool loaderDataInitialized() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataAddress() const noexcept;
     [[nodiscard]] std::uint32_t loaderDataSize() const noexcept;
     [[nodiscard]] std::uint32_t pebAddress() const noexcept;
     [[nodiscard]] std::uint32_t primaryTebAddress() const noexcept;
     [[nodiscard]] std::uint32_t processParametersAddress() const noexcept;
+    [[nodiscard]] std::uint32_t commandLineAnsiAddress() const noexcept;
+    [[nodiscard]] std::uint32_t environmentAddress() const noexcept;
+    [[nodiscard]] bool getEnvironmentVariable(
+        std::string_view name, std::string& value) const;
+    [[nodiscard]] bool setEnvironmentVariable(
+        std::string_view name, std::optional<std::string_view> value,
+        std::uint32_t& error);
     [[nodiscard]] const std::string& error() const noexcept;
 
 private:
@@ -164,9 +180,15 @@ private:
     std::string imagePath_;
     std::string commandLine_;
     std::string currentDirectory_;
+    std::uint32_t currentDirectoryBufferAddress_{0U};
+    std::uint16_t currentDirectoryBufferCapacity_{0U};
+    std::uint32_t processParametersUsedBytes_{0U};
+    std::vector<std::pair<std::string, std::string>> environmentVariables_;
+    bool environmentMapped_{false};
     bool pebMapped_{false};
     bool tebMapped_{false};
     bool processParametersMapped_{false};
+    bool commandLineAnsiMapped_{false};
     bool loaderDataMapped_{false};
     bool loaderDataInitialized_{false};
     std::uint32_t loaderDataSize_{0U};

@@ -47,7 +47,7 @@ constexpr std::uint32_t kWaitMultipleExThreadCode = 0x6090U;
 constexpr std::uint32_t kOutputAddress = 0x5000U;
 constexpr std::uint32_t kCoreThunkBase = 0x7000U;
 constexpr std::uint32_t kFileThunkBase = 0x7200U;
-constexpr std::uint32_t kThreadThunkBase = 0x7400U;
+constexpr std::uint32_t kThreadThunkBase = 0x7800U;
 constexpr std::uint32_t kStackBase = 0x8000U;
 constexpr std::uint32_t kStackSize = 4096U;
 constexpr std::uint32_t kStackTop = kStackBase + kStackSize;
@@ -226,7 +226,7 @@ int main() {
     ok &= expect(files.success, "installs shared CloseHandle with thread support");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler, kThreadThunkBase);
-    ok &= expect(threads.success && threads.apiCount == 15U,
+    ok &= expect(threads.success && threads.apiCount == 16U,
                  "installs thread, scheduling, APC, and alertable wait APIs");
 
     const auto createThread = resolveAddress(registry, "CreateThread");
