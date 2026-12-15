@@ -32,6 +32,8 @@ inline constexpr std::uint64_t overflow = 1ULL << 11U;
 // instruction interpreter or a promise of x64 execution support.
 struct CpuState64 {
     std::array<std::uint64_t, 16> registers{};
+    // Legacy SSE XMM register file (128 bits per register).
+    std::array<std::array<std::uint8_t, 16>, 16> xmmRegisters{};
     std::uint64_t rip{0U};
     std::uint64_t rflags{flags64::reserved};
     std::uint64_t fsBase{0U};
