@@ -227,7 +227,7 @@ int main() {
                   << " startup success=" << process.startup().success
                   << " startup error=" << process.startup().error
                   << " DLLs initialized=" << process.startup().dllsInitialized
-                  << " notifications=" << dllNotifications.size() << '\\n';
+                  << " notifications=" << dllNotifications.size() << '\n';
     }
     ok &= expect(loaded.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::running &&
