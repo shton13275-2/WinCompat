@@ -81,6 +81,29 @@ std::vector<std::uint8_t> makeDll() {
     b[0x200U] = 0xC3U;
     return b;
 }
+
+std::vector<std::uint8_t> makeDllWithEntryPoint() {
+    auto b = makeDll();
+    constexpr std::size_t dataSection = kSectionOffset + 40U;
+    // Give the DLL a DllMain at RVA 0x1000. It writes an attach marker to
+    // writable image data and returns TRUE. Keep the exported function at
+    // RVA 0x1010 so the EXE import exercises a separate callable export.
+    write32(b, kOptionalOffset + 16U, 0x1000U);
+    write32(b, 0x440U, 0x1010U);
+    write32(b, dataSection + 36U, 0xC0000040U);
+    const std::array<std::uint8_t, 16U> dllMain{
+        0xC7U, 0x05U, 0xF6U, 0x10U, 0x00U, 0x00U, // mov dword ptr [rip+0x10f6], 1
+        0x01U, 0x00U, 0x00U, 0x00U,
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0xC3U
+    };
+    const std::array<std::uint8_t, 6U> exportedFunction{
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0xC3U
+    };
+    std::copy(dllMain.begin(), dllMain.end(), b.begin() + 0x200U);
+    std::copy(exportedFunction.begin(), exportedFunction.end(), b.begin() + 0x210U);
+    return b;
+}
+
 bool putFile(wincompat::runtime::VirtualFileSystem& fs, const std::string& path,
              const std::vector<std::uint8_t>& bytes) {
     std::uint32_t handle = 0U, error = 0U, written = 0U;
@@ -173,14 +196,15 @@ int main() {
     }
 
     const auto image = makeExe();
-    const auto dll = makeDll();
+    const auto dll = makeDllWithEntryPoint();
     ok &= expect(putFile(fileSystem, "C:/app/sample.dll", dll),
                  "places the imported PE32+ DLL in the process virtual filesystem");
     const auto loaded = process.loadProcess(image, "C:/app/sample.exe");
     ok &= expect(loaded.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::running &&
-                     process.startup().success,
-                 "loads, resolves, initializes, and starts a PE32+ process");
+                     process.startup().success &&
+                     process.startup().dllsInitialized == 1U,
+                 "loads the EXE and runs the imported DLL process-attach entry point");
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kModuleWin32Api64Count +
                      runtime::kThreadWin32Api64Count,
@@ -336,14 +360,18 @@ int main() {
     const bool exportFound = dllHandleFound &&
         process.moduleManager().getProcAddress(
             dllHandle, importedTickCount, exportedAddress, moduleError);
-    ok &= expect(exportFound && exportedAddress == dllHandle + 0x1000U,
-                 "resolves the named DLL export to its mapped code address");
+    ok &= expect(exportFound && exportedAddress == dllHandle + 0x1010U,
+                 "resolves the named DLL export independently from the DLL entry point");
     const bool iatRead = memory.read64(
         0x0000000140001160ULL, importedThunk);
     ok &= expect(iatRead && importedThunk == exportedAddress,
                  "binds the EXE IAT to the guest DLL export");
     ok &= expect(iatRead && memory.canExecute(importedThunk, 1U),
                  "maps the imported DLL export as executable guest code");
+    std::uint64_t attachMarker = 0U;
+    ok &= expect(memory.read64(dllHandle + 0x2100U, attachMarker) &&
+                     attachMarker == 1U,
+                 "executes DLL DllMain(DLL_PROCESS_ATTACH) before the EXE entry point");
     const auto loaderLists = process.bootstrap().pebLoaderLists;
     ok &= expect(loaderLists != nullptr && loaderLists->size() == 2U,
                  "publishes the EXE and imported DLL in the PEB loader list");
