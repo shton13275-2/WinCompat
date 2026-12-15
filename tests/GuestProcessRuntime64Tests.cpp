@@ -278,6 +278,19 @@ int main() {
             ? minimalProcess.loadProcess(minimalImage, "C:/app/minimal.exe")
             : runtime::GuestProcessRuntimeLoadResult64{};
         const auto loaderLists = minimalProcess.bootstrap().pebLoaderLists;
+        if (!initialized || !minimalLoad.success ||
+            minimalProcess.state() != runtime::GuestProcessRuntimeState64::running ||
+            loaderLists == nullptr || loaderLists->size() != 1U ||
+            minimalProcess.moduleManager().loadedModuleCount() != 1U) {
+            std::cerr << "standalone EXE diagnostic: initialized=" << initialized
+                      << " load success=" << minimalLoad.success
+                      << " load error=" << minimalLoad.error
+                      << " state=" << static_cast<int>(minimalProcess.state())
+                      << " loader lists=" << (loaderLists != nullptr)
+                      << " loader list size=" << (loaderLists != nullptr ? loaderLists->size() : 0U)
+                      << " loaded modules=" << minimalProcess.moduleManager().loadedModuleCount()
+                      << '\\n';
+        }
         ok &= expect(initialized && minimalLoad.success &&
                          minimalProcess.state() == runtime::GuestProcessRuntimeState64::running &&
                          loaderLists != nullptr && loaderLists->size() == 1U &&
