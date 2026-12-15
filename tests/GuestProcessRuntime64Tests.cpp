@@ -87,8 +87,9 @@ int main() {
     runtime::VirtualFileSystem fileSystem(1024U * 1024U);
     runtime::GuestProcessRuntime64 process(memory, fileSystem);
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
-    ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count,
-                 "reports the installed core x64 API count");
+    ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count +
+                     runtime::kModuleWin32Api64Count,
+                 "reports the installed core and module x64 API counts");
     {
         cpu::Memory64 apiOnlyMemory(0x10000U);
         runtime::VirtualFileSystem apiOnlyFs(1024U);
@@ -108,8 +109,16 @@ int main() {
                      process.startup().success,
                  "loads, resolves, initializes, and starts a PE32+ process");
     ok &= expect(process.registeredApiCount() ==
-                     runtime::kCoreWin32Api64Count + runtime::kThreadWin32Api64Count,
-                 "installs thread APIs only after the scheduler and TLS adapter exist");
+                     runtime::kCoreWin32Api64Count + runtime::kModuleWin32Api64Count +
+                     runtime::kThreadWin32Api64Count,
+                 "installs thread APIs after scheduler setup while retaining the module API surface");
+    pe::ImportedSymbol importedModuleFileName{};
+    importedModuleFileName.name = "GetModuleFileNameW";
+    const auto moduleFileName = process.apiRegistry().resolve(
+        "kernel32.dll", importedModuleFileName);
+    ok &= expect(moduleFileName.status == runtime::ApiLookupStatus::found &&
+                     process.dispatcher().hasHandler(moduleFileName.guestAddress),
+                 "publishes GetModuleFileNameW through the initialized process runtime");
     std::uint64_t pebImageBase = 0U;
     std::uint64_t tebSelf = 0U;
     std::uint64_t tebPeb = 0U;
