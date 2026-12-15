@@ -18,11 +18,12 @@ final class RuntimeController: ObservableObject {
 
     func load(url: URL) {
         stop()
-        guard url.startAccessingSecurityScopedResource() else {
-            status = "ファイルにアクセスできなかった"
-            return
+        let didStartAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
         }
-        defer { url.stopAccessingSecurityScopedResource() }
 
         do {
             let data = try Data(contentsOf: url)
