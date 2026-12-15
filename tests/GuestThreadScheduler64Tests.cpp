@@ -37,6 +37,56 @@ int main() {
         memory, dispatcher, std::span<const runtime::GuestCodeRegion64>(&region, 1U),
         0x71000000ULL, 77U, 0x4000U, 0x70000000ULL);
     ok &= expect(scheduler.valid(), "constructs x64 scheduler");
+
+    // Executable ranges use half-open intervals: adjacency is valid, while
+    // exact duplicates and partial intersections must be rejected.
+    {
+        const std::array<runtime::GuestCodeRegion64, 2U> adjacent{{
+            {region.base, 7U}, {region.base + 7U, region.size - 7U}
+        }};
+        runtime::GuestThreadScheduler64 adjacentScheduler(
+            memory, dispatcher, adjacent, 0x71000001ULL, 78U,
+            0x4000U, 0x70010000ULL);
+        ok &= expect(adjacentScheduler.valid(),
+                     "accepts adjacent executable regions with no shared bytes");
+    }
+    {
+        const std::array<runtime::GuestCodeRegion64, 2U> duplicate{{
+            region, region
+        }};
+        runtime::GuestThreadScheduler64 duplicateScheduler(
+            memory, dispatcher, duplicate, 0x71000002ULL, 79U,
+            0x4000U, 0x70020000ULL);
+        ok &= expect(!duplicateScheduler.valid() &&
+                         duplicateScheduler.initializationError().find("overlap") !=
+                             std::string::npos,
+                     "rejects an exact duplicate executable region");
+    }
+    {
+        const std::array<runtime::GuestCodeRegion64, 2U> partialOverlap{{
+            {region.base, 9U}, {region.base + 7U, region.size - 7U}
+        }};
+        runtime::GuestThreadScheduler64 overlapScheduler(
+            memory, dispatcher, partialOverlap, 0x71000003ULL, 80U,
+            0x4000U, 0x70030000ULL);
+        ok &= expect(!overlapScheduler.valid() &&
+                         overlapScheduler.initializationError().find("overlap") !=
+                             std::string::npos,
+                     "rejects partially overlapping executable regions");
+    }
+    {
+        const runtime::GuestCodeRegion64 overflowing{
+            std::numeric_limits<std::uint64_t>::max() - 1U, 4U
+        };
+        runtime::GuestThreadScheduler64 overflowScheduler(
+            memory, dispatcher,
+            std::span<const runtime::GuestCodeRegion64>(&overflowing, 1U),
+            0x71000004ULL, 81U, 0x4000U, 0x70040000ULL);
+        ok &= expect(!overflowScheduler.valid() &&
+                         overflowScheduler.initializationError().find("not executable") !=
+                             std::string::npos,
+                     "rejects executable regions whose end address overflows");
+    }
     std::vector<std::uint32_t> switches;
     std::vector<std::uint32_t> attached;
     std::vector<std::uint32_t> detached;
