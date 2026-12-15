@@ -50,6 +50,9 @@ public:
     [[nodiscard]] bool getModuleHandle(std::string_view moduleName,
                                        std::uint64_t& moduleHandle,
                                        std::uint32_t& error) const;
+    [[nodiscard]] bool getModuleFileName(std::uint64_t moduleHandle,
+                                         std::string& fileName,
+                                         std::uint32_t& error) const;
     [[nodiscard]] bool getProcAddress(
         std::uint64_t moduleHandle,
         const pe::ImportedSymbol& symbol,
