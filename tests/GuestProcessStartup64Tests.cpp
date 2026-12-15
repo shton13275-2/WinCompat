@@ -177,13 +177,14 @@ int main() {
                              firstDllEntry, 0x200U, {true, false, true}),
                      "installs the first DLL entry point");
 
-        std::vector<std::uint64_t> initializedDlls;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> dllNotifications;
         runtime::GuestApiDispatcher64 failureDispatcher;
         ok &= expect(failureDispatcher.registerHandler(
             failureThunk,
-            [&initializedDlls](cpu::CpuState64& state, cpu::Memory64&) {
-                initializedDlls.push_back(state.registers[
-                    cpu::registerIndex(cpu::Register64::rcx)]);
+            [&dllNotifications](cpu::CpuState64& state, cpu::Memory64&) {
+                dllNotifications.emplace_back(
+                    state.registers[cpu::registerIndex(cpu::Register64::rcx)],
+                    state.registers[cpu::registerIndex(cpu::Register64::rdx)]);
                 return true;
             }), "registers the first DLL initialization observer");
 
@@ -228,9 +229,12 @@ int main() {
                          failedStartup.state() ==
                              runtime::GuestProcessStartupState64::failed,
                      "fails startup when a later DLL entry point is unavailable");
-        ok &= expect(initializedDlls.size() == 1U &&
-                         initializedDlls[0U] == firstDllBase,
-                     "runs the first DLL attach before the later DLL failure");
+        ok &= expect(dllNotifications.size() == 2U &&
+                         dllNotifications[0U] ==
+                             std::pair<std::uint64_t, std::uint64_t>{firstDllBase, 1U} &&
+                         dllNotifications[1U] ==
+                             std::pair<std::uint64_t, std::uint64_t>{firstDllBase, 0U},
+                     "detaches previously initialized DLLs in reverse order after a later DLL failure");
         ok &= expect(failureMemory.read64(failureTeb + 0x58U, failedTlsVector) &&
                          failedTlsVector == 0U &&
                          failureMemory.regionCount() == baselineRegions,
