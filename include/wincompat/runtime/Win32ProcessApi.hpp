@@ -12,7 +12,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kProcessWin32ApiCount = 8U;
+inline constexpr std::size_t kProcessWin32ApiCount = 9U;
 inline constexpr std::uint32_t kCurrentProcessPseudoHandle = 0xFFFFFFFFU;
 inline constexpr std::uint32_t kProcessStillActive = 259U;
 inline constexpr std::uint32_t kProcessAccessTerminate = 0x00000001U;

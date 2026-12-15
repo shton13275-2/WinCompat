@@ -100,10 +100,15 @@ int main() {
     bool launcherShouldFail = false;
     bool childTerminationCalled = false;
     std::uint32_t childTerminationExitCode = 0U;
+    bool childWaitSignaled = false;
+    std::uint32_t childWaitCalls = 0U;
+    bool lastWaitWasThread = false;
+    std::uint32_t lastWaitTimeout = 0U;
     runtime::GuestChildProcessRequest32 lastChildRequest{};
     processes.setChildProcessLauncher(
         [&launcherCalls, &launcherShouldFail, &childTerminationCalled,
-         &childTerminationExitCode, &lastChildRequest](
+         &childTerminationExitCode, &childWaitSignaled, &childWaitCalls,
+         &lastWaitWasThread, &lastWaitTimeout, &lastChildRequest](
             const runtime::GuestChildProcessRequest32& request,
             Memory32&,
             runtime::GuestChildProcessOperations32& operations,
@@ -116,9 +121,14 @@ int main() {
             }
             operations.processId = 5000U + launcherCalls;
             operations.threadId = 6000U + launcherCalls;
-            operations.wait = [](
-                bool, std::uint32_t, bool& signaled, std::uint32_t& waitError) {
-                signaled = false;
+            operations.wait = [&childWaitSignaled, &childWaitCalls,
+                               &lastWaitWasThread, &lastWaitTimeout](
+                bool threadHandle, std::uint32_t timeout, bool& signaled,
+                std::uint32_t& waitError) {
+                ++childWaitCalls;
+                lastWaitWasThread = threadHandle;
+                lastWaitTimeout = timeout;
+                signaled = childWaitSignaled;
                 waitError = 0U;
                 return true;
             };
@@ -184,13 +194,14 @@ int main() {
     const auto getProcessId = resolve(registry, "kernel32.dll", "GetProcessId");
     const auto getExitCodeProcess = resolve(registry, "kernel32.dll", "GetExitCodeProcess");
     const auto terminateProcess = resolve(registry, "kernel32.dll", "TerminateProcess");
+    const auto waitForSingleObject = resolve(registry, "kernel32.dll", "WaitForSingleObject");
     const auto exitProcess = resolve(registry, "kernel32.dll", "ExitProcess");
     const auto closeHandle = resolve(registry, "kernel32.dll", "CloseHandle");
     const auto createProcessA = resolve(registry, "kernel32.dll", "CreateProcessA");
     const auto createProcessW = resolve(registry, "kernel32.dll", "CreateProcessW");
     ok &= expect(getCurrentProcess && openProcess && getProcessId &&
                      getExitCodeProcess && terminateProcess && exitProcess && closeHandle &&
-                     createProcessA && createProcessW,
+                     waitForSingleObject && createProcessA && createProcessW,
                  "resolves process APIs and CloseHandle");
 
     auto state = invoke(
@@ -210,6 +221,27 @@ int main() {
                      childProcessHandle != 0U && childThreadHandle != 0U &&
                      childProcessId == 5001U && childThreadId == 6001U,
                  "CreateProcessA dispatches to the configured launcher and writes PROCESS_INFORMATION");
+
+    state = invoke(memory, stack, dispatcher, waitForSingleObject,
+                   {childProcessHandle, 0U});
+    ok &= expect(reg(state, Register32::eax) == 0x00000102U &&
+                     childWaitCalls == 1U && !lastWaitWasThread &&
+                     lastWaitTimeout == 0U,
+                 "WaitForSingleObject reports WAIT_TIMEOUT for an active child");
+
+    childWaitSignaled = true;
+    state = invoke(memory, stack, dispatcher, waitForSingleObject,
+                   {childThreadHandle, 250U});
+    ok &= expect(reg(state, Register32::eax) == 0U &&
+                     childWaitCalls == 2U && lastWaitWasThread &&
+                     lastWaitTimeout == 250U,
+                 "WaitForSingleObject waits on the child primary thread");
+
+    state = invoke(memory, stack, dispatcher, waitForSingleObject,
+                   {0xDEAD0000U, 0U});
+    ok &= expect(reg(state, Register32::eax) == 0xFFFFFFFFU &&
+                     environment.lastError() == runtime::kProcessErrorInvalidHandle,
+                 "WaitForSingleObject rejects an invalid child handle");
 
     constexpr std::uint32_t kChildExitCode = 0x1234ABCDU;
     state = invoke(memory, stack, dispatcher, terminateProcess,

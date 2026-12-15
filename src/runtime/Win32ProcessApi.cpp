@@ -658,7 +658,8 @@ Win32ApiInstallResult registerProcessWin32Apis(
     constexpr std::array<const char*, kProcessWin32ApiCount> names{
         "CreateProcessA", "CreateProcessW",
         "GetCurrentProcess", "OpenProcess", "GetProcessId",
-        "GetExitCodeProcess", "TerminateProcess", "ExitProcess"
+        "GetExitCodeProcess", "TerminateProcess", "ExitProcess",
+        "WaitForSingleObject"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -804,6 +805,27 @@ Win32ApiInstallResult registerProcessWin32Apis(
         return true;
     };
 
+    const auto waitForSingleObject = [&processManager, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t handle = 0U;
+        std::uint32_t timeout = 0U;
+        if (!readArgument(guestMemory, stack, 0U, handle) ||
+            !readArgument(guestMemory, stack, 1U, timeout)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0xFFFFFFFFU);
+            return true;
+        }
+        bool signaled = false;
+        std::uint32_t error = 0U;
+        if (!processManager.waitForChild(handle, timeout, signaled, error)) {
+            environment.setLastError(error);
+            setEax(state, 0xFFFFFFFFU);
+            return true;
+        }
+        setEax(state, signaled ? 0U : 0x00000102U);
+        return true;
+    };
+
     const auto exitProcess = [&processManager, &environment](
         CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
         std::uint32_t exitCode = 0U;
@@ -929,7 +951,8 @@ Win32ApiInstallResult registerProcessWin32Apis(
         {"GetProcessId", 4U, getProcessId},
         {"GetExitCodeProcess", 8U, getExitCodeProcess},
         {"TerminateProcess", 8U, terminateProcess, true},
-        {"ExitProcess", 4U, exitProcess, true}
+        {"ExitProcess", 4U, exitProcess, true},
+        {"WaitForSingleObject", 8U, waitForSingleObject}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
