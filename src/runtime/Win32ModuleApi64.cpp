@@ -30,36 +30,78 @@ bool readString(const Memory64& m,std::uint64_t p,std::size_t limit,std::string&
  }} catch(...){out.clear();return false;} out.clear();return false;
 }
 
+bool utf8ToUtf16(std::string_view input, std::u16string& output) {
+ output.clear();
+ try {
+  for(std::size_t i=0;i<input.size();) {
+   const auto first=static_cast<std::uint8_t>(input[i]);
+   std::uint32_t cp=0U; std::size_t count=0U;
+   if(first<0x80U){cp=first;count=1U;}
+   else if((first&0xe0U)==0xc0U){cp=first&0x1fU;count=2U;}
+   else if((first&0xf0U)==0xe0U){cp=first&0x0fU;count=3U;}
+   else if((first&0xf8U)==0xf0U){cp=first&0x07U;count=4U;}
+   else return false;
+   if(i+count>input.size()) return false;
+   for(std::size_t j=1U;j<count;++j) {
+    const auto next=static_cast<std::uint8_t>(input[i+j]);
+    if((next&0xc0U)!=0x80U) return false;
+    cp=(cp<<6U)|(next&0x3fU);
+   }
+   if((count==2U&&cp<0x80U)||(count==3U&&cp<0x800U)||
+      (count==4U&&cp<0x10000U)||cp==0U||cp>0x10ffffU||
+      (cp>=0xd800U&&cp<=0xdfffU)) return false;
+   if(cp<=0xffffU) output.push_back(static_cast<char16_t>(cp));
+   else {cp-=0x10000U;output.push_back(static_cast<char16_t>(0xd800U+(cp>>10U)));
+         output.push_back(static_cast<char16_t>(0xdc00U+(cp&0x3ffU)));}
+   i+=count;
+  }
+ } catch(...) {output.clear();return false;}
+ return !output.empty();
+}
 bool writeModulePath(Memory64& memory, std::uint64_t buffer,
                      std::uint64_t capacity, std::string_view path,
                      bool wide, std::uint64_t& returned,
                      std::uint32_t& error) {
  returned=0U; error=0U;
- if(!buffer || !capacity || capacity>32767U || path.empty() ||
-    path.size()>32767U) { error=kErrorInvalidParameter64; return false; }
- const auto copied=static_cast<std::size_t>(
-     std::min<std::uint64_t>(path.size(),capacity-1U));
- std::vector<std::uint8_t> bytes;
- try {
-  bytes.reserve((copied+1U)*(wide?2U:1U));
-  for(std::size_t i=0;i<copied;++i) {
-   const auto c=static_cast<unsigned char>(path[i]);
-   if(c<0x20U||c>0x7eU) { error=kErrorInvalidParameter64; return false; }
-   bytes.push_back(c);
-   if(wide) bytes.push_back(0U);
-  }
-  bytes.push_back(0U);
-  if(wide) bytes.push_back(0U);
- } catch(...) { error=kErrorInvalidParameter64; return false; }
- if(!memory.writeBytes(buffer,bytes)) {
-  error=kErrorInvalidParameter64; return false;
+ if(!buffer||!capacity||capacity>32767U||path.empty()||path.size()>32767U) {
+  error=kErrorInvalidParameter64;return false;
  }
- const bool truncated=copied<path.size();
+ std::vector<std::uint8_t> bytes;
+ std::size_t copied=0U;
+ try {
+  if(wide) {
+   std::u16string converted;
+   if(!utf8ToUtf16(path,converted)||converted.size()>32767U) {
+    error=kErrorInvalidParameter64;return false;
+   }
+   copied=static_cast<std::size_t>(
+       std::min<std::uint64_t>(converted.size(),capacity-1U));
+   bytes.reserve((copied+1U)*2U);
+   for(std::size_t i=0;i<copied;++i) {
+    const auto unit=static_cast<std::uint16_t>(converted[i]);
+    bytes.push_back(static_cast<std::uint8_t>(unit));
+    bytes.push_back(static_cast<std::uint8_t>(unit>>8U));
+   }
+   bytes.push_back(0U);bytes.push_back(0U);
+  } else {
+   copied=static_cast<std::size_t>(
+       std::min<std::uint64_t>(path.size(),capacity-1U));
+   bytes.reserve(copied+1U);
+   for(std::size_t i=0;i<copied;++i) {
+    const auto c=static_cast<unsigned char>(path[i]);
+    if(c<0x20U||c>0x7eU) {error=kErrorInvalidParameter64;return false;}
+    bytes.push_back(c);
+   }
+   bytes.push_back(0U);
+  }
+ } catch(...) {error=kErrorInvalidParameter64;return false;}
+ if(!memory.writeBytes(buffer,bytes)) {error=kErrorInvalidParameter64;return false;}
+ const auto pathLength=wide?([&](){std::u16string v;return utf8ToUtf16(path,v)?v.size():0U;}()):path.size();
+ const bool truncated=copied<pathLength;
  returned=truncated?capacity:static_cast<std::uint64_t>(copied);
  if(truncated) error=kErrorInsufficientBuffer64;
  return true;
 }
-
 }
 Win32ApiInstallResult64 registerModuleWin32Apis64(ApiRegistry& registry,
  GuestApiDispatcher64& dispatcher,Memory64& memory,Win32ApiEnvironment64& env,
