@@ -1128,5 +1128,107 @@ int main() {
                      "preserves backward external branch targets below the code region");
     }
 
+    {
+        constexpr std::uint64_t simdBase = 0x0000000145000000ULL;
+        Memory64 simdMemory(0x1000U);
+        ok &= expect(simdMemory.map(
+                         simdBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps guest memory for SSE vector tests");
+        std::array<std::uint8_t, 16U> vectorInput{};
+        for (std::size_t index = 0U; index < vectorInput.size(); ++index)
+            vectorInput[index] = static_cast<std::uint8_t>(index + 1U);
+        ok &= expect(simdMemory.writeBytes(simdBase + 1U, vectorInput),
+                     "initializes an unaligned 128-bit SSE source");
+        CpuState64 simdState{};
+        simdState.registers[registerIndex(Register64::rbx)] = simdBase + 1U;
+        constexpr std::array<std::uint8_t, 3U> movupsLoad{
+            0x0FU, 0x10U, 0x03U // movups xmm0, [rbx]
+        };
+        const auto movupsResult = run64(movupsLoad, simdMemory, simdState);
+        ok &= expect(movupsResult.completed() &&
+                         movupsResult.state.xmmRegisters[0U] == vectorInput,
+                     "MOVUPS loads an unaligned 128-bit guest-memory value");
+        constexpr std::array<std::uint8_t, 4U> movupsStore{
+            0x0FU, 0x11U, 0x43U, 0x20U // movups [rbx+0x20], xmm0
+        };
+        auto storeState = movupsResult.state;
+        storeState.rip = 0U; // Each run64 span starts at offset zero.
+        const auto storeResult = run64(
+            movupsStore, simdMemory, storeState);
+        std::array<std::uint8_t, 16U> storedVector{};
+        ok &= expect(storeResult.completed() &&
+                         simdMemory.readBytes(simdBase + 0x21U, storedVector) &&
+                         storedVector == vectorInput,
+                     "MOVUPS stores all 128 bits to an unaligned guest address");
+
+        CpuState64 alignedState{};
+        alignedState.xmmRegisters[1U] = vectorInput;
+        constexpr std::array<std::uint8_t, 4U> movdqaRegister{
+            0x66U, 0x0FU, 0x6FU, 0xC1U // movdqa xmm0, xmm1
+        };
+        const auto movdqaResult = run64(movdqaRegister, alignedState);
+        ok &= expect(movdqaResult.completed() &&
+                         movdqaResult.state.xmmRegisters[0U] == vectorInput,
+                     "MOVDQA copies a full XMM register");
+        constexpr std::array<std::uint8_t, 5U> movdquUnaligned{
+            0xF3U, 0x0FU, 0x6FU, 0x43U, 0x01U // movdqu xmm0, [rbx+1]
+        };
+        alignedState.registers[registerIndex(Register64::rbx)] = simdBase;
+        const auto movdquResult = run64(
+            movdquUnaligned, simdMemory, alignedState);
+        ok &= expect(movdquResult.completed() &&
+                         movdquResult.state.xmmRegisters[0U] == vectorInput,
+                     "MOVDQU accepts an unaligned 128-bit memory operand");
+
+        CpuState64 xorState{};
+        xorState.xmmRegisters[0U].fill(0xF0U);
+        xorState.xmmRegisters[1U].fill(0x0FU);
+        std::array<std::uint8_t, 16U> xorExpected{};
+        xorExpected.fill(0xFFU);
+        constexpr std::array<std::uint8_t, 4U> pxor{
+            0x66U, 0x0FU, 0xEFU, 0xC1U // pxor xmm0, xmm1
+        };
+        const auto xorResult = run64(pxor, xorState);
+        ok &= expect(xorResult.completed() &&
+                         xorResult.state.xmmRegisters[0U] ==
+                             xorExpected,
+                     "PXOR performs a 128-bit bitwise XOR");
+
+        constexpr std::array<std::uint8_t, 4U> xorps{
+            0x0FU, 0x57U, 0xC1U, 0x90U // xorps xmm0, xmm1; nop
+        };
+        const auto xorpsResult = run64(xorps, xorState);
+        ok &= expect(xorpsResult.completed() &&
+                         xorpsResult.state.xmmRegisters[0U] ==
+                             xorExpected,
+                     "XORPS shares the XMM bitwise execution path");
+
+        constexpr std::array<std::uint8_t, 3U> movapsMisaligned{
+            0x0FU, 0x28U, 0x03U // movaps xmm0, [rbx]
+        };
+        const auto alignmentFault = run64(
+            movapsMisaligned, simdMemory, simdState);
+        ok &= expect(alignmentFault.reason == StopReason64::memoryFault,
+                     "MOVAPS rejects an unaligned memory operand");
+
+        constexpr std::array<std::uint8_t, 4U> movdqaMisaligned{
+            0x66U, 0x0FU, 0x6FU, 0x03U // movdqa xmm0, [rbx]
+        };
+        const auto dqaAlignmentFault = run64(
+            movdqaMisaligned, simdMemory, simdState);
+        ok &= expect(dqaAlignmentFault.reason == StopReason64::memoryFault,
+                     "MOVDQA rejects an unaligned memory operand");
+
+        constexpr std::array<std::uint8_t, 4U> movapsExtended{
+            0x44U, 0x0FU, 0x10U, 0xC1U // movups xmm8, xmm1
+        };
+        const auto extendedResult = run64(movapsExtended, alignedState);
+        ok &= expect(extendedResult.completed() &&
+                         extendedResult.state.xmmRegisters[8U] ==
+                             alignedState.xmmRegisters[1U],
+                     "REX.R selects XMM8 in an SSE register move");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

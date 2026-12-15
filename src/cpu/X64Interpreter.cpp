@@ -1,5 +1,6 @@
 #include "wincompat/cpu/X64Interpreter.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -391,6 +392,31 @@ void writeGprWidth(CpuState64& state, std::size_t reg,
     return memory->writeBytes(operand.address,
                               std::span<const std::uint8_t>(bytes, width));
 }
+[[nodiscard]] bool readXmmOperand(
+    const Operand& operand, const CpuState64& state, Memory64* memory,
+    std::array<std::uint8_t, 16U>& value) noexcept {
+    if (operand.isRegister) {
+        if (operand.registerNumber >= state.xmmRegisters.size()) return false;
+        value = state.xmmRegisters[operand.registerNumber];
+        return true;
+    }
+    return memory != nullptr &&
+        memory->readBytes(operand.address, std::span<std::uint8_t>(value));
+}
+
+[[nodiscard]] bool writeXmmOperand(
+    const Operand& operand, CpuState64& state, Memory64* memory,
+    const std::array<std::uint8_t, 16U>& value) noexcept {
+    if (operand.isRegister) {
+        if (operand.registerNumber >= state.xmmRegisters.size()) return false;
+        state.xmmRegisters[operand.registerNumber] = value;
+        return true;
+    }
+    return memory != nullptr &&
+        memory->writeBytes(operand.address,
+                           std::span<const std::uint8_t>(value));
+}
+
 [[nodiscard]] ExecutionResult64 failure(CpuState64 state, StopReason64 reason,
                                         std::uint64_t executed,
                                         const std::string& message) {
@@ -422,10 +448,12 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         bool hasRex = false;
         std::uint8_t rex = 0U;
         bool operandSize16 = false;
+        std::uint8_t mandatoryPrefix = 0U;
         while (hasRange(code, cursor, 1U)) {
             const auto prefix = code[cursor];
-            if (prefix == 0x66U) {
-                operandSize16 = true;
+            if (prefix == 0x66U || prefix == 0xF2U || prefix == 0xF3U) {
+                if (prefix == 0x66U) operandSize16 = true;
+                mandatoryPrefix = prefix;
                 // A legacy prefix after REX makes that earlier REX ineffective.
                 hasRex = false;
                 rex = 0U;
@@ -447,7 +475,72 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated two-byte x64 opcode");
             const auto secondOpcode = code[cursor++];
-            if (secondOpcode >= 0x80U && secondOpcode <= 0x8FU) {
+            const bool vectorMoveLoad =
+                secondOpcode == 0x10U || secondOpcode == 0x28U ||
+                secondOpcode == 0x6FU;
+            const bool vectorMoveStore =
+                secondOpcode == 0x11U || secondOpcode == 0x29U ||
+                secondOpcode == 0x7FU;
+            const bool vectorXor =
+                secondOpcode == 0x57U || secondOpcode == 0xEFU;
+            if (vectorMoveLoad || vectorMoveStore) {
+                const bool alignedMove = secondOpcode == 0x28U ||
+                    secondOpcode == 0x29U ||
+                    ((secondOpcode == 0x6FU || secondOpcode == 0x7FU) &&
+                     mandatoryPrefix == 0x66U);
+                const bool validEncoding =
+                    (secondOpcode == 0x10U || secondOpcode == 0x11U ||
+                     secondOpcode == 0x28U || secondOpcode == 0x29U)
+                        ? (mandatoryPrefix == 0U || mandatoryPrefix == 0x66U)
+                        : (mandatoryPrefix == 0x66U || mandatoryPrefix == 0xF3U);
+                if (!validEncoding)
+                    return failure(state, StopReason64::invalidOpcode, executed,
+                                   "Unsupported SSE move prefix combination");
+                DecodedModRm decoded{};
+                std::string decodeError;
+                if (!decodeModRm(code, cursor, rex, state, codeBase,
+                                 decoded, decodeError))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, decodeError);
+                if (alignedMove && !decoded.rm.isRegister &&
+                    (decoded.rm.address & 0x0FULL) != 0U)
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "Aligned SSE move uses an unaligned memory operand");
+                std::array<std::uint8_t, 16U> value{};
+                if (vectorMoveLoad) {
+                    if (!readXmmOperand(decoded.rm, state, memory, value))
+                        return failure(state, StopReason64::memoryFault, executed,
+                                       "SSE move source is unmapped or unreadable");
+                    state.xmmRegisters[decoded.reg] = value;
+                } else {
+                    value = state.xmmRegisters[decoded.reg];
+                    if (!writeXmmOperand(decoded.rm, state, memory, value))
+                        return failure(state, StopReason64::memoryFault, executed,
+                                       "SSE move destination is unmapped or not writable");
+                }
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+            } else if (vectorXor) {
+                const bool validEncoding =
+                    (secondOpcode == 0x57U &&
+                     (mandatoryPrefix == 0U || mandatoryPrefix == 0x66U)) ||
+                    (secondOpcode == 0xEFU && mandatoryPrefix == 0x66U);
+                if (!validEncoding)
+                    return failure(state, StopReason64::invalidOpcode, executed,
+                                   "Unsupported SSE XOR prefix combination");
+                DecodedModRm decoded{};
+                std::string decodeError;
+                if (!decodeModRm(code, cursor, rex, state, codeBase,
+                                 decoded, decodeError))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, decodeError);
+                std::array<std::uint8_t, 16U> source{};
+                if (!readXmmOperand(decoded.rm, state, memory, source))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "SSE XOR source is unmapped or unreadable");
+                for (std::size_t index = 0U; index < source.size(); ++index)
+                    state.xmmRegisters[decoded.reg][index] ^= source[index];
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+            } else if (secondOpcode >= 0x80U && secondOpcode <= 0x8FU) {
                 if (!hasRange(code, cursor, 4U))
                     return failure(state, StopReason64::truncatedInstruction,
                                    executed, "Truncated near conditional branch");
