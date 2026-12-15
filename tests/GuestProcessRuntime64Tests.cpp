@@ -180,6 +180,17 @@ int main() {
         ok &= expect(fileA.first && fileA.second == expectedPath.size() && ansiMatches,
                      "GetModuleFileNameA(NULL) writes the running executable path");
 
+        const auto fileAByHandle = invoke(
+            getModuleFileNameA.guestAddress, handleA.second, buffer, 64U);
+        ansiMatches = memory.readBytes(buffer, ansiPath);
+        for (std::size_t i = 0U; i < expectedPath.size() && ansiMatches; ++i) {
+            ansiMatches = ansiPath[i] == static_cast<std::uint8_t>(expectedPath[i]);
+        }
+        ansiMatches = ansiMatches && ansiPath[expectedPath.size()] == 0U;
+        ok &= expect(fileAByHandle.first &&
+                         fileAByHandle.second == expectedPath.size() && ansiMatches,
+                     "GetModuleFileNameA accepts the HMODULE returned by GetModuleHandleA(NULL)");
+
         const auto fileW = invoke(getModuleFileNameW.guestAddress, 0U, buffer, 64U);
         std::vector<std::uint8_t> widePath((expectedPath.size() + 1U) * 2U, 0U);
         bool wideMatches = memory.readBytes(buffer, widePath);
@@ -193,6 +204,21 @@ int main() {
             widePath[expectedPath.size() * 2U + 1U] == 0U;
         ok &= expect(fileW.first && fileW.second == expectedPath.size() && wideMatches,
                      "GetModuleFileNameW(NULL) writes the running executable path as UTF-16");
+
+        const auto fileWByHandle = invoke(
+            getModuleFileNameW.guestAddress, handleW.second, buffer, 64U);
+        wideMatches = memory.readBytes(buffer, widePath);
+        for (std::size_t i = 0U; i < expectedPath.size() && wideMatches; ++i) {
+            wideMatches = widePath[i * 2U] ==
+                              static_cast<std::uint8_t>(expectedPath[i]) &&
+                          widePath[i * 2U + 1U] == 0U;
+        }
+        wideMatches = wideMatches &&
+            widePath[expectedPath.size() * 2U] == 0U &&
+            widePath[expectedPath.size() * 2U + 1U] == 0U;
+        ok &= expect(fileWByHandle.first &&
+                         fileWByHandle.second == expectedPath.size() && wideMatches,
+                     "GetModuleFileNameW accepts the HMODULE returned by GetModuleHandleW(NULL)");
     }
     std::uint64_t pebImageBase = 0U;
     std::uint64_t tebSelf = 0U;
