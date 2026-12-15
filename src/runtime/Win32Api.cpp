@@ -22,6 +22,7 @@ constexpr std::uint32_t kThunkBytes =
     static_cast<std::uint32_t>(kCoreWin32ApiCount) * kThunkStride;
 constexpr std::uint64_t kFileTimeUnixEpochOffset = 116444736000000000ULL;
 constexpr std::uint64_t kPerformanceFrequency = 1000000000ULL;
+constexpr std::uint32_t kErrorNoAccess = 998U;
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
     state.registers[static_cast<std::size_t>(Register32::eax)] = value;
@@ -60,6 +61,36 @@ bool writeGuestU64(Memory32& memory,
         static_cast<std::uint8_t>((value >> 56U) & 0xFFULL)
     };
     return memory.writeBytes(address, bytes);
+}
+
+bool writeX86SystemInfo(Memory32& memory, std::uint32_t output) noexcept {
+    constexpr std::size_t kSystemInfoSize = 36U;
+    if (output == 0U || !memory.canWrite(output, kSystemInfoSize)) {
+        return false;
+    }
+    std::array<std::uint8_t, kSystemInfoSize> info{};
+    const auto store16 = [&info](std::size_t offset, std::uint16_t value) {
+        info[offset] = static_cast<std::uint8_t>(value);
+        info[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    };
+    const auto store32 = [&info](std::size_t offset, std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            info[offset + byte] = static_cast<std::uint8_t>(
+                value >> (byte * 8U));
+        }
+    };
+    // Return the same stable x86 guest profile on every host architecture.
+    store32(0U, 0U); // dwOemId
+    store32(4U, 0x1000U); // dwPageSize
+    store32(8U, 0x00010000U); // lpMinimumApplicationAddress
+    store32(12U, 0x7FFEFFFFU); // lpMaximumApplicationAddress
+    store32(16U, 1U); // dwActiveProcessorMask
+    store32(20U, 1U); // dwNumberOfProcessors
+    store32(24U, 586U); // PROCESSOR_INTEL_PENTIUM
+    store32(28U, 0x10000U); // dwAllocationGranularity
+    store16(32U, 5U); // wProcessorLevel
+    store16(34U, 0U); // wProcessorRevision
+    return memory.writeBytes(output, info);
 }
 
 struct ApiDefinition {
@@ -212,7 +243,9 @@ Win32ApiInstallResult registerCoreWin32Apis(
         "IsDebuggerPresent",
         "QueryPerformanceCounter",
         "QueryPerformanceFrequency",
-        "GetSystemTimeAsFileTime"
+        "GetSystemTimeAsFileTime",
+        "GetSystemInfo",
+        "GetNativeSystemInfo"
     };
 
     // Reject collisions before mapping memory or changing either registry.
@@ -343,6 +376,16 @@ Win32ApiInstallResult registerCoreWin32Apis(
         }
         return true;
     };
+    const auto getSystemInfo = [&environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t outputAddress = 0U;
+        if (!readStackArgument(guestMemory, stack, 0U, outputAddress) ||
+            !writeX86SystemInfo(guestMemory, outputAddress)) {
+            environment.setLastError(kErrorNoAccess);
+        }
+        setEax(state, 0U);
+        return true;
+    };
 
     const std::array<ApiDefinition, kCoreWin32ApiCount> definitions{{
         {"GetLastError", 0U, getLastError},
@@ -354,7 +397,9 @@ Win32ApiInstallResult registerCoreWin32Apis(
         {"IsDebuggerPresent", 0U, isDebuggerPresent},
         {"QueryPerformanceCounter", 4U, queryPerformanceCounter},
         {"QueryPerformanceFrequency", 4U, queryPerformanceFrequency},
-        {"GetSystemTimeAsFileTime", 4U, getSystemTimeAsFileTime}
+        {"GetSystemTimeAsFileTime", 4U, getSystemTimeAsFileTime},
+        {"GetSystemInfo", 4U, getSystemInfo},
+        {"GetNativeSystemInfo", 4U, getSystemInfo}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {

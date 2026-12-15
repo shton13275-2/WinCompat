@@ -309,6 +309,16 @@ bool Memory32::permissionsAt(
     return true;
 }
 
+bool Memory32::queryRegion(
+    std::uint32_t address, MemoryRegionInfo32& info) const noexcept {
+    const auto* region = findRegion(address, 1U);
+    if (region == nullptr) return false;
+    info.base = region->base;
+    info.size = static_cast<std::uint32_t>(region->bytes.size());
+    info.permissions = region->permissions;
+    return true;
+}
+
 const Memory32::Region* Memory32::findRegion(
     std::uint32_t address,
     std::size_t length) const noexcept {

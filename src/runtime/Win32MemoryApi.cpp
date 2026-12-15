@@ -19,6 +19,12 @@ constexpr std::uint32_t kThunkStride=16U;
 constexpr std::uint32_t kThunkBytes=
     static_cast<std::uint32_t>(kMemoryWin32ApiCount)*kThunkStride;
 constexpr std::uint32_t kHeapFlags=kHeapNoSerialize|kHeapZeroMemory;
+std::uint32_t guestProtection(MemoryPermissions permissions) noexcept {
+    if(permissions.executable) return permissions.writable?kPageExecuteReadWrite:
+        permissions.readable?kPageExecuteRead:kPageExecute;
+    return permissions.writable?kPageReadWrite:
+        permissions.readable?kPageReadOnly:kPageNoAccess;
+}
 void setEax(CpuState32& s,std::uint32_t v) noexcept {
     s.registers[static_cast<std::size_t>(Register32::eax)]=v;
 }
@@ -93,6 +99,7 @@ const GuestMemoryManager::Allocation* GuestMemoryManager::findAllocation(
 }
 bool GuestMemoryManager::allocateNew(std::uint32_t size,
     MemoryPermissions permissions,Kind kind,bool committed,
+    std::uint32_t allocationProtection,
     std::uint32_t& base) noexcept {
     if(memory_==nullptr||size==0U||
        memory_->mappedBytes()>memory_->capacityBytes()||
@@ -105,7 +112,8 @@ bool GuestMemoryManager::allocateNew(std::uint32_t size,
     for(std::size_t i=0;i<attempts&&candidate+size<=upper;++i) {
         const auto guestBase=static_cast<std::uint32_t>(candidate);
         if(memory_->map(guestBase,size,permissions)) {
-            try { allocations_.push_back({guestBase,size,kind,committed}); }
+            try { allocations_.push_back(
+                {guestBase,size,kind,committed,allocationProtection}); }
             catch(...) { static_cast<void>(memory_->unmap(guestBase,size)); return false; }
             const auto next=candidate+size;
             nextAddress_=static_cast<std::uint32_t>(
@@ -135,13 +143,14 @@ bool GuestMemoryManager::virtualAlloc(std::uint32_t requested,
             MemoryPermissions{false,false,false};
         std::uint32_t base=0U;
         if(requested==0U) {
-            if(!allocateNew(rounded,initial,Kind::virtualMemory,commit,base))
+            if(!allocateNew(rounded,initial,Kind::virtualMemory,commit,
+                            protect,base))
                 return false;
         } else {
             if(memory_==nullptr||!memory_->map(requested,rounded,initial))
                 return false;
             try { allocations_.push_back(
-                {requested,rounded,Kind::virtualMemory,commit}); }
+                {requested,rounded,Kind::virtualMemory,commit,protect}); }
             catch(...) { static_cast<void>(memory_->unmap(requested,rounded)); return false; }
             base=requested;
         }
@@ -335,7 +344,7 @@ bool GuestMemoryManager::heapReAlloc(
     std::uint32_t newAddress = 0U;
     if (!allocateNew(
             roundedSize, {true, true, false},
-            Kind::processHeap, true, newAddress)) {
+            Kind::processHeap, true, kPageReadWrite, newAddress)) {
         return false;
     }
 
@@ -410,7 +419,8 @@ bool GuestMemoryManager::heapAlloc(std::uint32_t heap,std::uint32_t flags,
     if(heap==0U||heap!=processHeapHandle()||(flags&~kHeapFlags)!=0U) return false;
     std::uint32_t rounded=0U;
     if(!roundToPage(size,rounded)) return false;
-    return allocateNew(rounded,{true,true,false},Kind::processHeap,true,address);
+    return allocateNew(rounded,{true,true,false},Kind::processHeap,true,
+                       kPageReadWrite,address);
 }
 bool GuestMemoryManager::heapFree(std::uint32_t heap,std::uint32_t flags,
     std::uint32_t address) noexcept {
@@ -431,6 +441,33 @@ std::size_t GuestMemoryManager::allocationCount() const noexcept {
     return allocations_.size();
 }
 
+bool GuestMemoryManager::queryMemoryInformation(
+    std::uint32_t address,
+    GuestMemoryInformation32& information) const noexcept {
+    for (const auto& allocation : allocations_) {
+        const auto begin = static_cast<std::uint64_t>(allocation.base);
+        const auto end = begin + allocation.size;
+        if (address < begin || static_cast<std::uint64_t>(address) >= end) {
+            continue;
+        }
+        information.allocationBase = allocation.base;
+        information.regionSize = allocation.size;
+        information.allocationProtection = allocation.allocationProtection;
+        information.state = allocation.committed ? kMemCommit : kMemReserve;
+        information.type = 0x20000U; // MEM_PRIVATE
+        if (allocation.committed) {
+            MemoryPermissions current{};
+            if (memory_ == nullptr ||
+                !memory_->permissionsAt(address, current)) return false;
+            information.protection = guestProtection(current);
+        } else {
+            information.protection = 0U;
+        }
+        return true;
+    }
+    return false;
+}
+
 Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
     GuestApiDispatcher& dispatcher,Memory32& memory,
     Win32ApiEnvironment& environment,GuestMemoryManager& manager,
@@ -443,7 +480,8 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
     }
     constexpr std::array<const char*,kMemoryWin32ApiCount> names{
         "VirtualAlloc","VirtualProtect","VirtualFree","GetProcessHeap",
-        "HeapAlloc","HeapReAlloc","HeapSize","HeapValidate","HeapFree"};
+        "HeapAlloc","HeapReAlloc","HeapSize","HeapValidate","HeapFree",
+        "VirtualQuery"};
     for(std::size_t i=0;i<names.size();++i) {
         const auto address=thunkBase+static_cast<std::uint32_t>(i)*kThunkStride;
         if(dispatcher.hasHandler(address)) {
@@ -562,12 +600,70 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         if(!ok) environment.setLastError(kWin32ErrorInvalidParameter);
         setEax(s,ok?1U:0U); return true;
     };
+    const auto virtualQuery=[&environment,&manager](
+        CpuState32& s,Memory32& m,const Stack32& st) {
+        std::uint32_t address=0U,output=0U,outputSize=0U;
+        if(!argument(m,st,0U,address)||!argument(m,st,1U,output)||
+           !argument(m,st,2U,outputSize)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(s,0U); return true;
+        }
+        constexpr std::uint32_t kMemoryBasicInformationSize=32U;
+        if(output==0U||!m.canWrite(output,kMemoryBasicInformationSize)) {
+            environment.setLastError(kMemoryErrorNoAccess);
+            setEax(s,0U); return true;
+        }
+        if(outputSize<kMemoryBasicInformationSize) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(s,0U); return true;
+        }
+        GuestMemoryInformation32 information{};
+        if(!manager.queryMemoryInformation(address,information)) {
+            cpu::MemoryRegionInfo32 region{};
+            if(!m.queryRegion(address,region)) {
+                environment.setLastError(kWin32ErrorInvalidParameter);
+                setEax(s,0U); return true;
+            }
+            information.allocationBase=region.base;
+            information.regionSize=region.size;
+            information.allocationProtection=guestProtection(region.permissions);
+            information.state=kMemCommit;
+            information.protection=guestProtection(region.permissions);
+            information.type=0x20000U; // MEM_PRIVATE
+        }
+        if(information.regionSize==0U) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(s,0U); return true;
+        }
+        std::array<std::uint8_t,kMemoryBasicInformationSize> bytes{};
+        const auto store16=[&bytes](std::size_t offset,std::uint16_t value) {
+            bytes[offset]=static_cast<std::uint8_t>(value);
+            bytes[offset+1U]=static_cast<std::uint8_t>(value>>8U);
+        };
+        const auto store32=[&bytes](std::size_t offset,std::uint32_t value) {
+            for(std::size_t byte=0U;byte<4U;++byte)
+                bytes[offset+byte]=static_cast<std::uint8_t>(value>>(byte*8U));
+        };
+        store32(0U,information.allocationBase);
+        store32(4U,information.allocationBase);
+        store32(8U,information.allocationProtection);
+        store16(12U,0U); // PartitionId
+        store32(16U,information.regionSize);
+        store32(20U,information.state);
+        store32(24U,information.protection);
+        store32(28U,information.type);
+        if(!m.writeBytes(output,bytes)) {
+            environment.setLastError(kMemoryErrorNoAccess);
+            setEax(s,0U); return true;
+        }
+        setEax(s,kMemoryBasicInformationSize); return true;
+    };
     const std::array<Definition,kMemoryWin32ApiCount> definitions{{
         {"VirtualAlloc",16U,virtualAlloc},{"VirtualProtect",16U,virtualProtect},
         {"VirtualFree",12U,virtualFree},{"GetProcessHeap",0U,getProcessHeap},
         {"HeapAlloc",12U,heapAlloc},{"HeapReAlloc",16U,heapReAlloc},
         {"HeapSize",12U,heapSize},{"HeapValidate",12U,heapValidate},
-        {"HeapFree",12U,heapFree}}};
+        {"HeapFree",12U,heapFree},{"VirtualQuery",12U,virtualQuery}}};
     for(std::size_t i=0;i<definitions.size();++i) {
         const auto address=thunkBase+static_cast<std::uint32_t>(i)*kThunkStride;
         const auto& d=definitions[i];

@@ -246,5 +246,88 @@ int main() {
                      "rolls back all process TLS mappings and clears the TEB vector after DLL startup failure");
     }
 
+    {
+        constexpr std::uint64_t firstBase = 0x0000000188000000ULL;
+        constexpr std::uint64_t secondBase = 0x0000000189000000ULL;
+        constexpr std::uint64_t exeFailureBase = 0x000000018A000000ULL;
+        constexpr std::uint64_t firstCallback = firstBase + 0x1000U;
+        constexpr std::uint64_t secondCallback = secondBase + 0x1000U;
+        constexpr std::uint64_t observerThunk = 0x000000018B000000ULL;
+        constexpr std::uint64_t rollbackTeb = 0x000000007C400000ULL;
+        cpu::Memory64 rollbackMemory(0x10000U);
+        ok &= expect(
+            rollbackMemory.map(firstBase, 0x1000U, {true, true, false}) &&
+                rollbackMemory.map(secondBase, 0x1000U, {true, true, false}) &&
+                rollbackMemory.map(exeFailureBase, 0x1000U, {true, true, false}) &&
+                rollbackMemory.map(firstCallback, 0x200U, {true, true, true}) &&
+                rollbackMemory.map(secondCallback, 0x200U, {true, true, true}) &&
+                rollbackMemory.map(observerThunk, 0x10U, {true, false, true}) &&
+                rollbackMemory.map(rollbackTeb, 0x1000U, {true, true, false}),
+            "maps the TLS callback failure rollback fixture");
+        const auto firstCode = makeCallThenReturn(firstCallback, observerThunk);
+        const auto secondCode = makeCallThenReturn(secondCallback, observerThunk);
+        ok &= expect(rollbackMemory.writeBytes(firstCallback, firstCode) &&
+                         rollbackMemory.writeBytes(secondCallback, secondCode) &&
+                         rollbackMemory.protect(firstCallback, 0x200U,
+                                                {true, false, true}) &&
+                         rollbackMemory.protect(secondCallback, 0x200U,
+                                                {true, false, true}),
+                     "installs two TLS callbacks sharing an observer thunk");
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> notifications;
+        runtime::GuestApiDispatcher64 rollbackDispatcher;
+        ok &= expect(rollbackDispatcher.registerHandler(
+            observerThunk, [&notifications](cpu::CpuState64& state,
+                                           cpu::Memory64&) {
+                notifications.emplace_back(
+                    state.registers[cpu::registerIndex(cpu::Register64::rcx)],
+                    state.registers[cpu::registerIndex(cpu::Register64::rdx)]);
+                return true;
+            }), "registers the TLS attach/detach observer");
+        runtime::GuestProcessBootstrapResult64 rollbackBootstrap{};
+        rollbackBootstrap.valid = true;
+        rollbackBootstrap.image.imageBase = exeFailureBase;
+        rollbackBootstrap.image.entryPoint = exeFailureBase + 0x800U;
+        rollbackBootstrap.tebBase = rollbackTeb;
+        const runtime::GuestLoadedModuleInfo64 firstModule{
+            "first.dll", "first.dll", firstBase, 0U, 0x2000U, true,
+            pe::TlsDirectory64{0U, 0U, 0x100U, 0U, 0U, 0U, {0x1000U}}
+        };
+        const runtime::GuestLoadedModuleInfo64 secondModule{
+            "second.dll", "second.dll", secondBase, 0U, 0x2000U, true,
+            pe::TlsDirectory64{0U, 0U, 0x100U, 0U, 0U, 0U, {0x1000U}}
+        };
+        const runtime::GuestLoadedModuleInfo64 failedExe{
+            "failed.exe", "failed.exe", exeFailureBase,
+            exeFailureBase + 0x800U, 0x2000U, false, {}
+        };
+        const std::array<runtime::GuestLoadedModuleInfo64, 2> rollbackDlls{{
+            firstModule, secondModule
+        }};
+        const std::array<runtime::GuestCodeRegion64, 2> rollbackRegions{{
+            {firstCallback, firstCode.size()},
+            {secondCallback, secondCode.size()}
+        }};
+        runtime::GuestProcessStartup64 rollbackStartup;
+        const auto rollbackBaseline = rollbackMemory.regionCount();
+        const auto rollbackResult = rollbackStartup.initialize(
+            rollbackMemory, rollbackBootstrap, rollbackDlls, failedExe,
+            0x0000000064000000ULL, 0x0000000065000000ULL,
+            rollbackRegions, rollbackDispatcher, 0x000000007D400000ULL,
+            0x1000U, 0x000000007E400000ULL);
+        ok &= expect(!rollbackResult.success && notifications.size() == 6U &&
+                         notifications[0U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 1U} &&
+                         notifications[1U] == std::pair<std::uint64_t, std::uint64_t>{secondBase, 1U} &&
+                         notifications[2U] == std::pair<std::uint64_t, std::uint64_t>{secondBase, 0U} &&
+                         notifications[3U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 0U} &&
+                         notifications[4U] == std::pair<std::uint64_t, std::uint64_t>{secondBase, 0U} &&
+                         notifications[5U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 0U},
+                     "rolls back completed DLL attach notifications in exact reverse order after a later TLS callback fails");
+        std::uint64_t rollbackVector = 1U;
+        ok &= expect(rollbackMemory.read64(rollbackTeb + 0x58U, rollbackVector) &&
+                         rollbackVector == 0U &&
+                         rollbackMemory.regionCount() == rollbackBaseline,
+                     "releases static TLS after TLS callback failure rollback");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

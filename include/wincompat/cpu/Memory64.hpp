@@ -13,6 +13,12 @@ struct MemoryPermissions64 {
     bool executable{false};
 };
 
+struct MemoryRegionInfo64 {
+    std::uint64_t base{0U};
+    std::uint64_t size{0U};
+    MemoryPermissions64 permissions{};
+};
+
 // Sparse, bounded guest address space for x86-64. Host pointers are never
 // exposed as guest addresses; each mapping owns its backing bytes.
 class Memory64 {
@@ -42,6 +48,8 @@ public:
                                 std::size_t length = 1U) const noexcept;
     [[nodiscard]] bool canExecute(std::uint64_t address,
                                   std::size_t length = 1U) const noexcept;
+    [[nodiscard]] bool queryRegion(
+        std::uint64_t address, MemoryRegionInfo64& info) const noexcept;
     [[nodiscard]] bool readBytes(std::uint64_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool writeBytes(std::uint64_t address,

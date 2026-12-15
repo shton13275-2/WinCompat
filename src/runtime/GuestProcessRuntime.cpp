@@ -204,7 +204,7 @@ bool GuestProcessRuntime32::initialize() {
 
     result = registerThreadWin32Apis(
         registry_, dispatcher_, *memory_, environment_, threadScheduler_,
-        baseForSet(6U), &syncObjects_);
+        baseForSet(6U), &syncObjects_, &processManager_);
     if (!acceptInstall("Thread", result)) {
         return false;
     }

@@ -126,7 +126,7 @@ int main() {
     const auto fileApis = runtime::registerFileWin32Apis(
         registry, dispatcher, memory, environment, fileSystem, kFileThunk,
         nullptr, nullptr, nullptr, &processEnvironment);
-    ok &= expect(core.success && core.apiCount == 10U,
+    ok &= expect(core.success && core.apiCount == 12U,
                  "installs core Win32 APIs");
     ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
                  "installs memory and heap APIs");

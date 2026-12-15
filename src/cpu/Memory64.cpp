@@ -176,6 +176,16 @@ bool Memory64::canExecute(std::uint64_t address, std::size_t length) const noexc
     return checkRange(address, length, false, false, true);
 }
 
+bool Memory64::queryRegion(
+    std::uint64_t address, MemoryRegionInfo64& info) const noexcept {
+    const auto* region = findRegion(address);
+    if (region == nullptr) return false;
+    info.base = region->base;
+    info.size = static_cast<std::uint64_t>(region->bytes.size());
+    info.permissions = region->permissions;
+    return true;
+}
+
 bool Memory64::readBytes(std::uint64_t address,
                          std::span<std::uint8_t> destination) const noexcept {
     if (destination.empty()) {

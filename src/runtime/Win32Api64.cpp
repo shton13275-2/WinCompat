@@ -36,6 +36,75 @@ void setReturnValue(CpuState64& state, std::uint64_t value) noexcept {
     state.registers[cpu::registerIndex(Register64::rax)] = value;
 }
 
+bool writeX64SystemInfo(Memory64& memory, std::uint64_t output) noexcept {
+    // SYSTEM_INFO has a 48-byte x64 layout. Report a stable Windows x64 guest
+    // profile independent of the host CPU (for example ARM64 on iOS).
+    if (output == 0U || !memory.canWrite(output, 48U)) return false;
+    std::array<std::uint8_t, 48U> info{};
+    const auto store16 = [&info](std::size_t offset, std::uint16_t value) {
+        info[offset] = static_cast<std::uint8_t>(value);
+        info[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    };
+    const auto store32 = [&info](std::size_t offset, std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            info[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+        }
+    };
+    const auto store64 = [&info](std::size_t offset, std::uint64_t value) {
+        for (std::size_t byte = 0U; byte < 8U; ++byte) {
+            info[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+        }
+    };
+    store16(0U, 9U); // PROCESSOR_ARCHITECTURE_AMD64
+    store32(4U, 0x1000U);
+    store64(8U, 0x0000000000010000ULL);
+    store64(16U, 0x00007FFFFFFEFFFFULL);
+    store64(24U, 1U); // one modeled guest processor
+    store32(32U, 1U);
+    store32(36U, 8664U); // PROCESSOR_AMD64
+    store32(40U, 0x10000U);
+    store16(44U, 6U);
+    store16(46U, 0U);
+    return memory.writeBytes(output, info);
+}
+
+std::uint32_t guestPageProtection(
+    cpu::MemoryPermissions64 permissions) noexcept {
+    if (permissions.executable) {
+        return permissions.writable ? 0x40U
+            : permissions.readable ? 0x20U : 0x10U;
+    }
+    return permissions.writable ? 0x04U
+        : permissions.readable ? 0x02U : 0x01U;
+}
+
+bool writeMemoryBasicInformation64(
+    Memory64& memory, std::uint64_t output,
+    const cpu::MemoryRegionInfo64& region) noexcept {
+    constexpr std::size_t kStructureSize = 48U;
+    if (output == 0U || !memory.canWrite(output, kStructureSize)) return false;
+    std::array<std::uint8_t, kStructureSize> bytes{};
+    const auto store32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            bytes[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+        }
+    };
+    const auto store64 = [&bytes](std::size_t offset, std::uint64_t value) {
+        for (std::size_t byte = 0U; byte < 8U; ++byte) {
+            bytes[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+        }
+    };
+    const auto protection = guestPageProtection(region.permissions);
+    store64(0U, region.base);
+    store64(8U, region.base);
+    store32(16U, protection);
+    store64(24U, region.size);
+    store32(32U, 0x1000U); // MEM_COMMIT
+    store32(36U, protection);
+    store32(40U, 0x20000U); // MEM_PRIVATE
+    return memory.writeBytes(output, bytes);
+}
+
 struct ApiDefinition64 {
     const char* name;
     GuestApiHandler64 handler;
@@ -203,7 +272,10 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         "GetCurrentThreadId",
         "IsDebuggerPresent",
         "QueryPerformanceCounter",
-        "QueryPerformanceFrequency"
+        "QueryPerformanceFrequency",
+        "GetSystemInfo",
+        "GetNativeSystemInfo",
+        "VirtualQuery"
     };
     for (std::size_t index = 0U; index < kNames.size(); ++index) {
         const auto address = thunkBase +
@@ -301,6 +373,54 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
                 return true;
             }
             setReturnValue(state, 1U);
+            return true;
+        }},
+        {"GetSystemInfo", [&environment](CpuState64& state, Memory64& guestMemory) {
+            if (!writeX64SystemInfo(guestMemory, argument(state, 0U))) {
+                environment.setLastError(kWin32ErrorNoAccess64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"GetNativeSystemInfo", [&environment](CpuState64& state, Memory64& guestMemory) {
+            if (!writeX64SystemInfo(guestMemory, argument(state, 0U))) {
+                environment.setLastError(kWin32ErrorNoAccess64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"VirtualQuery", [&environment](CpuState64& state, Memory64& guestMemory) {
+            constexpr std::uint64_t kMemoryBasicInformationSize = 48U;
+            const auto address = argument(state, 0U);
+            const auto output = argument(state, 1U);
+            const auto outputSize = argument(state, 2U);
+            if (output == 0U || outputSize < kMemoryBasicInformationSize ||
+                !guestMemory.canWrite(output,
+                    static_cast<std::size_t>(kMemoryBasicInformationSize))) {
+                environment.setLastError(
+                    output == 0U || !guestMemory.canWrite(
+                        output, static_cast<std::size_t>(kMemoryBasicInformationSize))
+                        ? kWin32ErrorNoAccess64
+                        : kWin32ErrorInvalidParameter64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            cpu::MemoryRegionInfo64 region{};
+            if (!guestMemory.queryRegion(address, region)) {
+                environment.setLastError(kWin32ErrorInvalidParameter64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            if (!writeMemoryBasicInformation64(guestMemory, output, region)) {
+                environment.setLastError(kWin32ErrorNoAccess64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, kMemoryBasicInformationSize);
             return true;
         }}
     }};

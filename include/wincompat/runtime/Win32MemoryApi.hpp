@@ -19,7 +19,17 @@ inline constexpr std::uint32_t kPageExecuteRead=0x20U;
 inline constexpr std::uint32_t kPageExecuteReadWrite=0x40U;
 inline constexpr std::uint32_t kHeapNoSerialize=0x01U;
 inline constexpr std::uint32_t kHeapZeroMemory=0x08U;
-inline constexpr std::size_t kMemoryWin32ApiCount=9U;
+inline constexpr std::size_t kMemoryWin32ApiCount=10U;
+inline constexpr std::uint32_t kMemoryErrorNoAccess=998U;
+
+struct GuestMemoryInformation32 {
+    std::uint32_t allocationBase{0U};
+    std::uint32_t regionSize{0U};
+    std::uint32_t allocationProtection{0U};
+    std::uint32_t state{0U};
+    std::uint32_t protection{0U};
+    std::uint32_t type{0U};
+};
 
 class GuestMemoryManager {
 public:
@@ -56,6 +66,8 @@ public:
     [[nodiscard]] bool heapFree(std::uint32_t heapHandle, std::uint32_t flags,
         std::uint32_t address) noexcept;
     [[nodiscard]] std::size_t allocationCount() const noexcept;
+    [[nodiscard]] bool queryMemoryInformation(
+        std::uint32_t address, GuestMemoryInformation32& information) const noexcept;
 private:
     enum class Kind { virtualMemory, processHeap };
     struct Allocation {
@@ -63,6 +75,7 @@ private:
         std::uint32_t size{0U};
         Kind kind{Kind::virtualMemory};
         bool committed{false};
+        std::uint32_t allocationProtection{kPageReadWrite};
     };
     [[nodiscard]] static bool roundToPage(std::uint32_t size,
         std::uint32_t& rounded) noexcept;
@@ -74,6 +87,7 @@ private:
         Kind kind) const noexcept;
     [[nodiscard]] bool allocateNew(std::uint32_t size,
         cpu::MemoryPermissions permissions, Kind kind, bool committed,
+        std::uint32_t allocationProtection,
         std::uint32_t& base) noexcept;
     cpu::Memory32* memory_{nullptr};
     std::uint32_t nextAddress_{0x10000000U};

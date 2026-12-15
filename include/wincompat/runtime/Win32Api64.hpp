@@ -13,8 +13,9 @@
 namespace wincompat::runtime {
 
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
+inline constexpr std::uint32_t kWin32ErrorNoAccess64 = 998U;
 inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
-inline constexpr std::size_t kCoreWin32Api64Count = 9U;
+inline constexpr std::size_t kCoreWin32Api64Count = 12U;
 
 class Win32ApiEnvironment64 {
 public:
