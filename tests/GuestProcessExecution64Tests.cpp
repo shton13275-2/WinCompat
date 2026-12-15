@@ -29,12 +29,15 @@ int main() {
                  memory.map(stackBase, stackSize, {true, true, false}),
                  "maps process code, API thunk, TEB, and stack");
 
-    const auto nextInstruction = codeBase + 5U;
+    const auto nextInstruction = codeBase + 8U;
     const auto displacement = static_cast<std::int32_t>(
         static_cast<std::int64_t>(apiThunk) -
         static_cast<std::int64_t>(nextInstruction));
     const auto raw = static_cast<std::uint32_t>(displacement);
-    const std::array<std::uint8_t, 6U> code{
+    // Exercise SSE through the resumable process session before dispatching
+    // the API call and returning from the guest entry point.
+    const std::array<std::uint8_t, 9U> code{
+        0x0FU, 0x57U, 0xC1U, // xorps xmm0, xmm1
         0xE8U,
         static_cast<std::uint8_t>(raw & 0xFFU),
         static_cast<std::uint8_t>((raw >> 8U) & 0xFFU),
@@ -50,6 +53,9 @@ int main() {
     startup.success = true;
     startup.initialState.rip = codeBase;
     startup.initialState.gsBase = tebBase;
+    startup.initialState.xmmRegisters[1U].fill(0x0FU);
+    std::array<std::uint8_t, 16U> expectedXmm{};
+    expectedXmm.fill(0x0FU);
     startup.initialState.registers[
         cpu::registerIndex(cpu::Register64::rsp)] =
             stackBase + stackSize - 8U;
@@ -70,7 +76,8 @@ int main() {
         memory, startup, regions, dispatcher, exitAddress, 100U);
     ok &= expect(executed.success && executed.exitCode == 42U &&
                  executed.execution.state.rip == exitAddress &&
-                 executed.execution.state.gsBase == tebBase,
+                 executed.execution.state.gsBase == tebBase &&
+                 executed.execution.state.xmmRegisters[0U] == expectedXmm,
                  "dispatches guest API calls, completes at the exit sentinel, and preserves the primary TEB GS base");
 
 
@@ -82,16 +89,27 @@ int main() {
     ok &= expect(firstQuantum.state ==
                      runtime::GuestProcessExecutionState64::yielded &&
                  firstQuantum.execution.reason == cpu::StopReason64::instructionLimit &&
+                 firstQuantum.execution.state.xmmRegisters[0U] == expectedXmm &&
+                 session.cpuState().xmmRegisters[0U] == expectedXmm &&
                  session.instructionsExecuted() == 1U,
-                 "yields after one instruction while retaining progress");
+                 "executes SSE and preserves XMM state across the first quantum");
     const auto secondQuantum = session.runQuantum(
         memory, regions, dispatcher, exitAddress, 1U);
     ok &= expect(secondQuantum.state ==
-                     runtime::GuestProcessExecutionState64::completed &&
-                 secondQuantum.exitCode == 42U &&
-                 session.cpuState().gsBase == tebBase &&
+                     runtime::GuestProcessExecutionState64::yielded &&
+                 secondQuantum.execution.reason == cpu::StopReason64::instructionLimit &&
+                 session.cpuState().xmmRegisters[0U] == expectedXmm &&
                  session.instructionsExecuted() == 2U,
-                 "resumes the primary context and completes with its GS base intact");
+                 "preserves XMM state while dispatching the following guest API call");
+    const auto thirdQuantum = session.runQuantum(
+        memory, regions, dispatcher, exitAddress, 1U);
+    ok &= expect(thirdQuantum.state ==
+                     runtime::GuestProcessExecutionState64::completed &&
+                 thirdQuantum.exitCode == 42U &&
+                 session.cpuState().gsBase == tebBase &&
+                 session.cpuState().xmmRegisters[0U] == expectedXmm &&
+                 session.instructionsExecuted() == 3U,
+                 "resumes after API dispatch and completes with XMM state intact");
 
 
     // End-to-end primary WaitForSingleObject coordination. The primary must
