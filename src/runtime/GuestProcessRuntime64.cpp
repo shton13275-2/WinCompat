@@ -48,6 +48,17 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += installed.apiCount;
     coreThunksMapped_ = true;
+    const auto moduleApis = registerModuleWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_, moduleManager_,
+        options_.moduleThunkBase);
+    if (!moduleApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 module API installation failed: " + moduleApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += moduleApis.apiCount;
+    moduleThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::initialized;
     return true;
 }
@@ -300,6 +311,8 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
     };
     if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
                       threadThunksMapped_) ||
+        !releaseRange(options_.moduleThunkBase, kModuleWin32Api64Count,
+                      moduleThunksMapped_) ||
         !releaseRange(options_.coreThunkBase, kCoreWin32Api64Count,
                       coreThunksMapped_)) {
         return false;
