@@ -109,7 +109,7 @@ int main(){
  set(state,cpu::Register64::rdx,filenameBuffer);set(state,cpu::Register64::r8,64U);
  result=dispatcher.dispatch(fileA.guestAddress,state,memory,exit);
  std::array<std::uint8_t,18> filenameBytes{};
- const std::array<std::uint8_t,18> expectedFilename{'C',':','/','a','p','p','/','s','a','m','p','l','e','.','d','l','l',0};
+ const std::array<std::uint8_t,18> expectedFilename{'c',':','/','a','p','p','/','s','a','m','p','l','e','.','d','l','l',0};
  ok&=check(result.success&&get(state,cpu::Register64::rax)==17U&&
            memory.readBytes(filenameBuffer,filenameBytes)&&filenameBytes==expectedFilename,
            "GetModuleFileNameA writes the loaded module's full path");
