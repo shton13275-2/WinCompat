@@ -208,7 +208,7 @@ int main() {
     }
 
     {
-        Memory32 memory(64U); ok &= expect(memory.map(0x2000U,0x1000U), "maps query test region");
+        Memory32 memory(0x1000U); ok &= expect(memory.map(0x2000U,0x1000U), "maps query test region");
         wincompat::cpu::MemoryRegionInfo32 info{}; bool mapped=true;
         ok &= expect(memory.queryAddressSpace(0x1000U,info,mapped) && !mapped && info.base==0U && info.size==0x2000U, "queries free gap before mapped region");
         ok &= expect(memory.queryAddressSpace(0x2800U,info,mapped) && mapped && info.base==0x2000U && info.size==0x1000U, "queries mapped region");
