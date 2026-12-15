@@ -36,7 +36,7 @@ final class RuntimeController: ObservableObject {
             }
 
             let loadResult = data.withUnsafeBytes { rawBuffer in
-                url.path.withCString { guestPath in
+                ("C:/WinCompat/" + url.lastPathComponent).withCString { guestPath in
                     wc_runtime_load_executable(
                         newRuntime,
                         rawBuffer.bindMemory(to: UInt8.self).baseAddress,
