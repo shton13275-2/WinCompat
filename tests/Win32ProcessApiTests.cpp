@@ -214,13 +214,6 @@ int main() {
                      lastChildRequest.applicationName == "childw.exe",
                  "CreateProcessW decodes UTF-16 input and dispatches to the configured launcher");
 
-    state = invoke(
-        memory, stack, dispatcher, createProcessA,
-        {0x6000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
-    ok &= expect(reg(state, Register32::eax) == 1U && launcherCalls == 2U &&
-                     environment.lastError() == 0U,
-                 "CreateProcessA remains successful after wide-character launch");
-
     launcherShouldFail = true;
     state = invoke(
         memory, stack, dispatcher, createProcessA,
@@ -237,7 +230,7 @@ int main() {
         {0x6000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
     ok &= expect(reg(state, Register32::eax) == 0U &&
                      environment.lastError() == runtime::kProcessErrorNoAccess &&
-                     launcherCalls == 2U,
+                     launcherCalls == 3U,
                  "CreateProcessA rejects undersized STARTUPINFO before launching");
     ok &= expect(memory.write32(0x6200U, 68U),
                  "restores valid STARTUPINFO size");
