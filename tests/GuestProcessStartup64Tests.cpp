@@ -152,5 +152,90 @@ int main() {
     ok &= expect(runtime::releaseGuestProcessTls64(memory, teardown),
                  "allows idempotent repeated TLS teardown");
 
+    {
+        constexpr std::uint64_t firstDllBase = 0x0000000184000000ULL;
+        constexpr std::uint64_t secondDllBase = 0x0000000185000000ULL;
+        constexpr std::uint64_t failedExeBase = 0x0000000186000000ULL;
+        constexpr std::uint64_t firstDllEntry = firstDllBase + 0x1000U;
+        constexpr std::uint64_t secondDllEntry = secondDllBase + 0x1000U;
+        constexpr std::uint64_t failedExeEntry = failedExeBase + 0x1000U;
+        constexpr std::uint64_t failureThunk = 0x0000000187000000ULL;
+        constexpr std::uint64_t failureTeb = 0x000000007C300000ULL;
+
+        cpu::Memory64 failureMemory(0x10000U);
+        ok &= expect(
+            failureMemory.map(firstDllBase, 0x1000U, {true, true, false}) &&
+                failureMemory.map(secondDllBase, 0x1000U, {true, true, false}) &&
+                failureMemory.map(failedExeBase, 0x1000U, {true, true, false}) &&
+                failureMemory.map(firstDllEntry, 0x200U, {true, true, true}) &&
+                failureMemory.map(failureThunk, 0x10U, {true, false, true}) &&
+                failureMemory.map(failureTeb, 0x1000U, {true, true, false}),
+            "maps the process-startup rollback fixture");
+        const auto firstDllCode = makeCallThenReturn(firstDllEntry, failureThunk);
+        ok &= expect(failureMemory.writeBytes(firstDllEntry, firstDllCode) &&
+                         failureMemory.protect(
+                             firstDllEntry, 0x200U, {true, false, true}),
+                     "installs the first DLL entry point");
+
+        std::vector<std::uint64_t> initializedDlls;
+        runtime::GuestApiDispatcher64 failureDispatcher;
+        ok &= expect(failureDispatcher.registerHandler(
+            failureThunk,
+            [&initializedDlls](cpu::CpuState64& state, cpu::Memory64&) {
+                initializedDlls.push_back(state.registers[
+                    cpu::registerIndex(cpu::Register64::rcx)]);
+                return true;
+            }), "registers the first DLL initialization observer");
+
+        runtime::GuestProcessBootstrapResult64 failureBootstrap{};
+        failureBootstrap.valid = true;
+        failureBootstrap.image.imageBase = failedExeBase;
+        failureBootstrap.image.entryPoint = failedExeEntry;
+        failureBootstrap.image.hasEntryPoint = true;
+        failureBootstrap.tebBase = failureTeb;
+        failureBootstrap.initialState.rip = failedExeEntry;
+        failureBootstrap.initialState.gsBase = failureTeb;
+
+        const runtime::GuestLoadedModuleInfo64 firstDll{
+            "first.dll", "first.dll", firstDllBase, firstDllEntry, 0x2000U, true,
+            pe::TlsDirectory64{0U, 0U, 0x100U, 0U, 0U, 0U, {}}
+        };
+        const runtime::GuestLoadedModuleInfo64 secondDll{
+            "second.dll", "second.dll", secondDllBase, secondDllEntry,
+            0x2000U, true,
+            pe::TlsDirectory64{0U, 0U, 0x100U, 0U, 0U, 0U, {}}
+        };
+        const runtime::GuestLoadedModuleInfo64 failedExecutable{
+            "failed.exe", "failed.exe", failedExeBase, failedExeEntry,
+            0x2000U, false, {}
+        };
+        const std::array<runtime::GuestLoadedModuleInfo64, 2> failureDlls{{
+            firstDll, secondDll
+        }};
+        const std::array<runtime::GuestCodeRegion64, 1> failureCodeRegions{{
+            {firstDllEntry, firstDllCode.size()}
+        }};
+        runtime::GuestProcessStartup64 failedStartup;
+        const auto baselineRegions = failureMemory.regionCount();
+        const auto failedResult = failedStartup.initialize(
+            failureMemory, failureBootstrap, failureDlls, failedExecutable,
+            0x0000000062000000ULL, 0x0000000063000000ULL,
+            failureCodeRegions, failureDispatcher, 0x000000007D300000ULL,
+            0x1000U, 0x000000007E300000ULL);
+
+        std::uint64_t failedTlsVector = 1U;
+        ok &= expect(!failedResult.success && failedResult.dllsInitialized == 1U &&
+                         failedStartup.state() ==
+                             runtime::GuestProcessStartupState64::failed,
+                     "fails startup when a later DLL entry point is unavailable");
+        ok &= expect(initializedDlls.size() == 1U &&
+                         initializedDlls[0U] == firstDllBase,
+                     "runs the first DLL attach before the later DLL failure");
+        ok &= expect(failureMemory.read64(failureTeb + 0x58U, failedTlsVector) &&
+                         failedTlsVector == 0U &&
+                         failureMemory.regionCount() == baselineRegions,
+                     "rolls back all process TLS mappings and clears the TEB vector after DLL startup failure");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
