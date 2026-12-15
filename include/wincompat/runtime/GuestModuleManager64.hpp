@@ -21,6 +21,7 @@ class GuestPebLoaderLists64;
 inline constexpr std::uint32_t kErrorModuleNotFound64 = 126U;
 inline constexpr std::uint32_t kErrorProcedureNotFound64 = 127U;
 inline constexpr std::uint32_t kErrorInvalidParameter64 = 87U;
+inline constexpr std::uint32_t kErrorInsufficientBuffer64 = 122U;
 
 struct GuestLoadedModuleInfo64 {
     std::string baseName;
