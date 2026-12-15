@@ -14,6 +14,7 @@ constexpr std::size_t kPeOffset = 0x80U;
 constexpr std::size_t kOptionalOffset = 0x98U;
 constexpr std::size_t kSectionOffset = kOptionalOffset + 0xF0U;
 constexpr std::uint64_t kDllMainObserverThunk = 0x0000000180004000ULL;
+constexpr std::uint64_t kDependencyDllMainObserverThunk = 0x0000000180014000ULL;
 
 struct DllNotification {
     std::uint64_t imageBase{0U};
@@ -210,6 +211,10 @@ int main() {
         kDllMainObserverThunk, 0x1000U, {true, false, true});
     ok &= expect(observerThunkMapped,
                  "maps the guest DLL notification observer thunk");
+    const bool dependencyObserverThunkMapped = memory.map(
+        kDependencyDllMainObserverThunk, 0x1000U, {true, false, true});
+    ok &= expect(dependencyObserverThunkMapped,
+                 "maps the dependency DLL notification observer thunk");
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
     std::vector<DllNotification> dllNotifications;
     ok &= expect(process.dispatcher().registerHandler(
@@ -223,6 +228,17 @@ int main() {
                          return true;
                      }),
                  "registers a guest-call observer for DLL process notifications");
+    ok &= expect(process.dispatcher().registerHandler(
+                     kDependencyDllMainObserverThunk,
+                     [&dllNotifications](cpu::CpuState64& state, cpu::Memory64&) {
+                         dllNotifications.push_back({
+                             state.registers[cpu::registerIndex(cpu::Register64::rcx)],
+                             state.registers[cpu::registerIndex(cpu::Register64::rdx)],
+                             state.registers[cpu::registerIndex(cpu::Register64::r8)]
+                         });
+                         return true;
+                     }),
+                 "registers the dependency DLL notification observer");
     ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count +
                      runtime::kModuleWin32Api64Count,
                  "reports the installed core and module x64 API counts");
@@ -452,9 +468,12 @@ int main() {
     if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
     const bool observerThunkUnmapped = memory.unmap(
         kDllMainObserverThunk, 0x1000U);
-    ok &= expect(observerThunkUnmapped,
-                 "releases the test-owned DLL notification observer mapping");
+    const bool dependencyObserverThunkUnmapped = memory.unmap(
+        kDependencyDllMainObserverThunk, 0x1000U);
+    ok &= expect(observerThunkUnmapped && dependencyObserverThunkUnmapped,
+                 "releases both test-owned DLL notification observer mappings");
     ok &= expect(shutdown.success && observerThunkUnmapped &&
+                     dependencyObserverThunkUnmapped &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
                      memory.mappedBytes() == 0U &&
                      process.apiRegistry().moduleCount() == 0U &&
