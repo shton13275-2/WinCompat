@@ -1152,8 +1152,10 @@ int main() {
         constexpr std::array<std::uint8_t, 4U> movupsStore{
             0x0FU, 0x11U, 0x43U, 0x20U // movups [rbx+0x20], xmm0
         };
+        auto storeState = movupsResult.state;
+        storeState.rip = 0U; // Each run64 span starts at offset zero.
         const auto storeResult = run64(
-            movupsStore, simdMemory, movupsResult.state);
+            movupsStore, simdMemory, storeState);
         std::array<std::uint8_t, 16U> storedVector{};
         ok &= expect(storeResult.completed() &&
                          simdMemory.readBytes(simdBase + 0x21U, storedVector) &&
@@ -1182,13 +1184,15 @@ int main() {
         CpuState64 xorState{};
         xorState.xmmRegisters[0U].fill(0xF0U);
         xorState.xmmRegisters[1U].fill(0x0FU);
+        std::array<std::uint8_t, 16U> xorExpected{};
+        xorExpected.fill(0xFFU);
         constexpr std::array<std::uint8_t, 4U> pxor{
             0x66U, 0x0FU, 0xEFU, 0xC1U // pxor xmm0, xmm1
         };
         const auto xorResult = run64(pxor, xorState);
         ok &= expect(xorResult.completed() &&
                          xorResult.state.xmmRegisters[0U] ==
-                             std::array<std::uint8_t, 16U>{},
+                             xorExpected,
                      "PXOR performs a 128-bit bitwise XOR");
 
         constexpr std::array<std::uint8_t, 4U> xorps{
@@ -1197,7 +1201,7 @@ int main() {
         const auto xorpsResult = run64(xorps, xorState);
         ok &= expect(xorpsResult.completed() &&
                          xorpsResult.state.xmmRegisters[0U] ==
-                             std::array<std::uint8_t, 16U>{},
+                             xorExpected,
                      "XORPS shares the XMM bitwise execution path");
 
         constexpr std::array<std::uint8_t, 3U> movapsMisaligned{
