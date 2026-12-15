@@ -133,6 +133,7 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
     executable_.imageSize = metadata.image.sizeOfImage;
     executable_.hasTlsDirectory = tls.present;
     if (tls.present) executable_.tlsDirectory = tls.tls;
+    moduleManager_.registerMainExecutable(executable_);
 
     try {
         dependencyFirstDlls_ = moduleManager_.snapshotInitializationOrder();
@@ -288,6 +289,7 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
         state_ = GuestProcessRuntimeState64::shuttingDown;
         return result;
     }
+    moduleManager_.clearMainExecutable();
     state_ = GuestProcessRuntimeState64::released;
     return result;
 }
