@@ -52,8 +52,39 @@ int main() {
                          "C:\\Apps", error) &&
                          error == 0U && environment.initialized(),
                      "maps and initializes the x86 PEB, primary TEB and process parameters");
-        ok &= expect(memory.regionCount() == initialRegionCount + 3U,
-                     "maps PEB, TEB and process parameters as separate guest pages");
+        ok &= expect(memory.regionCount() == initialRegionCount + 5U,
+                     "maps PEB, TEB, process parameters, environment and ANSI command line as separate guest pages");
+        const auto commandLineAnsiAddress =
+            environment.commandLineAnsiAddress();
+        const std::string expectedCommandLine =
+            "\"C:\\Apps\\Demo.exe\" --self-test";
+        std::array<std::uint8_t, 36U> commandLineAnsiBytes{};
+        ok &= expect(commandLineAnsiAddress != 0U &&
+                         memory.readBytes(commandLineAnsiAddress,
+                                          commandLineAnsiBytes) &&
+                         std::string(
+                             commandLineAnsiBytes.begin(),
+                             commandLineAnsiBytes.begin() +
+                                 static_cast<std::ptrdiff_t>(
+                                     expectedCommandLine.size())) ==
+                             expectedCommandLine &&
+                         commandLineAnsiBytes[expectedCommandLine.size()] == 0U,
+                     "stores a persistent NUL-terminated ANSI command line");
+
+        std::uint32_t environmentPointer = 0U;
+        std::uint8_t emptyEnvironmentFirst = 0xFFU;
+        std::uint8_t emptyEnvironmentSecond = 0xFFU;
+        ok &= expect(
+            environment.environmentAddress() != 0U &&
+                memory.read32(
+                    environment.processParametersAddress() +
+                        wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
+                    environmentPointer) &&
+                environmentPointer == environment.environmentAddress() &&
+                memory.read8(environmentPointer, emptyEnvironmentFirst) &&
+                memory.read8(environmentPointer + 1U, emptyEnvironmentSecond) &&
+                emptyEnvironmentFirst == 0U && emptyEnvironmentSecond == 0U,
+            "points process parameters at a dedicated double-NUL environment block");
 
         std::uint32_t imageBase = 0U;
         std::uint32_t self = 0U;
@@ -231,8 +262,8 @@ int main() {
                         wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
                     environmentBuffer) &&
                 memory.read32(environmentBuffer, emptyEnvironment) &&
-                environmentBuffer > processParameters &&
-                environmentBuffer - processParameters == processParameterLength &&
+                environmentBuffer == environment.environmentAddress() &&
+                environmentBuffer != processParameters &&
                 emptyEnvironment == 0U &&
                 memory.read8(currentDirectoryBuffer,
                              firstCurrentDirectoryCharacter) &&
@@ -261,6 +292,76 @@ int main() {
                     readU16(memory, processParameters +
                         wincompat::runtime::kGuestProcessParameters32CommandLineOffset)) == 0U,
             "stores normalized process parameters and absolute UTF-16 string pointers");
+
+        const std::string environmentValue = "C:\\Temp";
+        ok &= expect(
+            environment.setEnvironmentVariable(
+                "TEMP", std::string_view(environmentValue), error) &&
+                error == 0U,
+            "updates the process environment");
+        std::array<std::uint8_t, 28U> expectedEnvironmentBytes{};
+        const std::string environmentEntry = "TEMP=" + environmentValue;
+        for (std::size_t index = 0U; index < environmentEntry.size(); ++index) {
+            expectedEnvironmentBytes[index * 2U] =
+                static_cast<std::uint8_t>(environmentEntry[index]);
+        }
+        std::array<std::uint8_t, 28U> actualEnvironmentBytes{};
+        ok &= expect(
+            memory.readBytes(
+                environment.environmentAddress(), actualEnvironmentBytes) &&
+                actualEnvironmentBytes == expectedEnvironmentBytes,
+            "serializes UTF-16 NAME=VALUE entries with a double-NUL block terminator");
+
+        std::uint32_t debugEnvironment = 0U;
+        std::uint32_t debugLength = 0U;
+        std::uint32_t debugMaximum = 0U;
+        std::uint32_t debugFlags = 0U;
+        std::uint32_t debugCurrent = 0U;
+        std::uint32_t debugImage = 0U;
+        std::uint32_t debugCommand = 0U;
+        std::uint32_t debugEmpty = 1U;
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32EnvironmentOffset,
+            debugEnvironment));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32LengthOffset,
+            debugLength));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32MaximumLengthOffset,
+            debugMaximum));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32FlagsOffset,
+            debugFlags));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32CurrentDirectoryOffset +
+                wincompat::runtime::kGuestUnicodeString32BufferOffset,
+            debugCurrent));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32ImagePathOffset +
+                wincompat::runtime::kGuestUnicodeString32BufferOffset,
+            debugImage));
+        static_cast<void>(memory.read32(
+            processParameters + wincompat::runtime::kGuestProcessParameters32CommandLineOffset +
+                wincompat::runtime::kGuestUnicodeString32BufferOffset,
+            debugCommand));
+        static_cast<void>(memory.read32(debugEnvironment, debugEmpty));
+        std::cerr << "DEBUG params=" << std::hex << processParameters
+                  << " env=" << debugEnvironment
+                  << " envGetter=" << environment.environmentAddress()
+                  << " empty=" << debugEmpty
+                  << " len=" << debugLength << " max=" << debugMaximum
+                  << " flags=" << debugFlags
+                  << " cwd=" << debugCurrent << " image=" << debugImage
+                  << " command=" << debugCommand
+                  << " imageLen=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32ImagePathOffset)
+                  << " imageMax=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32ImagePathOffset + 2U)
+                  << " commandLen=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32CommandLineOffset)
+                  << " commandMax=" << readU16(memory, processParameters +
+                      wincompat::runtime::kGuestProcessParameters32CommandLineOffset + 2U)
+                  << std::dec << '\n';
 
         const std::array<wincompat::runtime::GuestLoaderModule32, 2U>
             loaderModules{{
@@ -335,7 +436,7 @@ int main() {
                 memory.read32(mainEntry + 0x2CU + 4U, fullNameBuffer) &&
                 readU16(memory, fullNameBuffer) == 'D' &&
                 mainLoadCount == 0xFFFFU &&
-                memory.regionCount() == initialRegionCount + 4U &&
+                memory.regionCount() == initialRegionCount + 6U &&
                 !memory.canExecute(
                     ldrAddress, environment.loaderDataSize()),
             "stores module image metadata, UTF-16 names and a pinned EXE load count");

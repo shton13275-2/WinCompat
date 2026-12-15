@@ -189,7 +189,8 @@ bool GuestProcessRuntime32::initialize() {
 
     result = registerFileWin32Apis(
         registry_, dispatcher_, *memory_, environment_, *fileSystem_,
-        baseForSet(4U), &threadScheduler_, &syncObjects_, &processManager_);
+        baseForSet(4U), &threadScheduler_, &syncObjects_, &processManager_,
+        &processEnvironment_);
     if (!acceptInstall("File", result)) {
         return false;
     }

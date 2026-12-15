@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32FileApi.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment.hpp"
 #include "wincompat/runtime/Win32ProcessApi.hpp"
 #include "wincompat/runtime/GuestThreadScheduler.hpp"
 #include "wincompat/runtime/Win32SyncObjects.hpp"
@@ -9,7 +10,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <map>
+#include <memory>
+#include <unordered_map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,8 +32,96 @@ constexpr std::uint32_t kThunkBytes =
     static_cast<std::uint32_t>(kFileWin32ApiCount) * kThunkStride;
 constexpr std::uint32_t kAllowedAccess = kGenericRead | kGenericWrite;
 constexpr std::uint32_t kMaximumPathLength = 260U;
+constexpr std::uint32_t kErrorDirectory = 267U;
+constexpr std::uint32_t kErrorEnvironmentVariableNotFound = 203U;
+constexpr std::uint32_t kMaximumEnvironmentStringLength = 2048U;
+constexpr std::uint32_t kMaximumExpandedEnvironmentStringLength = 32767U;
 constexpr std::size_t kMaximumUtf8PathBytes =
     static_cast<std::size_t>(kMaximumPathLength) * 4U;
+
+constexpr std::uint32_t kEnvironmentSnapshotPageSize = 0x1000U;
+constexpr std::uint32_t kEnvironmentSnapshotStart = 0x60000000U;
+constexpr std::uint32_t kEnvironmentSnapshotEnd = 0x70000000U;
+
+struct EnvironmentStringAllocations {
+    std::unordered_map<std::uint32_t, bool> blocks;
+    std::uint32_t nextAddress{kEnvironmentSnapshotStart};
+};
+
+bool appendUtf8CodePoint(std::uint32_t codePoint, std::string& output) {
+    if (codePoint <= 0x7FU) {
+        output.push_back(static_cast<char>(codePoint));
+    } else if (codePoint <= 0x7FFU) {
+        output.push_back(static_cast<char>(0xC0U | (codePoint >> 6U)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+    } else if (codePoint <= 0xFFFFU) {
+        output.push_back(static_cast<char>(0xE0U | (codePoint >> 12U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+    } else if (codePoint <= 0x10FFFFU) {
+        output.push_back(static_cast<char>(0xF0U | (codePoint >> 18U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3FU)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool buildAnsiEnvironmentBlock(
+    const Memory32& memory,
+    std::uint32_t sourceAddress,
+    std::vector<std::uint8_t>& output) {
+    std::vector<std::uint8_t> source(kEnvironmentSnapshotPageSize, 0U);
+    if (sourceAddress == 0U || !memory.readBytes(sourceAddress, source)) {
+        return false;
+    }
+    output.clear();
+    try {
+        std::size_t offset = 0U;
+        bool ended = false;
+        while (offset + 1U < source.size()) {
+            const auto unit = static_cast<std::uint16_t>(
+                source[offset] | (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
+            offset += 2U;
+            if (unit == 0U) {
+                if (offset + 1U >= source.size()) return false;
+                const auto nextUnit = static_cast<std::uint16_t>(
+                    source[offset] |
+                    (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
+                output.push_back(0U);
+                if (nextUnit == 0U) {
+                    output.push_back(0U);
+                    ended = true;
+                    break;
+                }
+                continue;
+            }
+            std::uint32_t codePoint = unit;
+            if (unit >= 0xD800U && unit <= 0xDBFFU) {
+                if (offset + 1U >= source.size()) return false;
+                const auto low = static_cast<std::uint16_t>(
+                    source[offset] | (static_cast<std::uint16_t>(source[offset + 1U]) << 8U));
+                if (low < 0xDC00U || low > 0xDFFFU) return false;
+                offset += 2U;
+                codePoint = 0x10000U +
+                    ((static_cast<std::uint32_t>(unit) - 0xD800U) << 10U) +
+                    (static_cast<std::uint32_t>(low) - 0xDC00U);
+            } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+                return false;
+            }
+            std::string encoded;
+            if (!appendUtf8CodePoint(codePoint, encoded)) return false;
+            output.insert(output.end(), encoded.begin(), encoded.end());
+        }
+        if (!ended || output.size() > kEnvironmentSnapshotPageSize) return false;
+        output.resize(kEnvironmentSnapshotPageSize, 0U);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 void setEax(CpuState32& state, std::uint32_t value) noexcept {
     state.registers[static_cast<std::size_t>(Register32::eax)] = value;
@@ -45,15 +137,18 @@ bool readArgument(const Memory32& memory,
         memory.read32(static_cast<std::uint32_t>(address), value);
 }
 
-bool readGuestAnsiString(const Memory32& memory,
-                         std::uint32_t address,
-                         std::string& value) {
-    if (address == 0U) {
+bool readGuestAnsiString(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value,
+    std::uint32_t maximumLength = kMaximumPathLength,
+    bool allowEmpty = false) {
+    if (address == 0U || maximumLength == 0U) {
         return false;
     }
     value.clear();
-    value.reserve(kMaximumPathLength);
-    for (std::uint32_t index = 0U; index < kMaximumPathLength; ++index) {
+    value.reserve(maximumLength);
+    for (std::uint32_t index = 0U; index < maximumLength; ++index) {
         const auto current = static_cast<std::uint64_t>(address) + index;
         if (current > std::numeric_limits<std::uint32_t>::max()) {
             return false;
@@ -63,7 +158,7 @@ bool readGuestAnsiString(const Memory32& memory,
             return false;
         }
         if (character == 0U) {
-            return !value.empty();
+            return allowEmpty || !value.empty();
         }
         if (character < 0x20U || character > 0x7EU) {
             return false;
@@ -74,11 +169,14 @@ bool readGuestAnsiString(const Memory32& memory,
 }
 
 
-bool readGuestWideString(const Memory32& memory,
-                         std::uint32_t address,
-                         std::string& value) {
+bool readGuestWideString(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value,
+    std::uint32_t maximumLength = kMaximumPathLength,
+    bool allowEmpty = false) {
     value.clear();
-    if (address == 0U) {
+    if (address == 0U || maximumLength == 0U) {
         return false;
     }
     const auto appendUtf8 = [&value](std::uint32_t codePoint) {
@@ -100,7 +198,7 @@ bool readGuestWideString(const Memory32& memory,
     };
     try {
         value.reserve(kMaximumUtf8PathBytes);
-        for (std::uint32_t index = 0U; index < kMaximumPathLength; ++index) {
+        for (std::uint32_t index = 0U; index < maximumLength; ++index) {
             const auto current = static_cast<std::uint64_t>(address) +
                 static_cast<std::uint64_t>(index) * 2ULL;
             if (current + 1ULL > std::numeric_limits<std::uint32_t>::max()) {
@@ -118,7 +216,7 @@ bool readGuestWideString(const Memory32& memory,
                 static_cast<std::uint16_t>(low) |
                 (static_cast<std::uint16_t>(high) << 8U));
             if (unit == 0U) {
-                return !value.empty();
+                return allowEmpty || !value.empty();
             }
 
             std::uint32_t codePoint = unit;
@@ -163,6 +261,244 @@ bool readGuestWideString(const Memory32& memory,
     value.clear();
     return false;
 }
+bool buildFullPath(
+    std::string_view input,
+    std::string_view currentDirectory,
+    std::string& output,
+    std::size_t& filePartOffset) {
+    output.clear();
+    filePartOffset = 0U;
+    if (input.empty() || currentDirectory.empty() ||
+        input.size() > kMaximumUtf8PathBytes ||
+        currentDirectory.size() > kMaximumUtf8PathBytes) {
+        return false;
+    }
+
+    std::string combined;
+    try {
+        combined.assign(input.begin(), input.end());
+        std::replace(combined.begin(), combined.end(), '/', '\\');
+
+        const bool driveAbsolute = combined.size() >= 3U &&
+            std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
+            combined[1U] == ':' && combined[2U] == '\\';
+        const bool uncAbsolute = combined.size() >= 2U &&
+            combined[0U] == '\\' && combined[1U] == '\\';
+        const bool rooted = !combined.empty() && combined[0U] == '\\';
+        const bool driveRelative = combined.size() >= 2U &&
+            std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
+            combined[1U] == ':' && !driveAbsolute;
+
+        if (!driveAbsolute && !uncAbsolute && driveRelative) {
+            if (currentDirectory.size() >= 2U &&
+                currentDirectory[1U] == ':' &&
+                std::tolower(static_cast<unsigned char>(currentDirectory[0U])) ==
+                    std::tolower(static_cast<unsigned char>(combined[0U]))) {
+                combined = std::string(currentDirectory) + "\\" +
+                    combined.substr(2U);
+            } else {
+                combined = combined.substr(0U, 2U) + "\\" +
+                    combined.substr(2U);
+            }
+        } else if (!driveAbsolute && !uncAbsolute && rooted) {
+            if (currentDirectory.size() >= 2U &&
+                currentDirectory[1U] == ':') {
+                combined = std::string(currentDirectory.substr(0U, 2U)) +
+                    combined;
+            } else {
+                return false;
+            }
+        } else if (!driveAbsolute && !uncAbsolute) {
+            combined = std::string(currentDirectory) + "\\" + combined;
+        }
+
+        std::string root;
+        std::size_t cursor = 0U;
+        std::vector<std::string> components;
+        if (combined.size() >= 3U &&
+            std::isalpha(static_cast<unsigned char>(combined[0U])) != 0 &&
+            combined[1U] == ':' && combined[2U] == '\\') {
+            root.assign(combined.data(), 3U);
+            cursor = 3U;
+        } else if (combined.size() >= 2U &&
+                   combined[0U] == '\\' &&
+                   combined[1U] == '\\') {
+            cursor = 2U;
+            std::vector<std::string> uncRoot;
+            while (cursor < combined.size() && uncRoot.size() < 2U) {
+                while (cursor < combined.size() &&
+                       combined[cursor] == '\\') {
+                    ++cursor;
+                }
+                const auto start = cursor;
+                while (cursor < combined.size() &&
+                       combined[cursor] != '\\') {
+                    ++cursor;
+                }
+                if (start == cursor) {
+                    return false;
+                }
+                uncRoot.emplace_back(combined.substr(start, cursor - start));
+            }
+            if (uncRoot.size() != 2U) {
+                return false;
+            }
+            root = "\\\\" + uncRoot[0U] + "\\" + uncRoot[1U] + "\\";
+        } else {
+            return false;
+        }
+
+        while (cursor < combined.size()) {
+            while (cursor < combined.size() &&
+                   combined[cursor] == '\\') {
+                ++cursor;
+            }
+            const auto start = cursor;
+            while (cursor < combined.size() &&
+                   combined[cursor] != '\\') {
+                ++cursor;
+            }
+            if (start == cursor) {
+                continue;
+            }
+            const auto component = combined.substr(start, cursor - start);
+            if (component == ".") {
+                continue;
+            }
+            if (component == "..") {
+                if (!components.empty()) {
+                    components.pop_back();
+                }
+                continue;
+            }
+            components.push_back(component);
+        }
+
+        output = std::move(root);
+        for (const auto& component : components) {
+            if (!output.empty() && output.back() != '\\') {
+                output.push_back('\\');
+            }
+            output += component;
+        }
+        if (output.empty() || output.size() > kMaximumPathLength) {
+            output.clear();
+            return false;
+        }
+        const auto separator = output.find_last_of('\\');
+        filePartOffset = separator == std::string::npos
+            ? 0U : separator + 1U;
+        return true;
+    } catch (...) {
+        output.clear();
+        return false;
+    }
+}
+
+bool readGuestAnsiStringAllowEmpty(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value) {
+    if (address == 0U) {
+        return false;
+    }
+    std::uint8_t first = 0U;
+    if (!memory.read8(address, first)) {
+        return false;
+    }
+    if (first == 0U) {
+        value.clear();
+        return true;
+    }
+    return readGuestAnsiString(memory, address, value);
+}
+
+bool readGuestWideStringAllowEmpty(
+    const Memory32& memory,
+    std::uint32_t address,
+    std::string& value) {
+    if (address == 0U) {
+        return false;
+    }
+    if (address == std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    std::uint8_t low = 0U;
+    std::uint8_t high = 0U;
+    if (!memory.read8(address, low) ||
+        !memory.read8(address + 1U, high)) {
+        return false;
+    }
+    if (low == 0U && high == 0U) {
+        value.clear();
+        return true;
+    }
+    return readGuestWideString(memory, address, value);
+}
+
+bool encodeUtf8ToUtf16(std::string_view input,
+                         std::vector<std::uint16_t>& output) {
+    output.clear();
+    try {
+        output.reserve(input.size() + 1U);
+        for (std::size_t index = 0U; index < input.size();) {
+            const auto first = static_cast<std::uint8_t>(input[index]);
+            std::uint32_t codePoint = 0U;
+            std::size_t count = 0U;
+            if (first <= 0x7FU) {
+                codePoint = first;
+                count = 1U;
+            } else if (first >= 0xC2U && first <= 0xDFU) {
+                codePoint = first & 0x1FU;
+                count = 2U;
+            } else if (first >= 0xE0U && first <= 0xEFU) {
+                codePoint = first & 0x0FU;
+                count = 3U;
+            } else if (first >= 0xF0U && first <= 0xF4U) {
+                codePoint = first & 0x07U;
+                count = 4U;
+            } else {
+                output.clear();
+                return false;
+            }
+            if (index + count > input.size()) {
+                output.clear();
+                return false;
+            }
+            for (std::size_t offset = 1U; offset < count; ++offset) {
+                const auto next = static_cast<std::uint8_t>(input[index + offset]);
+                if ((next & 0xC0U) != 0x80U) {
+                    output.clear();
+                    return false;
+                }
+                codePoint = (codePoint << 6U) | (next & 0x3FU);
+            }
+            if ((count == 2U && codePoint < 0x80U) ||
+                (count == 3U && codePoint < 0x800U) ||
+                (count == 4U && codePoint < 0x10000U) ||
+                codePoint > 0x10FFFFU ||
+                (codePoint >= 0xD800U && codePoint <= 0xDFFFU)) {
+                output.clear();
+                return false;
+            }
+            if (codePoint <= 0xFFFFU) {
+                output.push_back(static_cast<std::uint16_t>(codePoint));
+            } else {
+                codePoint -= 0x10000U;
+                output.push_back(static_cast<std::uint16_t>(
+                    0xD800U | (codePoint >> 10U)));
+                output.push_back(static_cast<std::uint16_t>(
+                    0xDC00U | (codePoint & 0x3FFU)));
+            }
+            index += count;
+        }
+    } catch (...) {
+        output.clear();
+        return false;
+    }
+    return true;
+}
+
 bool isChildPath(std::string_view candidate,
                  std::string_view parent) noexcept {
     if (parent.empty() || candidate.size() <= parent.size() ||
@@ -1608,7 +1944,8 @@ Win32ApiInstallResult registerFileWin32Apis(
     std::uint32_t thunkBase,
     GuestThreadScheduler32* threadScheduler,
     GuestSyncObjectManager* syncObjects,
-    GuestProcessManager32* processManager) {
+    GuestProcessManager32* processManager,
+    GuestProcessEnvironment32* processEnvironment) {
     Win32ApiInstallResult result{};
     result.thunkBase = thunkBase;
     if ((thunkBase % kThunkStride) != 0U ||
@@ -1631,7 +1968,16 @@ Win32ApiInstallResult registerFileWin32Apis(
         "FindNextFileA", "FindNextFileW", "FindClose",
         "SetEndOfFile", "FlushFileBuffers", "GetFileType",
         "GetFileInformationByHandle", "GetFileTime", "SetFileTime",
-        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW"
+        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW",
+        "SetCurrentDirectoryA", "SetCurrentDirectoryW",
+        "GetFullPathNameA", "GetFullPathNameW",
+        "GetEnvironmentVariableA", "GetEnvironmentVariableW",
+        "SetEnvironmentVariableA", "SetEnvironmentVariableW",
+        "ExpandEnvironmentStringsA", "ExpandEnvironmentStringsW",
+        "GetEnvironmentStringsA", "GetEnvironmentStringsW",
+        "FreeEnvironmentStringsA", "FreeEnvironmentStringsW",
+        "GetCommandLineA", "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         const auto address =
@@ -2439,6 +2785,756 @@ Win32ApiInstallResult registerFileWin32Apis(
         return true;
     };
 
+    const auto getCurrentDirectoryA = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t capacity = 0U;
+        std::uint32_t output = 0U;
+        if (!readArgument(guestMemory, stack, 0U, capacity) ||
+            !readArgument(guestMemory, stack, 1U, output)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto& path = processEnvironment->currentDirectory();
+        if (path.empty() || path.size() >= kMaximumPathLength) {
+            environment.setLastError(kErrorFilenameExcedRange);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto required = static_cast<std::uint32_t>(path.size());
+        if (capacity == 0U || capacity <= required) {
+            setEax(state, required + 1U);
+            return true;
+        }
+        std::vector<std::uint8_t> bytes;
+        bytes.reserve(path.size() + 1U);
+        for (const char character : path) {
+            bytes.push_back(static_cast<std::uint8_t>(
+                static_cast<unsigned char>(character)));
+        }
+        bytes.push_back(0U);
+        if (output == 0U || !guestMemory.canWrite(
+                output, static_cast<std::uint32_t>(bytes.size()))) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        if (!guestMemory.writeBytes(output, bytes)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, required);
+        return true;
+    };
+
+
+
+    auto environmentStringAllocations =
+        std::make_shared<EnvironmentStringAllocations>();
+    const auto makeGetEnvironmentStrings =
+        [processEnvironment, environmentStringAllocations, &environment](bool wide) {
+            return [processEnvironment, environmentStringAllocations, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32&) {
+                if (processEnvironment == nullptr || !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                const auto source = processEnvironment->environmentAddress();
+                std::vector<std::uint8_t> snapshot;
+                try {
+                    if (wide) {
+                        snapshot.assign(kEnvironmentSnapshotPageSize, 0U);
+                        if (source == 0U || !guestMemory.readBytes(source, snapshot)) {
+                            environment.setLastError(kErrorNoAccess);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                    } else if (!buildAnsiEnvironmentBlock(guestMemory, source, snapshot)) {
+                        environment.setLastError(kErrorNoAccess);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                auto candidate = environmentStringAllocations->nextAddress;
+                bool mapped = false;
+                while (candidate < kEnvironmentSnapshotEnd) {
+                    if (guestMemory.map(
+                            candidate, kEnvironmentSnapshotPageSize,
+                            MemoryPermissions{true, true, false})) {
+                        mapped = true;
+                        break;
+                    }
+                    candidate += kEnvironmentSnapshotPageSize;
+                }
+                if (!mapped || !guestMemory.writeBytes(candidate, snapshot)) {
+                    if (mapped) static_cast<void>(
+                        guestMemory.unmap(candidate, kEnvironmentSnapshotPageSize));
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+                try {
+                    environmentStringAllocations->blocks.emplace(candidate, wide);
+                    environmentStringAllocations->nextAddress =
+                        candidate + kEnvironmentSnapshotPageSize;
+                } catch (...) {
+                    static_cast<void>(
+                        guestMemory.unmap(candidate, kEnvironmentSnapshotPageSize));
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, candidate);
+                return true;
+            };
+        };
+    const auto getEnvironmentStringsA = makeGetEnvironmentStrings(false);
+    const auto getEnvironmentStringsW = makeGetEnvironmentStrings(true);
+
+    const auto makeFreeEnvironmentStrings =
+        [environmentStringAllocations, &environment](bool wide) {
+            return [environmentStringAllocations, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t address = 0U;
+                if (!readArgument(guestMemory, stack, 0U, address)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                const auto found = environmentStringAllocations->blocks.find(address);
+                if (found == environmentStringAllocations->blocks.end() ||
+                    found->second != wide ||
+                    !guestMemory.unmap(address, kEnvironmentSnapshotPageSize)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                environmentStringAllocations->blocks.erase(found);
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto freeEnvironmentStringsA = makeFreeEnvironmentStrings(false);
+    const auto freeEnvironmentStringsW = makeFreeEnvironmentStrings(true);
+
+    const auto getCommandLineA = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32&) {
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto buffer = processEnvironment->commandLineAnsiAddress();
+        if (buffer == 0U || !guestMemory.canRead(buffer, 1U)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, buffer);
+        return true;
+    };
+
+    const auto getCommandLineW = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32&) {
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto parameters = processEnvironment->processParametersAddress();
+        const auto descriptor = static_cast<std::uint64_t>(parameters) +
+            kGuestProcessParameters32CommandLineOffset;
+        std::uint32_t buffer = 0U;
+        if (parameters == 0U ||
+            descriptor + kGuestUnicodeString32BufferOffset + 3ULL >
+                std::numeric_limits<std::uint32_t>::max() ||
+            !guestMemory.read32(static_cast<std::uint32_t>(
+                descriptor + kGuestUnicodeString32BufferOffset), buffer) ||
+            buffer == 0U) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        setEax(state, buffer);
+        return true;
+    };
+
+    const auto getCurrentDirectoryW = [processEnvironment, &environment](
+        CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+        std::uint32_t capacity = 0U;
+        std::uint32_t output = 0U;
+        if (!readArgument(guestMemory, stack, 0U, capacity) ||
+            !readArgument(guestMemory, stack, 1U, output)) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        if (processEnvironment == nullptr ||
+            !processEnvironment->initialized()) {
+            environment.setLastError(kWin32ErrorInvalidParameter);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto& path = processEnvironment->currentDirectory();
+        if (path.empty() || path.size() >= kMaximumUtf8PathBytes) {
+            environment.setLastError(kErrorFilenameExcedRange);
+            setEax(state, 0U);
+            return true;
+        }
+        std::vector<std::uint16_t> widePath;
+        if (!encodeUtf8ToUtf16(path, widePath) ||
+            widePath.size() >= kMaximumPathLength) {
+            environment.setLastError(kErrorFilenameExcedRange);
+            setEax(state, 0U);
+            return true;
+        }
+        const auto required = static_cast<std::uint32_t>(widePath.size());
+        if (capacity == 0U || capacity <= required) {
+            setEax(state, required + 1U);
+            return true;
+        }
+        const auto outputBytes = (required + 1U) * 2U;
+        if (output == 0U ||
+            static_cast<std::uint64_t>(output) + outputBytes - 1ULL >
+                std::numeric_limits<std::uint32_t>::max() ||
+            !guestMemory.canWrite(output, outputBytes)) {
+            environment.setLastError(kErrorNoAccess);
+            setEax(state, 0U);
+            return true;
+        }
+        for (std::uint32_t index = 0U; index <= required; ++index) {
+            const auto unit = index < required ? widePath[index] : 0U;
+            const auto address = output + index * 2U;
+            if (!guestMemory.write8(address, static_cast<std::uint8_t>(unit & 0xFFU)) ||
+                !guestMemory.write8(address + 1U,
+                                    static_cast<std::uint8_t>((unit >> 8U) & 0xFFU))) {
+                environment.setLastError(kErrorNoAccess);
+                setEax(state, 0U);
+                return true;
+            }
+        }
+        setEax(state, required);
+        return true;
+    };
+
+    const auto makeGetFullPathName =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t inputAddress = 0U;
+                std::uint32_t bufferLength = 0U;
+                std::uint32_t outputAddress = 0U;
+                std::uint32_t filePartPointerAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, inputAddress) ||
+                    !readArgument(guestMemory, stack, 1U, bufferLength) ||
+                    !readArgument(guestMemory, stack, 2U, outputAddress) ||
+                    !readArgument(guestMemory, stack, 3U, filePartPointerAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                std::string input;
+                const bool inputRead = wide
+                    ? readGuestWideString(guestMemory, inputAddress, input)
+                    : readGuestAnsiString(guestMemory, inputAddress, input);
+                if (!inputRead || processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string fullPath;
+                std::size_t filePartOffset = 0U;
+                if (!buildFullPath(
+                        input, processEnvironment->currentDirectory(),
+                        fullPath, filePartOffset)) {
+                    environment.setLastError(kErrorFilenameExcedRange);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint8_t> outputBytes;
+                std::uint32_t required = 0U;
+                std::size_t wideFilePartOffset = filePartOffset;
+                try {
+                    if (wide) {
+                        std::vector<std::uint16_t> utf16;
+                        std::vector<std::uint16_t> filePartPrefix;
+                        if (!encodeUtf8ToUtf16(fullPath, utf16) ||
+                            !encodeUtf8ToUtf16(
+                                std::string_view(fullPath).substr(
+                                    0U, filePartOffset),
+                                filePartPrefix) ||
+                            utf16.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorNoUnicodeTranslation);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        wideFilePartOffset = filePartPrefix.size();
+                        required = static_cast<std::uint32_t>(utf16.size() + 1U);
+                        outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
+                        for (const auto unit : utf16) {
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit >> 8U));
+                        }
+                        outputBytes.push_back(0U);
+                        outputBytes.push_back(0U);
+                    } else {
+                        if (fullPath.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorFilenameExcedRange);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(fullPath.size() + 1U);
+                        outputBytes.assign(fullPath.begin(), fullPath.end());
+                        outputBytes.push_back(0U);
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                if (bufferLength < required) {
+                    setEax(state, required);
+                    return true;
+                }
+                const auto outputSize = static_cast<std::uint64_t>(outputBytes.size());
+                const auto filePartAddress =
+                    static_cast<std::uint64_t>(outputAddress) +
+                    (wide ? wideFilePartOffset * 2ULL : filePartOffset);
+                if (outputAddress == 0U ||
+                    !guestMemory.canWrite(outputAddress, outputSize) ||
+                    (filePartPointerAddress != 0U &&
+                     !guestMemory.canWrite(filePartPointerAddress, 4U)) ||
+                    filePartAddress > std::numeric_limits<std::uint32_t>::max()) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (!guestMemory.writeBytes(outputAddress, outputBytes) ||
+                    (filePartPointerAddress != 0U &&
+                     !guestMemory.write32(
+                         filePartPointerAddress,
+                         static_cast<std::uint32_t>(filePartAddress)))) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required - 1U);
+                return true;
+            };
+        };
+    const auto getFullPathNameA = makeGetFullPathName(false);
+    const auto getFullPathNameW = makeGetFullPathName(true);
+
+    const auto makeGetEnvironmentVariable =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t nameAddress = 0U;
+                std::uint32_t outputAddress = 0U;
+                std::uint32_t capacity = 0U;
+                if (!readArgument(guestMemory, stack, 0U, nameAddress) ||
+                    !readArgument(guestMemory, stack, 1U, outputAddress) ||
+                    !readArgument(guestMemory, stack, 2U, capacity)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string name;
+                const bool nameRead = wide
+                    ? readGuestWideString(
+                          guestMemory, nameAddress, name,
+                          kMaximumEnvironmentStringLength)
+                    : readGuestAnsiString(
+                          guestMemory, nameAddress, name,
+                          kMaximumEnvironmentStringLength);
+                if (!nameRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string value;
+                if (!processEnvironment->getEnvironmentVariable(name, value)) {
+                    environment.setLastError(kErrorEnvironmentVariableNotFound);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (value.empty()) {
+                    if (capacity != 0U) {
+                        const auto terminatorSize = wide ? 2U : 1U;
+                        if (outputAddress == 0U ||
+                            !guestMemory.canWrite(outputAddress, terminatorSize) ||
+                            !guestMemory.write8(outputAddress, 0U) ||
+                            (wide &&
+                             !guestMemory.write8(outputAddress + 1U, 0U))) {
+                            environment.setLastError(kErrorNoAccess);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                    }
+                    environment.setLastError(0U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint8_t> outputBytes;
+                std::uint32_t required = 0U;
+                try {
+                    if (wide) {
+                        std::vector<std::uint16_t> utf16;
+                        if (!encodeUtf8ToUtf16(value, utf16) ||
+                            utf16.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorNoUnicodeTranslation);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(utf16.size() + 1U);
+                        outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
+                        for (const auto unit : utf16) {
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit >> 8U));
+                        }
+                        outputBytes.push_back(0U);
+                        outputBytes.push_back(0U);
+                    } else {
+                        if (value.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                            environment.setLastError(kErrorFilenameExcedRange);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(value.size() + 1U);
+                        outputBytes.assign(value.begin(), value.end());
+                        outputBytes.push_back(0U);
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                if (capacity < required) {
+                    setEax(state, required);
+                    return true;
+                }
+                if (outputAddress == 0U ||
+                    !guestMemory.canWrite(outputAddress, outputBytes.size()) ||
+                    !guestMemory.writeBytes(outputAddress, outputBytes)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required - 1U);
+                return true;
+            };
+        };
+    const auto getEnvironmentVariableA =
+        makeGetEnvironmentVariable(false);
+    const auto getEnvironmentVariableW =
+        makeGetEnvironmentVariable(true);
+
+    const auto makeSetEnvironmentVariable =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t nameAddress = 0U;
+                std::uint32_t valueAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, nameAddress) ||
+                    !readArgument(guestMemory, stack, 1U, valueAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string name;
+                const bool nameRead = wide
+                    ? readGuestWideString(guestMemory, nameAddress, name)
+                    : readGuestAnsiString(guestMemory, nameAddress, name);
+                if (!nameRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::optional<std::string> value;
+                if (valueAddress != 0U) {
+                    std::string decodedValue;
+                    const bool valueRead = wide
+                        ? readGuestWideStringAllowEmpty(
+                            guestMemory, valueAddress, decodedValue)
+                        : readGuestAnsiStringAllowEmpty(
+                            guestMemory, valueAddress, decodedValue);
+                    if (!valueRead) {
+                        environment.setLastError(kWin32ErrorInvalidParameter);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                    value = std::move(decodedValue);
+                }
+
+                std::uint32_t error = 0U;
+                if (!processEnvironment->setEnvironmentVariable(
+                        name,
+                        value.has_value()
+                            ? std::optional<std::string_view>(*value)
+                            : std::nullopt,
+                        error)) {
+                    environment.setLastError(error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto setEnvironmentVariableA =
+        makeSetEnvironmentVariable(false);
+    const auto setEnvironmentVariableW =
+        makeSetEnvironmentVariable(true);
+
+    const auto makeExpandEnvironmentStrings =
+        [processEnvironment, &environment](bool wide) {
+            return [processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t sourceAddress = 0U;
+                std::uint32_t outputAddress = 0U;
+                std::uint32_t capacity = 0U;
+                if (!readArgument(guestMemory, stack, 0U, sourceAddress) ||
+                    !readArgument(guestMemory, stack, 1U, outputAddress) ||
+                    !readArgument(guestMemory, stack, 2U, capacity)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string source;
+                const bool sourceRead = wide
+                    ? readGuestWideString(
+                        guestMemory, sourceAddress, source,
+                        kMaximumEnvironmentStringLength, true)
+                    : readGuestAnsiString(
+                        guestMemory, sourceAddress, source,
+                        kMaximumEnvironmentStringLength, true);
+                if (!sourceRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::string expanded;
+                try {
+                    expanded.reserve(source.size());
+                    std::size_t cursor = 0U;
+                    while (cursor < source.size()) {
+                        if (source[cursor] != '%') {
+                            expanded.push_back(source[cursor]);
+                            ++cursor;
+                        } else {
+                            const auto closing = source.find('%', cursor + 1U);
+                            if (closing == std::string::npos ||
+                                closing == cursor + 1U) {
+                                expanded.push_back(source[cursor]);
+                                ++cursor;
+                            } else {
+                                const auto name = std::string_view(source).substr(
+                                    cursor + 1U, closing - cursor - 1U);
+                                std::string value;
+                                if (processEnvironment->getEnvironmentVariable(
+                                        name, value)) {
+                                    expanded.append(value);
+                                } else {
+                                    expanded.append(
+                                        source, cursor, closing - cursor + 1U);
+                                }
+                                cursor = closing + 1U;
+                            }
+                        }
+                        if (expanded.size() >
+                            kMaximumExpandedEnvironmentStringLength) {
+                            environment.setLastError(kErrorFilenameExcedRange);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                std::vector<std::uint8_t> outputBytes;
+                std::uint32_t required = 0U;
+                try {
+                    if (wide) {
+                        std::vector<std::uint16_t> utf16;
+                        if (!encodeUtf8ToUtf16(expanded, utf16)) {
+                            environment.setLastError(kErrorNoUnicodeTranslation);
+                            setEax(state, 0U);
+                            return true;
+                        }
+                        required = static_cast<std::uint32_t>(utf16.size() + 1U);
+                        outputBytes.reserve(static_cast<std::size_t>(required) * 2U);
+                        for (const auto unit : utf16) {
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit & 0xFFU));
+                            outputBytes.push_back(static_cast<std::uint8_t>(unit >> 8U));
+                        }
+                        outputBytes.push_back(0U);
+                        outputBytes.push_back(0U);
+                    } else {
+                        required = static_cast<std::uint32_t>(
+                            expanded.size() + 1U);
+                        outputBytes.assign(expanded.begin(), expanded.end());
+                        outputBytes.push_back(0U);
+                    }
+                } catch (...) {
+                    environment.setLastError(8U);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                if (capacity < required) {
+                    setEax(state, required);
+                    return true;
+                }
+                if (outputAddress == 0U ||
+                    !guestMemory.canWrite(
+                        outputAddress,
+                        static_cast<std::uint32_t>(outputBytes.size())) ||
+                    !guestMemory.writeBytes(outputAddress, outputBytes)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, required);
+                return true;
+            };
+        };
+    const auto expandEnvironmentStringsA =
+        makeExpandEnvironmentStrings(false);
+    const auto expandEnvironmentStringsW =
+        makeExpandEnvironmentStrings(true);
+
+    const auto makeSetCurrentDirectory =
+        [&fileSystem, processEnvironment, &environment](bool wide) {
+            return [&fileSystem, processEnvironment, &environment, wide](
+                CpuState32& state, Memory32& guestMemory, const Stack32& stack) {
+                std::uint32_t pathAddress = 0U;
+                if (!readArgument(guestMemory, stack, 0U, pathAddress)) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                std::string path;
+                const bool pathRead = wide
+                    ? readGuestWideString(guestMemory, pathAddress, path)
+                    : readGuestAnsiString(guestMemory, pathAddress, path);
+                if (!pathRead) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (processEnvironment == nullptr ||
+                    !processEnvironment->initialized()) {
+                    environment.setLastError(kWin32ErrorInvalidParameter);
+                    setEax(state, 0U);
+                    return true;
+                }
+
+                const auto& currentDirectory =
+                    processEnvironment->currentDirectory();
+                const bool hasDrive = path.size() >= 2U && path[1U] == ':';
+                const bool rooted = !path.empty() &&
+                    (path.front() == '\\' || path.front() == '/');
+                const bool unc = path.size() >= 2U &&
+                    (path[0U] == '\\' || path[0U] == '/') &&
+                    (path[1U] == '\\' || path[1U] == '/');
+                if (hasDrive && path.size() > 2U &&
+                    path[2U] != '\\' && path[2U] != '/') {
+                    if (currentDirectory.size() >= 2U &&
+                        currentDirectory[1U] == ':' &&
+                        std::tolower(static_cast<unsigned char>(
+                            currentDirectory[0U])) ==
+                        std::tolower(static_cast<unsigned char>(path[0U]))) {
+                        path = currentDirectory + "\\" + path.substr(2U);
+                    } else {
+                        path = path.substr(0U, 2U) + "\\" + path.substr(2U);
+                    }
+                } else if (!hasDrive && rooted && !unc) {
+                    if (currentDirectory.size() >= 2U &&
+                        currentDirectory[1U] == ':') {
+                        path = currentDirectory.substr(0U, 2U) + path;
+                    }
+                } else if (!hasDrive && !rooted) {
+                    if (currentDirectory.empty()) {
+                        environment.setLastError(kErrorPathNotFound);
+                        setEax(state, 0U);
+                        return true;
+                    }
+                    path = currentDirectory + "\\" + path;
+                }
+
+                std::uint32_t attributes = kInvalidFileAttributes;
+                std::uint32_t error = 0U;
+                if (!fileSystem.getFileAttributes(path, attributes, error)) {
+                    environment.setLastError(
+                        error == kErrorFileNotFound ? kErrorPathNotFound : error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if ((attributes & kFileAttributeDirectory) == 0U) {
+                    environment.setLastError(kErrorDirectory);
+                    setEax(state, 0U);
+                    return true;
+                }
+                if (!processEnvironment->setCurrentDirectory(path, error)) {
+                    environment.setLastError(error);
+                    setEax(state, 0U);
+                    return true;
+                }
+                setEax(state, 1U);
+                return true;
+            };
+        };
+    const auto setCurrentDirectoryA = makeSetCurrentDirectory(false);
+    const auto setCurrentDirectoryW = makeSetCurrentDirectory(true);
+
     const std::array<Definition, kFileWin32ApiCount> definitions{{
         {"CreateFileA", 28U, createFileA},
         {"CreateFileW", 28U, createFileW},
@@ -2471,7 +3567,25 @@ Win32ApiInstallResult registerFileWin32Apis(
         {"CopyFileA", 12U, copyFileA},
         {"CopyFileW", 12U, copyFileW},
         {"MoveFileA", 8U, moveFileA},
-        {"MoveFileW", 8U, moveFileW}
+        {"MoveFileW", 8U, moveFileW},
+        {"GetCurrentDirectoryA", 8U, getCurrentDirectoryA},
+        {"GetCurrentDirectoryW", 8U, getCurrentDirectoryW},
+        {"SetCurrentDirectoryA", 4U, setCurrentDirectoryA},
+        {"SetCurrentDirectoryW", 4U, setCurrentDirectoryW},
+        {"GetFullPathNameA", 16U, getFullPathNameA},
+        {"GetFullPathNameW", 16U, getFullPathNameW},
+        {"GetEnvironmentVariableA", 12U, getEnvironmentVariableA},
+        {"GetEnvironmentVariableW", 12U, getEnvironmentVariableW},
+        {"SetEnvironmentVariableA", 8U, setEnvironmentVariableA},
+        {"SetEnvironmentVariableW", 8U, setEnvironmentVariableW},
+        {"ExpandEnvironmentStringsA", 12U, expandEnvironmentStringsA},
+        {"ExpandEnvironmentStringsW", 12U, expandEnvironmentStringsW},
+        {"GetEnvironmentStringsA", 0U, getEnvironmentStringsA},
+        {"GetEnvironmentStringsW", 0U, getEnvironmentStringsW},
+        {"FreeEnvironmentStringsA", 4U, freeEnvironmentStringsA},
+        {"FreeEnvironmentStringsW", 4U, freeEnvironmentStringsW},
+        {"GetCommandLineA", 0U, getCommandLineA},
+        {"GetCommandLineW", 0U, getCommandLineW}
     }};
 
     for (std::size_t index = 0U; index < definitions.size(); ++index) {
