@@ -1,5 +1,6 @@
 #include "wincompat/runtime/GuestProcessRuntime64.hpp"
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
+#include "wincompat/runtime/GuestPebLoaderLists64.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -80,10 +81,10 @@ std::vector<std::uint8_t> makeDll() {
     b[0x200U] = 0xC3U;
     return b;
 }
-bool putFile(runtime::VirtualFileSystem& fs, const std::string& path,
+bool putFile(wincompat::runtime::VirtualFileSystem& fs, const std::string& path,
              const std::vector<std::uint8_t>& bytes) {
     std::uint32_t handle = 0U, error = 0U, written = 0U;
-    if (!fs.createFile(path, runtime::kGenericWrite, runtime::kCreateAlways,
+    if (!fs.createFile(path, wincompat::runtime::kGenericWrite, wincompat::runtime::kCreateAlways,
                        handle, error)) return false;
     const bool writeOk = fs.writeFile(handle, bytes, written, error) &&
         written == bytes.size();
@@ -338,7 +339,6 @@ int main() {
                      process.bootstrap().pebLoaderLists != nullptr &&
                      process.bootstrap().pebLoaderLists->size() == 2U,
                  "loads the imported DLL, publishes its export and PEB entry, and binds the EXE IAT");
-    const auto step = process.runNextQuantum(32U);
     const auto step = process.runNextQuantum(32U);
     ok &= expect(step.ranPrimary &&
                      step.primary.state == runtime::GuestProcessExecutionState64::completed &&
