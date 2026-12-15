@@ -23,6 +23,7 @@ inline constexpr std::size_t kMemoryWin32ApiCount=10U;
 inline constexpr std::uint32_t kMemoryErrorNoAccess=998U;
 
 struct GuestMemoryInformation32 {
+    std::uint32_t baseAddress{0U};
     std::uint32_t allocationBase{0U};
     std::uint32_t regionSize{0U};
     std::uint32_t allocationProtection{0U};

@@ -50,6 +50,7 @@ public:
                                   std::size_t length = 1U) const noexcept;
     [[nodiscard]] bool queryRegion(
         std::uint64_t address, MemoryRegionInfo64& info) const noexcept;
+    [[nodiscard]] bool queryAddressSpace(std::uint64_t address, MemoryRegionInfo64& info, bool& mapped) const noexcept;
     [[nodiscard]] bool readBytes(std::uint64_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool writeBytes(std::uint64_t address,

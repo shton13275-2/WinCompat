@@ -186,6 +186,23 @@ bool Memory64::queryRegion(
     return true;
 }
 
+bool Memory64::queryAddressSpace(std::uint64_t address, MemoryRegionInfo64& info, bool& mapped) const noexcept {
+    if (const auto* region=findRegion(address); region!=nullptr) {
+        info.base=region->base; info.size=static_cast<std::uint64_t>(region->bytes.size());
+        info.permissions=region->permissions; mapped=true; return true;
+    }
+    if(address==std::numeric_limits<std::uint64_t>::max()) return false;
+    std::uint64_t lower=0U, upper=std::numeric_limits<std::uint64_t>::max();
+    for(const auto& region:regions_) {
+        const auto begin=region.base; const auto end=begin+static_cast<std::uint64_t>(region.bytes.size());
+        if(end<=address && end>lower) lower=end;
+        if(begin>address && begin<upper) upper=begin;
+    }
+    if(upper<=lower) return false;
+    info.base=lower; info.size=upper-lower;
+    info.permissions=MemoryPermissions64{false,false,false}; mapped=false; return info.size!=0U;
+}
+
 bool Memory64::readBytes(std::uint64_t address,
                          std::span<std::uint8_t> destination) const noexcept {
     if (destination.empty()) {
