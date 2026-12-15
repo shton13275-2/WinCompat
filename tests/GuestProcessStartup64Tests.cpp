@@ -200,7 +200,7 @@ int main() {
 
         const runtime::GuestLoadedModuleInfo64 firstDll{
             "first.dll", "first.dll", firstDllBase, firstDllEntry, 0x2000U, true,
-            pe::TlsDirectory64{0U, 0U, 0x100U, 0U, 0U, 0U, {}}
+            pe::TlsDirectory64{0U, 0U, 0x100U, 0U, 0U, 0U, {0x1000U}}
         };
         const runtime::GuestLoadedModuleInfo64 secondDll{
             "second.dll", "second.dll", secondDllBase, secondDllEntry,
@@ -230,12 +230,16 @@ int main() {
                          failedStartup.state() ==
                              runtime::GuestProcessStartupState64::failed,
                      "fails startup when a later DLL entry point is unavailable");
-        ok &= expect(dllNotifications.size() == 2U &&
+        ok &= expect(dllNotifications.size() == 4U &&
                          dllNotifications[0U] ==
                              std::pair<std::uint64_t, std::uint64_t>{firstDllBase, 1U} &&
                          dllNotifications[1U] ==
+                             std::pair<std::uint64_t, std::uint64_t>{firstDllBase, 1U} &&
+                         dllNotifications[2U] ==
+                             std::pair<std::uint64_t, std::uint64_t>{firstDllBase, 0U} &&
+                         dllNotifications[3U] ==
                              std::pair<std::uint64_t, std::uint64_t>{firstDllBase, 0U},
-                     "detaches previously initialized DLLs in reverse order after a later DLL failure");
+                     "rolls back DLL attach and TLS callbacks in reverse notification order after a later DLL failure");
         ok &= expect(failureMemory.read64(failureTeb + 0x58U, failedTlsVector) &&
                          failedTlsVector == 0U &&
                          failureMemory.regionCount() == baselineRegions,
