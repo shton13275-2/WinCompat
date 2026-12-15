@@ -157,6 +157,18 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         }
     };
 
+    std::vector<GuestLoadedModuleInfo64> initializedDlls;
+    const auto rollbackInitializedDlls = [&]() {
+        for (auto module = initializedDlls.rbegin();
+             module != initializedDlls.rend(); ++module) {
+            static_cast<void>(executeGuestDllMain64(
+                memory, bootstrap.tebBase, *module, codeRegions, dispatcher,
+                invocationStackBase, invocationStackSize,
+                invocationExitAddress, instructionLimit, 0U));
+        }
+        initializedDlls.clear();
+    };
+
     auto tls = initializeGuestTlsForThread64(
         memory, bootstrap.tebBase, storage.vectorBase, layouts,
         storage.blockBases, true);
@@ -180,6 +192,7 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
                 invocationExitAddress, instructionLimit);
             result.callbacksExecuted += callbackResult.callbacksExecuted;
             if (!callbackResult.success) {
+                rollbackInitializedDlls();
                 releaseStorage();
                 return fail(callbackResult.failedModule,
                     callbackResult.error.empty()
@@ -192,11 +205,13 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
             invocationStackBase, invocationStackSize,
             invocationExitAddress, instructionLimit);
         if (!entry.success) {
+            rollbackInitializedDlls();
             releaseStorage();
             return fail(entry.failedModule.empty()
                     ? dll.baseName : entry.failedModule,
                 entry.error.empty() ? "A DLL DllMain failed" : entry.error);
         }
+        initializedDlls.push_back(dll);
         ++result.dllsInitialized;
     }
 
@@ -213,6 +228,7 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
             invocationExitAddress, instructionLimit);
         result.callbacksExecuted += callbackResult.callbacksExecuted;
         if (!callbackResult.success) {
+            rollbackInitializedDlls();
             releaseStorage();
             return fail(callbackResult.failedModule.empty()
                     ? executable.baseName : callbackResult.failedModule,
@@ -233,6 +249,7 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         }
         result.tlsBlockBases = tls.blockBases;
     } catch (...) {
+        rollbackInitializedDlls();
         releaseStorage();
         return fail({}, "Could not retain process TLS ownership metadata");
     }
