@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestProcessStartup64.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <limits>
 #include <utility>
@@ -164,7 +165,18 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         releaseStorage();
         return fail({}, "Could not allocate DLL rollback metadata");
     }
+    std::vector<GuestTlsCallback64> initializedTlsCallbacks;
     const auto rollbackInitializedDlls = [&]() {
+        for (auto callback = initializedTlsCallbacks.rbegin();
+             callback != initializedTlsCallbacks.rend(); ++callback) {
+            static_cast<void>(executeGuestTlsCallbacks64(
+                memory, bootstrap.tebBase,
+                std::span<const GuestTlsCallback64>(&*callback, 1U),
+                codeRegions, dispatcher, invocationStackBase,
+                invocationStackSize, invocationExitAddress,
+                instructionLimit, 0U));
+        }
+        initializedTlsCallbacks.clear();
         for (auto module = initializedDlls.rbegin();
              module != initializedDlls.rend(); ++module) {
             static_cast<void>(executeGuestDllMain64(
@@ -183,6 +195,12 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         return fail({}, tls.error.empty()
             ? "Could not initialize the process static TLS layout" : tls.error);
     }
+    try {
+        initializedTlsCallbacks.reserve(tls.callbacks.size());
+    } catch (...) {
+        releaseStorage();
+        return fail({}, "Could not allocate TLS callback rollback metadata");
+    }
 
     for (const auto& dll : dependencyFirstDlls) {
         std::vector<GuestTlsCallback64> callbacks;
@@ -197,6 +215,10 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
                 invocationStackBase, invocationStackSize,
                 invocationExitAddress, instructionLimit);
             result.callbacksExecuted += callbackResult.callbacksExecuted;
+            initializedTlsCallbacks.insert(
+                initializedTlsCallbacks.end(), callbacks.begin(),
+                callbacks.begin() + static_cast<std::ptrdiff_t>(
+                    callbackResult.callbacksExecuted));
             if (!callbackResult.success) {
                 rollbackInitializedDlls();
                 releaseStorage();
@@ -233,6 +255,10 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
             dispatcher, invocationStackBase, invocationStackSize,
             invocationExitAddress, instructionLimit);
         result.callbacksExecuted += callbackResult.callbacksExecuted;
+        initializedTlsCallbacks.insert(
+            initializedTlsCallbacks.end(), executableCallbacks.begin(),
+            executableCallbacks.begin() + static_cast<std::ptrdiff_t>(
+                callbackResult.callbacksExecuted));
         if (!callbackResult.success) {
             rollbackInitializedDlls();
             releaseStorage();
