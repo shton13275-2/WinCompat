@@ -198,5 +198,27 @@ int main() {
                      "leaves the IAT unchanged when a thunk is invalid");
     }
 
+    {
+        wincompat::cpu::Memory32 memory(0x5000U);
+        const auto loaded =
+            wincompat::pe::loadPE32(file, memory);
+        wincompat::runtime::ApiRegistry registry;
+        ok &= expect(registry.registerFunction(
+                         "kernel32.dll", "ExitProcess", 0x0000000100000010ULL),
+                     "stores a 64-bit guest address in the shared API registry");
+        ok &= expect(registry.registerOrdinal(
+                         "kernel32.dll", 7U, 0x00700020U),
+                     "registers the remaining 32-bit ordinal thunk");
+        const auto bound = wincompat::runtime::bindPE32Imports(
+            file, loaded, registry, memory);
+        ok &= expect(!bound.valid &&
+                         bound.error.find("exceeds the PE32 guest address space") !=
+                             std::string::npos,
+                     "rejects 64-bit thunk addresses when binding a PE32 image");
+        std::uint32_t slot = 1U;
+        ok &= expect(memory.read32(0x00401160U, slot) && slot == 0U,
+                     "does not truncate a 64-bit thunk into the PE32 IAT");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

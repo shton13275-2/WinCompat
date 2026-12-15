@@ -86,8 +86,8 @@ int main() {
                  "marks the process runtime initialized");
     ok &= expect(firstRuntime.registeredApiCount() ==
                      wincompat::runtime::kProcessRuntimeApiCount32 &&
-                     firstRuntime.registeredApiCount() == 99U,
-                 "registers all 99 currently implemented Win32 APIs");
+                     firstRuntime.registeredApiCount() == 122U,
+                 "registers all 122 currently implemented Win32 APIs");
     ok &= expect(firstRuntime.threadScheduler().valid(),
                  "creates a process-local child-thread scheduler");
     ok &= expect(firstRuntime.moduleManager().loadedModuleCount() == 0U,
@@ -96,9 +96,14 @@ int main() {
                      firstRuntime.environment().threadId() == 77U,
                  "initializes the process and primary-thread identity");
 
-    constexpr std::array<std::string_view, 7> representativeApis{
+    constexpr std::array<std::string_view, 19> representativeApis{
         "GetLastError", "VirtualAlloc", "CreateEventA",
-        "GetCurrentProcess", "CreateFileA", "LoadLibraryA", "CreateThread"
+        "GetCurrentProcess", "CreateFileA", "LoadLibraryA", "CreateThread",
+        "GetModuleHandleExA", "GetModuleHandleExW", "GetCommandLineA",
+        "SetCurrentDirectoryA", "GetFullPathNameA", "GetFullPathNameW",
+        "GetEnvironmentVariableA", "GetEnvironmentVariableW",
+        "SetEnvironmentVariableA", "SetEnvironmentVariableW",
+        "ExpandEnvironmentStringsA", "ExpandEnvironmentStringsW"
     };
     for (const auto name : representativeApis) {
         ok &= expect(hasRegisteredApi(firstRuntime, name),
@@ -106,7 +111,7 @@ int main() {
     }
 
     ok &= expect(firstRuntime.initialize() &&
-                     firstRuntime.registeredApiCount() == 99U,
+                     firstRuntime.registeredApiCount() == 122U,
                  "makes successful initialization idempotent");
     firstRuntime.environment().setLastError(1234U);
     ok &= expect(firstRuntime.environment().lastError() == 1234U,

@@ -96,6 +96,22 @@ struct TlsDirectoryResult {
     std::string error;
 };
 
+struct TlsDirectory64 {
+    std::uint32_t rawDataRva{0U};
+    std::uint32_t rawDataSize{0U};
+    std::uint32_t addressOfIndexRva{0U};
+    std::uint32_t addressOfCallbacksRva{0U};
+    std::uint32_t zeroFillSize{0U};
+    std::uint32_t characteristics{0U};
+    std::vector<std::uint32_t> callbackRvas;
+};
+struct TlsDirectory64Result {
+    bool valid{false};
+    bool present{false};
+    TlsDirectory64 tls;
+    std::string error;
+};
+
 // Reads PE metadata and validates file-backed section ranges.
 // This function does not map sections, resolve imports, or execute code.
 [[nodiscard]] ImageMetadataResult loadMetadata(std::span<const std::uint8_t> bytes);
@@ -117,5 +133,9 @@ struct TlsDirectoryResult {
 [[nodiscard]] TlsDirectoryResult loadTlsDirectory(
     std::span<const std::uint8_t> bytes,
     const ImageMetadata& image);
+
+// Parses IMAGE_TLS_DIRECTORY64; does not allocate TLS or execute callbacks.
+[[nodiscard]] TlsDirectory64Result loadTlsDirectory64(
+    std::span<const std::uint8_t> bytes, const ImageMetadata& image);
 
 } // namespace wincompat::pe
