@@ -344,19 +344,11 @@ int main() {
             root[0x672U + i] = static_cast<std::uint8_t>(missingSymbol[i]);
         }
         root[0x672U + missingSymbol.size()] = 0U;
-        const auto child = makeDll();
+        auto child = makeDll();
+        u64(child, kOptional + 24U, kBase + 0x10000U);
         ok &= expect(putFile(bindingRollbackFs, "C:/binding-rollback/root.dll", root) &&
-                         putFile(bindingRollbackFs, "C:/binding-rollback/child.dll",
-                                 makeDllWithImport("unused.dll", kBase + 0x10000U)) == false,
-                     "prepares an importer whose dependency cannot satisfy its requested export");
-        // Replace the child fixture with a valid export provider at a distinct base.
-        ok &= expect(putFile(bindingRollbackFs, "C:/binding-rollback/child.dll",
-                             [&child]() {
-                                 auto bytes = child;
-                                 u64(bytes, kOptional + 24U, kBase + 0x10000U);
-                                 return bytes;
-                             }()),
-                     "stores the dependency DLL with the expected export namespace");
+                         putFile(bindingRollbackFs, "C:/binding-rollback/child.dll", child),
+                     "stores an importer and a dependency that lacks the requested export");
         std::uint64_t bindingRollbackHandle = 0U;
         std::string bindingRollbackError;
         ok &= expect(!bindingRollbackManager.loadLibrary(
