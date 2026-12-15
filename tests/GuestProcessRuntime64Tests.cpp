@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -119,6 +120,80 @@ int main() {
     ok &= expect(moduleFileName.status == runtime::ApiLookupStatus::found &&
                      process.dispatcher().hasHandler(moduleFileName.guestAddress),
                  "publishes GetModuleFileNameW through the initialized process runtime");
+    {
+        pe::ImportedSymbol getModuleHandleAName{};
+        getModuleHandleAName.name = "GetModuleHandleA";
+        pe::ImportedSymbol getModuleHandleWName{};
+        getModuleHandleWName.name = "GetModuleHandleW";
+        pe::ImportedSymbol getModuleFileNameAName{};
+        getModuleFileNameAName.name = "GetModuleFileNameA";
+        pe::ImportedSymbol getModuleFileNameWName{};
+        getModuleFileNameWName.name = "GetModuleFileNameW";
+        const auto getModuleHandleA = process.apiRegistry().resolve(
+            "kernel32.dll", getModuleHandleAName);
+        const auto getModuleHandleW = process.apiRegistry().resolve(
+            "kernelbase.dll", getModuleHandleWName);
+        const auto getModuleFileNameA = process.apiRegistry().resolve(
+            "kernel32.dll", getModuleFileNameAName);
+        const auto getModuleFileNameW = process.apiRegistry().resolve(
+            "kernelbase.dll", getModuleFileNameWName);
+        ok &= expect(getModuleHandleA.status == runtime::ApiLookupStatus::found &&
+                         getModuleHandleW.status == runtime::ApiLookupStatus::found &&
+                         getModuleFileNameA.status == runtime::ApiLookupStatus::found &&
+                         getModuleFileNameW.status == runtime::ApiLookupStatus::found,
+                     "resolves all main-executable module APIs from the running runtime");
+
+        const std::uint64_t stack = process.bootstrap().stackBase;
+        const std::uint64_t rsp = stack + 0x100U;
+        const std::uint64_t buffer = stack + 0x200U;
+        constexpr std::uint64_t returnAddress = 0x0000000050007000ULL;
+        const auto invoke = [&](std::uint64_t address, std::uint64_t first,
+                                std::uint64_t second, std::uint64_t third) {
+            cpu::CpuState64 state{};
+            static_cast<void>(memory.write64(rsp, returnAddress));
+            state.registers[cpu::registerIndex(cpu::Register64::rsp)] = rsp;
+            state.registers[cpu::registerIndex(cpu::Register64::rcx)] = first;
+            state.registers[cpu::registerIndex(cpu::Register64::rdx)] = second;
+            state.registers[cpu::registerIndex(cpu::Register64::r8)] = third;
+            const auto dispatched = process.dispatcher().dispatch(
+                address, state, memory, returnAddress);
+            return std::pair<bool, std::uint64_t>{
+                dispatched.success,
+                state.registers[cpu::registerIndex(cpu::Register64::rax)]};
+        };
+
+        const auto handleA = invoke(getModuleHandleA.guestAddress, 0U, 0U, 0U);
+        const auto handleW = invoke(getModuleHandleW.guestAddress, 0U, 0U, 0U);
+        ok &= expect(handleA.first && handleW.first &&
+                         handleA.second == process.bootstrap().image.imageBase &&
+                         handleW.second == process.bootstrap().image.imageBase,
+                     "GetModuleHandleA/W(NULL) return the running main executable image base");
+
+        const auto fileA = invoke(getModuleFileNameA.guestAddress, 0U, buffer, 64U);
+        std::vector<std::uint8_t> ansiPath(18U, 0U);
+        const std::string expectedPath = "C:/app/sample.exe";
+        bool ansiMatches = memory.readBytes(buffer, ansiPath);
+        for (std::size_t i = 0U; i < expectedPath.size() && ansiMatches; ++i) {
+            ansiMatches = ansiPath[i] == static_cast<std::uint8_t>(expectedPath[i]);
+        }
+        ansiMatches = ansiMatches && ansiPath[expectedPath.size()] == 0U;
+        ok &= expect(fileA.first && fileA.second == expectedPath.size() && ansiMatches,
+                     "GetModuleFileNameA(NULL) writes the running executable path");
+
+        const auto fileW = invoke(getModuleFileNameW.guestAddress, 0U, buffer, 64U);
+        std::vector<std::uint8_t> widePath((expectedPath.size() + 1U) * 2U, 0U);
+        bool wideMatches = memory.readBytes(buffer, widePath);
+        for (std::size_t i = 0U; i < expectedPath.size() && wideMatches; ++i) {
+            wideMatches = widePath[i * 2U] ==
+                              static_cast<std::uint8_t>(expectedPath[i]) &&
+                          widePath[i * 2U + 1U] == 0U;
+        }
+        wideMatches = wideMatches &&
+            widePath[expectedPath.size() * 2U] == 0U &&
+            widePath[expectedPath.size() * 2U + 1U] == 0U;
+        ok &= expect(fileW.first && fileW.second == expectedPath.size() && wideMatches,
+                     "GetModuleFileNameW(NULL) writes the running executable path as UTF-16");
+    }
     std::uint64_t pebImageBase = 0U;
     std::uint64_t tebSelf = 0U;
     std::uint64_t tebPeb = 0U;

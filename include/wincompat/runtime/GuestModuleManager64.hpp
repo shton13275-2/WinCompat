@@ -43,6 +43,9 @@ public:
 
     void attachPebLoaderLists(
         const std::shared_ptr<GuestPebLoaderLists64>& lists) noexcept;
+    // The process image is not a DLL mapping, but participates in module queries.
+    void registerMainExecutable(const GuestLoadedModuleInfo64& info);
+    void clearMainExecutable() noexcept;
     [[nodiscard]] bool loadLibrary(std::string_view path,
                                    std::uint64_t& moduleHandle,
                                    std::string& error);
@@ -107,6 +110,8 @@ private:
     VirtualFileSystem* fileSystem_{nullptr};
     ApiRegistry* registry_{nullptr};
     std::weak_ptr<GuestPebLoaderLists64> pebLoaderLists_;
+    GuestLoadedModuleInfo64 mainExecutable_{};
+    bool hasMainExecutable_{false};
     std::vector<LoadedModule> modules_;
 };
 

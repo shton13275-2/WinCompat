@@ -121,13 +121,13 @@ Win32ApiInstallResult64 registerModuleWin32Apis64(ApiRegistry& registry,
  if(!memory.writeBytes(base,code)||!memory.protect(base,static_cast<std::size_t>(bytes),{true,false,true})){out.error="Could not initialize x64 module thunks";return out;}
  const std::array<GuestApiHandler64,5> handlers{{
   [&modules,&env](CpuState64& s,Memory64& m){std::string n;std::uint64_t h=0;std::uint32_t e=0;
-   if(!readString(m,arg(s,0),260,n))e=kErrorInvalidParameter64;else static_cast<void>(modules.getModuleHandle(n,h,e));
+   if(arg(s,0)!=0U&&!readString(m,arg(s,0),260,n))e=kErrorInvalidParameter64;else static_cast<void>(modules.getModuleHandle(n,h,e));
    if(e) { env.setLastError(e); }
    ret(s,h);
    return true;
   },
   [&modules,&env](CpuState64& s,Memory64& m){std::string n;std::uint64_t h=0;std::uint32_t e=0;
-   if(!readString(m,arg(s,0),260,n,true))e=kErrorInvalidParameter64;else static_cast<void>(modules.getModuleHandle(n,h,e));
+   if(arg(s,0)!=0U&&!readString(m,arg(s,0),260,n,true))e=kErrorInvalidParameter64;else static_cast<void>(modules.getModuleHandle(n,h,e));
    if(e) { env.setLastError(e); }
     ret(s,h);
     return true;

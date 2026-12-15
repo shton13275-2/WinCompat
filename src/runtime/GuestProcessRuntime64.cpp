@@ -27,6 +27,7 @@ GuestProcessRuntime64::~GuestProcessRuntime64() {
 }
 
 bool GuestProcessRuntime64::fail(std::string message) {
+    moduleManager_.clearMainExecutable();
     error_ = std::move(message);
     state_ = GuestProcessRuntimeState64::failed;
     return false;
@@ -133,6 +134,7 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
     executable_.imageSize = metadata.image.sizeOfImage;
     executable_.hasTlsDirectory = tls.present;
     if (tls.present) executable_.tlsDirectory = tls.tls;
+    moduleManager_.registerMainExecutable(executable_);
 
     try {
         dependencyFirstDlls_ = moduleManager_.snapshotInitializationOrder();
@@ -257,6 +259,7 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
             state_ = GuestProcessRuntimeState64::shuttingDown;
             return result;
         }
+        moduleManager_.clearMainExecutable();
         result.success = true;
         result.state = GuestProcessLifecycleState64::released;
         state_ = GuestProcessRuntimeState64::released;
@@ -288,6 +291,7 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
         state_ = GuestProcessRuntimeState64::shuttingDown;
         return result;
     }
+    moduleManager_.clearMainExecutable();
     state_ = GuestProcessRuntimeState64::released;
     return result;
 }

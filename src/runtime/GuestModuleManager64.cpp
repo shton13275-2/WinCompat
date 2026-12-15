@@ -73,6 +73,17 @@ void GuestModuleManager64::attachPebLoaderLists(
     pebLoaderLists_ = lists;
 }
 
+void GuestModuleManager64::registerMainExecutable(
+    const GuestLoadedModuleInfo64& info) {
+    mainExecutable_ = info;
+    hasMainExecutable_ = info.imageBase != 0U && !info.fullName.empty();
+}
+
+void GuestModuleManager64::clearMainExecutable() noexcept {
+    mainExecutable_ = {};
+    hasMainExecutable_ = false;
+}
+
 std::string GuestModuleManager64::moduleNameFromPath(std::string_view path) {
     const auto slash = path.find_last_of("/\\");
     const auto name = slash == std::string_view::npos ?
@@ -435,7 +446,15 @@ bool GuestModuleManager64::getModuleHandle(
     std::uint32_t& error) const {
     moduleHandle = 0U;
     error = 0U;
-    if (moduleName.empty() || moduleName.size() > 260U) {
+    if (moduleName.empty()) {
+        if (hasMainExecutable_) {
+            moduleHandle = mainExecutable_.imageBase;
+            return moduleHandle != 0U;
+        }
+        error = kErrorModuleNotFound64;
+        return false;
+    }
+    if (moduleName.size() > 260U) {
         error = kErrorInvalidParameter64;
         return false;
     }
@@ -459,7 +478,11 @@ bool GuestModuleManager64::getModuleFileName(
     fileName.clear();
     error = 0U;
     if (moduleHandle == 0U) {
-        error = kErrorInvalidParameter64;
+        if (hasMainExecutable_) {
+            fileName = mainExecutable_.fullName;
+            return true;
+        }
+        error = kErrorModuleNotFound64;
         return false;
     }
     const auto found = std::find_if(modules_.begin(), modules_.end(),
