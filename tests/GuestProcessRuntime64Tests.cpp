@@ -108,6 +108,29 @@ std::vector<std::uint8_t> makeDllWithEntryPoint() {
     return b;
 }
 
+std::vector<std::uint8_t> makeDllWithDependency() {
+    auto b = makeDllWithEntryPoint();
+    // Import GetTickCount64 from dependency.dll so startup order is
+    // dependency.dll -> sample.dll and teardown order is reversed.
+    write32(b, kOptionalOffset + 112U + 8U, 0x2100U);
+    write32(b, kOptionalOffset + 112U + 12U, 40U);
+    write32(b, 0x500U, 0x2140U);
+    write32(b, 0x50CU, 0x2180U);
+    write32(b, 0x510U, 0x2160U);
+    write64(b, 0x540U, 0x2190U);
+    write64(b, 0x548U, 0U);
+    write64(b, 0x560U, 0x2190U);
+    write64(b, 0x568U, 0U);
+    const std::string dependencyName = "dependency.dll";
+    for (std::size_t i = 0U; i < dependencyName.size(); ++i)
+        b[0x580U + i] = static_cast<std::uint8_t>(dependencyName[i]);
+    write16(b, 0x590U, 0U);
+    const std::string importName = "GetTickCount64";
+    for (std::size_t i = 0U; i < importName.size(); ++i)
+        b[0x592U + i] = static_cast<std::uint8_t>(importName[i]);
+    return b;
+}
+
 bool putFile(wincompat::runtime::VirtualFileSystem& fs, const std::string& path,
              const std::vector<std::uint8_t>& bytes) {
     std::uint32_t handle = 0U, error = 0U, written = 0U;
@@ -216,12 +239,14 @@ int main() {
     }
 
     const auto image = makeExe();
-    const auto dll = makeDllWithEntryPoint();
-    ok &= expect(putFile(fileSystem, "C:/app/sample.dll", dll),
-                 "places the imported PE32+ DLL in the process virtual filesystem");
+    const auto dependencyDll = makeDllWithEntryPoint();
+    const auto dll = makeDllWithDependency();
+    ok &= expect(putFile(fileSystem, "C:/app/dependency.dll", dependencyDll) &&
+                     putFile(fileSystem, "C:/app/sample.dll", dll),
+                 "places the imported PE32+ DLL dependency chain in the process virtual filesystem");
     const auto loaded = process.loadProcess(image, "C:/app/sample.exe");
     if (!loaded.success || !process.startup().success ||
-        dllNotifications.size() != 1U) {
+        dllNotifications.size() != 2U) {
         std::cerr << "load success=" << loaded.success
                   << " load error=" << loaded.error
                   << " startup success=" << process.startup().success
@@ -232,11 +257,13 @@ int main() {
     ok &= expect(loaded.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::running &&
                      process.startup().success &&
-                     process.startup().dllsInitialized == 1U &&
-                     dllNotifications.size() == 1U &&
+                     process.startup().dllsInitialized == 2U &&
+                     dllNotifications.size() == 2U &&
                      dllNotifications[0U].reason == 1U &&
-                     dllNotifications[0U].reserved == 0U,
-                 "loads the EXE and runs the imported DLL process-attach entry point");
+                     dllNotifications[0U].reserved == 0U &&
+                     dllNotifications[1U].reason == 1U &&
+                     dllNotifications[1U].reserved == 0U,
+                 "loads the EXE and runs dependency-first DLL process-attach entry points");
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kModuleWin32Api64Count +
                      runtime::kThreadWin32Api64Count,
@@ -385,9 +412,14 @@ int main() {
     const bool dllHandleFound = process.moduleManager().getModuleHandle(
         "sample.dll", dllHandle, moduleError);
     ok &= expect(dllHandleFound, "publishes the imported DLL by module name");
-    ok &= expect(dllHandleFound && !dllNotifications.empty() &&
-                     dllNotifications[0U].imageBase == dllHandle,
-                 "passes the DLL image base to its process-attach notification");
+    std::uint64_t dependencyHandle = 0U;
+    std::uint32_t dependencyError = 0U;
+    const bool dependencyHandleFound = process.moduleManager().getModuleHandle(
+        "dependency.dll", dependencyHandle, dependencyError);
+    ok &= expect(dependencyHandleFound &&
+                     dllNotifications[0U].imageBase == dependencyHandle &&
+                     dllNotifications[1U].imageBase == dllHandle,
+                 "attaches the dependency before the importing DLL");
     const bool dllPathFound = dllHandleFound &&
         process.moduleManager().getModuleFileName(dllHandle, dllPath, moduleError);
     ok &= expect(dllPathFound && dllPath == "c:/app/sample.dll",
@@ -404,8 +436,8 @@ int main() {
     ok &= expect(iatRead && memory.canExecute(importedThunk, 1U),
                  "maps the imported DLL export as executable guest code");
     const auto loaderLists = process.bootstrap().pebLoaderLists;
-    ok &= expect(loaderLists != nullptr && loaderLists->size() == 2U,
-                 "publishes the EXE and imported DLL in the PEB loader list");
+    ok &= expect(loaderLists != nullptr && loaderLists->size() == 3U,
+                 "publishes the EXE and both imported DLLs in the PEB loader list");
     const auto step = process.runNextQuantum(32U);
     ok &= expect(step.ranPrimary &&
                      step.primary.state == runtime::GuestProcessExecutionState64::completed &&
@@ -426,11 +458,14 @@ int main() {
                      process.moduleManager().loadedModuleCount() == 0U &&
                      loaderDataBase != 0U &&
                      !memory.canRead(loaderDataBase, 1U) &&
-                     dllNotifications.size() == 2U &&
-                     dllNotifications[1U].imageBase == dllHandle &&
-                     dllNotifications[1U].reason == 0U &&
-                     dllNotifications[1U].reserved == 1U,
-                 "detaches and releases the complete x64 process and its API mappings");
+                     dllNotifications.size() == 4U &&
+                     dllNotifications[2U].imageBase == dllHandle &&
+                     dllNotifications[2U].reason == 0U &&
+                     dllNotifications[2U].reserved == 1U &&
+                     dllNotifications[3U].imageBase == dependencyHandle &&
+                     dllNotifications[3U].reason == 0U &&
+                     dllNotifications[3U].reserved == 1U,
+                 "detaches DLLs in reverse dependency order and releases the complete process");
     std::uint64_t staleMainHandle = 0U;
     std::uint32_t staleMainError = 0U;
     std::string staleMainPath;
