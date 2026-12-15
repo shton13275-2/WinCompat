@@ -102,7 +102,8 @@ int main() {
     std::uint32_t childTerminationExitCode = 0U;
     runtime::GuestChildProcessRequest32 lastChildRequest{};
     processes.setChildProcessLauncher(
-        [&launcherCalls, &launcherShouldFail, &childTerminationCalled,\n         &childTerminationExitCode, &lastChildRequest](
+        [&launcherCalls, &launcherShouldFail, &childTerminationCalled,
+         &childTerminationExitCode, &lastChildRequest](
             const runtime::GuestChildProcessRequest32& request,
             Memory32&,
             runtime::GuestChildProcessOperations32& operations,
