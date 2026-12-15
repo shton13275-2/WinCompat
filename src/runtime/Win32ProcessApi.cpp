@@ -84,8 +84,9 @@ bool readProcessString(
                     !memory.read8(static_cast<std::uint32_t>(next + 1ULL), high)) {
                     return false;
                 }
-                const auto trail = static_cast<std::uint16_t>(low) |
-                    static_cast<std::uint16_t>(high << 8U);
+                const auto trail = static_cast<std::uint16_t>(
+                    static_cast<std::uint16_t>(low) |
+                    static_cast<std::uint16_t>(high << 8U));
                 if (trail < 0xDC00U || trail > 0xDFFFU) {
                     error = kProcessErrorNoUnicodeTranslation;
                     return false;
