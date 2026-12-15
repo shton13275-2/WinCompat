@@ -289,7 +289,7 @@ int main() {
                       << " loader lists=" << (loaderLists != nullptr)
                       << " loader list size=" << (loaderLists != nullptr ? loaderLists->size() : 0U)
                       << " loaded modules=" << minimalProcess.moduleManager().loadedModuleCount()
-                      << '\\n';
+                      << '\n';
         }
         ok &= expect(initialized && minimalLoad.success &&
                          minimalProcess.state() == runtime::GuestProcessRuntimeState64::running &&
