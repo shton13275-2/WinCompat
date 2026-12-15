@@ -51,7 +51,12 @@ GuestThreadScheduler64::GuestThreadScheduler64(
             const auto& previous = codeRegions_[j];
             if (region.base < previous.base + previous.size &&
                 previous.base < end) {
-                initializationError_ = "x64 scheduler executable regions overlap";
+                initializationError_ =
+                    "x64 scheduler executable regions overlap: [" +
+                    std::to_string(previous.base) + "," +
+                    std::to_string(previous.base + previous.size) +
+                    ") with [" + std::to_string(region.base) + "," +
+                    std::to_string(end) + ")";
                 return;
             }
         }

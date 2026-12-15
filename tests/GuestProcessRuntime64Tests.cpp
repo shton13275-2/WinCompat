@@ -13,6 +13,13 @@ namespace {
 constexpr std::size_t kPeOffset = 0x80U;
 constexpr std::size_t kOptionalOffset = 0x98U;
 constexpr std::size_t kSectionOffset = kOptionalOffset + 0xF0U;
+constexpr std::uint64_t kDllMainObserverThunk = 0x0000000180004000ULL;
+
+struct DllNotification {
+    std::uint64_t imageBase{0U};
+    std::uint64_t reason{0U};
+    std::uint64_t reserved{0U};
+};
 
 void write16(std::vector<std::uint8_t>& b, std::size_t o, std::uint16_t v) {
     b[o] = static_cast<std::uint8_t>(v);
@@ -81,6 +88,26 @@ std::vector<std::uint8_t> makeDll() {
     b[0x200U] = 0xC3U;
     return b;
 }
+
+std::vector<std::uint8_t> makeDllWithEntryPoint() {
+    auto b = makeDll();
+    // DllMain at RVA 0x1000 calls a host-observed guest thunk, then returns
+    // TRUE. Keep the imported export separate at RVA 0x1010.
+    write32(b, kOptionalOffset + 16U, 0x1000U);
+    write32(b, 0x440U, 0x1010U);
+    const auto displacement = static_cast<std::int32_t>(
+        0x4000 - (0x1000 + 5));
+    b[0x200U] = 0xE8U;
+    write32(b, 0x201U, static_cast<std::uint32_t>(displacement));
+    b[0x205U] = 0xB8U;
+    b[0x206U] = 0x01U;
+    b[0x20AU] = 0xC3U;
+    b[0x210U] = 0xB8U;
+    b[0x211U] = 0x01U;
+    b[0x215U] = 0xC3U;
+    return b;
+}
+
 bool putFile(wincompat::runtime::VirtualFileSystem& fs, const std::string& path,
              const std::vector<std::uint8_t>& bytes) {
     std::uint32_t handle = 0U, error = 0U, written = 0U;
@@ -156,7 +183,23 @@ int main() {
     cpu::Memory64 memory(0x800000U);
     runtime::VirtualFileSystem fileSystem(1024U * 1024U);
     runtime::GuestProcessRuntime64 process(memory, fileSystem);
+    const bool observerThunkMapped = memory.map(
+        kDllMainObserverThunk, 0x1000U, {true, false, true});
+    ok &= expect(observerThunkMapped,
+                 "maps the guest DLL notification observer thunk");
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
+    std::vector<DllNotification> dllNotifications;
+    ok &= expect(process.dispatcher().registerHandler(
+                     kDllMainObserverThunk,
+                     [&dllNotifications](cpu::CpuState64& state, cpu::Memory64&) {
+                         dllNotifications.push_back({
+                             state.registers[cpu::registerIndex(cpu::Register64::rcx)],
+                             state.registers[cpu::registerIndex(cpu::Register64::rdx)],
+                             state.registers[cpu::registerIndex(cpu::Register64::r8)]
+                         });
+                         return true;
+                     }),
+                 "registers a guest-call observer for DLL process notifications");
     ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count +
                      runtime::kModuleWin32Api64Count,
                  "reports the installed core and module x64 API counts");
@@ -173,14 +216,27 @@ int main() {
     }
 
     const auto image = makeExe();
-    const auto dll = makeDll();
+    const auto dll = makeDllWithEntryPoint();
     ok &= expect(putFile(fileSystem, "C:/app/sample.dll", dll),
                  "places the imported PE32+ DLL in the process virtual filesystem");
     const auto loaded = process.loadProcess(image, "C:/app/sample.exe");
+    if (!loaded.success || !process.startup().success ||
+        dllNotifications.size() != 1U) {
+        std::cerr << "load success=" << loaded.success
+                  << " load error=" << loaded.error
+                  << " startup success=" << process.startup().success
+                  << " startup error=" << process.startup().error
+                  << " DLLs initialized=" << process.startup().dllsInitialized
+                  << " notifications=" << dllNotifications.size() << '\n';
+    }
     ok &= expect(loaded.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::running &&
-                     process.startup().success,
-                 "loads, resolves, initializes, and starts a PE32+ process");
+                     process.startup().success &&
+                     process.startup().dllsInitialized == 1U &&
+                     dllNotifications.size() == 1U &&
+                     dllNotifications[0U].reason == 1U &&
+                     dllNotifications[0U].reserved == 0U,
+                 "loads the EXE and runs the imported DLL process-attach entry point");
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kModuleWin32Api64Count +
                      runtime::kThreadWin32Api64Count,
@@ -329,6 +385,9 @@ int main() {
     const bool dllHandleFound = process.moduleManager().getModuleHandle(
         "sample.dll", dllHandle, moduleError);
     ok &= expect(dllHandleFound, "publishes the imported DLL by module name");
+    ok &= expect(dllHandleFound && !dllNotifications.empty() &&
+                     dllNotifications[0U].imageBase == dllHandle,
+                 "passes the DLL image base to its process-attach notification");
     const bool dllPathFound = dllHandleFound &&
         process.moduleManager().getModuleFileName(dllHandle, dllPath, moduleError);
     ok &= expect(dllPathFound && dllPath == "c:/app/sample.dll",
@@ -336,8 +395,8 @@ int main() {
     const bool exportFound = dllHandleFound &&
         process.moduleManager().getProcAddress(
             dllHandle, importedTickCount, exportedAddress, moduleError);
-    ok &= expect(exportFound && exportedAddress == dllHandle + 0x1000U,
-                 "resolves the named DLL export to its mapped code address");
+    ok &= expect(exportFound && exportedAddress == dllHandle + 0x1010U,
+                 "resolves the named DLL export independently from the DLL entry point");
     const bool iatRead = memory.read64(
         0x0000000140001160ULL, importedThunk);
     ok &= expect(iatRead && importedThunk == exportedAddress,
@@ -356,13 +415,21 @@ int main() {
     const auto loaderDataBase = process.bootstrap().loaderDataBase;
     const auto shutdown = process.shutdown();
     if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
-    ok &= expect(shutdown.success &&
+    const bool observerThunkUnmapped = memory.unmap(
+        kDllMainObserverThunk, 0x1000U);
+    ok &= expect(observerThunkUnmapped,
+                 "releases the test-owned DLL notification observer mapping");
+    ok &= expect(shutdown.success && observerThunkUnmapped &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
                      memory.mappedBytes() == 0U &&
                      process.apiRegistry().moduleCount() == 0U &&
                      process.moduleManager().loadedModuleCount() == 0U &&
                      loaderDataBase != 0U &&
-                     !memory.canRead(loaderDataBase, 1U),
+                     !memory.canRead(loaderDataBase, 1U) &&
+                     dllNotifications.size() == 2U &&
+                     dllNotifications[1U].imageBase == dllHandle &&
+                     dllNotifications[1U].reason == 0U &&
+                     dllNotifications[1U].reserved == 1U,
                  "detaches and releases the complete x64 process and its API mappings");
     std::uint64_t staleMainHandle = 0U;
     std::uint32_t staleMainError = 0U;
