@@ -49,6 +49,7 @@ int main(){
  runtime::GuestModuleManager64 modules(memory,vfs,registry);
  constexpr std::uint64_t thunk=0x50000000U,stack=0x60000000U,exit=0x70000000U,name=0x61000000U;
  constexpr std::uint64_t wideName=name+0x100U,exportName=name+0x200U;
+ constexpr std::uint64_t filenameBuffer=name+0x400U,wideFilenameBuffer=name+0x500U;
  ok&=check(memory.map(stack,0x1000U,{true,true,false}),"map guest stack");
  ok&=check(memory.map(name,0x1000U,{true,true,false}),"map guest string");
  ok&=check(putFile(vfs,"C:/app/sample.dll",makeDll()),"write sample DLL fixture");
@@ -61,14 +62,18 @@ int main(){
  const std::array<std::uint8_t,11> loadedName{'s','a','m','p','l','e','.','d','l','l',0};
  ok&=check(memory.writeBytes(wideName,wideDllName)&&memory.writeBytes(exportName,sampleExport)&&memory.writeBytes(name+0x300U,loadedName),"write positive lookup strings");
  auto installed=runtime::registerModuleWin32Apis64(registry,dispatcher,memory,env,modules,thunk);
- ok&=check(installed.success&&installed.apiCount==3U,"register three x64 module APIs");
+ ok&=check(installed.success&&installed.apiCount==5U,"register five x64 module APIs");
  pe::ImportedSymbol getA{};getA.name="GetModuleHandleA";
  pe::ImportedSymbol getW{};getW.name="GetModuleHandleW";
  pe::ImportedSymbol getProc{};getProc.name="GetProcAddress";
+ pe::ImportedSymbol getFileA{};getFileA.name="GetModuleFileNameA";
+ pe::ImportedSymbol getFileW{};getFileW.name="GetModuleFileNameW";
  const auto a=registry.resolve("kernel32.dll",getA);
  const auto w=registry.resolve("kernelbase.dll",getW);
  const auto p=registry.resolve("kernel32.dll",getProc);
- ok&=check(a.status==runtime::ApiLookupStatus::found&&w.status==runtime::ApiLookupStatus::found&&p.status==runtime::ApiLookupStatus::found,"publish APIs through kernel32/kernelbase");
+ const auto fileA=registry.resolve("kernel32.dll",getFileA);
+ const auto fileW=registry.resolve("kernelbase.dll",getFileW);
+ ok&=check(a.status==runtime::ApiLookupStatus::found&&w.status==runtime::ApiLookupStatus::found&&p.status==runtime::ApiLookupStatus::found&&fileA.status==runtime::ApiLookupStatus::found&&fileW.status==runtime::ApiLookupStatus::found,"publish APIs through kernel32/kernelbase");
  cpu::CpuState64 state{};
  constexpr std::uint64_t rsp=stack+0x100U;
  ok&=check(memory.write64(rsp,exit),"write return sentinel");
@@ -99,6 +104,36 @@ int main(){
  set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,0x12345000U);set(state,cpu::Register64::rdx,0U);
  result=dispatcher.dispatch(p.guestAddress,state,memory,exit);
  ok&=check(result.success&&get(state,cpu::Register64::rax)==0U&&env.lastError()==runtime::kErrorInvalidParameter64,"GetProcAddress rejects null procedure name");
+ state={};ok&=check(memory.write64(rsp,exit),"write return sentinel for module filename");
+ set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,loadedBase);
+ set(state,cpu::Register64::rdx,filenameBuffer);set(state,cpu::Register64::r8,64U);
+ result=dispatcher.dispatch(fileA.guestAddress,state,memory,exit);
+ std::array<std::uint8_t,18> filenameBytes{};
+ const std::array<std::uint8_t,18> expectedFilename{'C',':','/','a','p','p','/','s','a','m','p','l','e','.','d','l','l',0};
+ ok&=check(result.success&&get(state,cpu::Register64::rax)==17U&&
+           memory.readBytes(filenameBuffer,filenameBytes)&&filenameBytes==expectedFilename,
+           "GetModuleFileNameA writes the loaded module's full path");
+ state={};ok&=check(memory.write64(rsp,exit),"write return sentinel for wide module filename");
+ set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,loadedBase);
+ set(state,cpu::Register64::rdx,wideFilenameBuffer);set(state,cpu::Register64::r8,64U);
+ result=dispatcher.dispatch(fileW.guestAddress,state,memory,exit);
+ std::array<std::uint8_t,36> wideFilenameBytes{};
+ bool widePathMatches=memory.readBytes(wideFilenameBuffer,wideFilenameBytes);
+ for(std::size_t i=0;i<17U&&widePathMatches;++i)
+  widePathMatches=wideFilenameBytes[i*2U]==expectedFilename[i]&&wideFilenameBytes[i*2U+1U]==0U;
+ widePathMatches=widePathMatches&&wideFilenameBytes[34U]==0U&&wideFilenameBytes[35U]==0U;
+ ok&=check(result.success&&get(state,cpu::Register64::rax)==17U&&widePathMatches,
+           "GetModuleFileNameW writes a UTF-16 full path");
+ state={};ok&=check(memory.write64(rsp,exit),"write return sentinel for truncated filename");
+ set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,loadedBase);
+ set(state,cpu::Register64::rdx,filenameBuffer);set(state,cpu::Register64::r8,5U);
+ result=dispatcher.dispatch(fileA.guestAddress,state,memory,exit);
+ std::array<std::uint8_t,5> shortFilename{};
+ const std::array<std::uint8_t,5> expectedShort{'C',':','/','a',0};
+ ok&=check(result.success&&get(state,cpu::Register64::rax)==5U&&
+           env.lastError()==runtime::kErrorInsufficientBuffer64&&
+           memory.readBytes(filenameBuffer,shortFilename)&&shortFilename==expectedShort,
+           "GetModuleFileNameA reports a bounded, null-terminated truncated path");
  runtime::Win32ApiInstallResult64 duplicate=runtime::registerModuleWin32Apis64(registry,dispatcher,memory,env,modules,thunk);
  ok&=check(!duplicate.success,"reject duplicate x64 module API registration");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
