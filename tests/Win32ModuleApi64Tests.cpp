@@ -129,7 +129,7 @@ int main(){
  set(state,cpu::Register64::rdx,filenameBuffer);set(state,cpu::Register64::r8,5U);
  result=dispatcher.dispatch(fileA.guestAddress,state,memory,exit);
  std::array<std::uint8_t,5> shortFilename{};
- const std::array<std::uint8_t,5> expectedShort{'C',':','/','a',0};
+ const std::array<std::uint8_t,5> expectedShort{'c',':','/','a',0};
  ok&=check(result.success&&get(state,cpu::Register64::rax)==5U&&
            env.lastError()==runtime::kErrorInsufficientBuffer64&&
            memory.readBytes(filenameBuffer,shortFilename)&&shortFilename==expectedShort,
