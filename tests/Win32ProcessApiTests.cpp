@@ -97,15 +97,20 @@ int main() {
     GuestProcessManager32 processes(environment.processId());
     VirtualFileSystem fileSystem(1024U * 1024U);
     std::uint32_t launcherCalls = 0U;
+    bool launcherShouldFail = false;
     runtime::GuestChildProcessRequest32 lastChildRequest{};
     processes.setChildProcessLauncher(
-        [&launcherCalls, &lastChildRequest](
+        [&launcherCalls, &launcherShouldFail, &lastChildRequest](
             const runtime::GuestChildProcessRequest32& request,
             Memory32&,
             runtime::GuestChildProcessOperations32& operations,
             std::uint32_t& error) {
             ++launcherCalls;
             lastChildRequest = request;
+            if (launcherShouldFail) {
+                error = 123U;
+                return false;
+            }
             operations.processId = 5000U + launcherCalls;
             operations.threadId = 6000U + launcherCalls;
             operations.wait = [](
@@ -208,6 +213,34 @@ int main() {
                      lastChildRequest.wide &&
                      lastChildRequest.applicationName == "childw.exe",
                  "CreateProcessW decodes UTF-16 input and dispatches to the configured launcher");
+
+    state = invoke(
+        memory, stack, dispatcher, createProcessA,
+        {0x6000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
+    ok &= expect(reg(state, Register32::eax) == 1U && launcherCalls == 2U &&
+                     environment.lastError() == 0U,
+                 "CreateProcessA remains successful after wide-character launch");
+
+    launcherShouldFail = true;
+    state = invoke(
+        memory, stack, dispatcher, createProcessA,
+        {0x6000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
+    ok &= expect(reg(state, Register32::eax) == 0U &&
+                     environment.lastError() == 123U,
+                 "CreateProcessA propagates child-launcher errors");
+    launcherShouldFail = false;
+
+    ok &= expect(memory.write32(0x6200U, 4U),
+                 "prepares invalid STARTUPINFO size");
+    state = invoke(
+        memory, stack, dispatcher, createProcessA,
+        {0x6000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
+    ok &= expect(reg(state, Register32::eax) == 0U &&
+                     environment.lastError() == runtime::kProcessErrorNoAccess &&
+                     launcherCalls == 2U,
+                 "CreateProcessA rejects undersized STARTUPINFO before launching");
+    ok &= expect(memory.write32(0x6200U, 68U),
+                 "restores valid STARTUPINFO size");
 
     state = invoke(memory, stack, dispatcher, getCurrentProcess);
     ok &= expect(reg(state, Register32::eax) ==
