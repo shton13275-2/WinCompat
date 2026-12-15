@@ -226,7 +226,7 @@ int main() {
     ok &= expect(files.success, "installs shared CloseHandle with thread support");
     const auto threads = wincompat::runtime::registerThreadWin32Apis(
         registry, dispatcher, memory, environment, scheduler, kThreadThunkBase);
-    ok &= expect(threads.success && threads.apiCount == 15U,
+    ok &= expect(threads.success && threads.apiCount == 16U,
                  "installs thread, scheduling, APC, and alertable wait APIs");
 
     const auto createThread = resolveAddress(registry, "CreateThread");

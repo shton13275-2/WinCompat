@@ -265,7 +265,8 @@ int main() {
                 rollbackMemory.map(rollbackTeb, 0x1000U, {true, true, false}),
             "maps the TLS callback failure rollback fixture");
         const auto firstCode = makeCallThenReturn(firstCallback, observerThunk);
-        const auto secondCode = makeCallThenReturn(secondCallback, observerThunk);
+        auto secondCode = makeCallThenReturn(secondCallback, observerThunk);
+        secondCode[5U] = 0xCCU; // Fail after the observer call; only the first callback completed.
         ok &= expect(rollbackMemory.writeBytes(firstCallback, firstCode) &&
                          rollbackMemory.writeBytes(secondCallback, secondCode) &&
                          rollbackMemory.protect(firstCallback, 0x200U,
@@ -314,13 +315,10 @@ int main() {
             0x0000000064000000ULL, 0x0000000065000000ULL,
             rollbackRegions, rollbackDispatcher, 0x000000007D400000ULL,
             0x1000U, 0x000000007E400000ULL);
-        ok &= expect(!rollbackResult.success && notifications.size() == 6U &&
+        ok &= expect(!rollbackResult.success && notifications.size() == 3U &&
                          notifications[0U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 1U} &&
                          notifications[1U] == std::pair<std::uint64_t, std::uint64_t>{secondBase, 1U} &&
-                         notifications[2U] == std::pair<std::uint64_t, std::uint64_t>{secondBase, 0U} &&
-                         notifications[3U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 0U} &&
-                         notifications[4U] == std::pair<std::uint64_t, std::uint64_t>{secondBase, 0U} &&
-                         notifications[5U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 0U},
+                         notifications[2U] == std::pair<std::uint64_t, std::uint64_t>{firstBase, 0U},
                      "rolls back completed DLL attach notifications in exact reverse order after a later TLS callback fails");
         std::uint64_t rollbackVector = 1U;
         ok &= expect(rollbackMemory.read64(rollbackTeb + 0x58U, rollbackVector) &&

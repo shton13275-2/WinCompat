@@ -128,7 +128,7 @@ int main() {
         nullptr, nullptr, nullptr, &processEnvironment);
     ok &= expect(core.success && core.apiCount == 12U,
                  "installs core Win32 APIs");
-    ok &= expect(memoryApis.success && memoryApis.apiCount == 9U,
+    ok &= expect(memoryApis.success && memoryApis.apiCount == 10U,
                  "installs memory and heap APIs");
     ok &= expect(fileApis.success && fileApis.apiCount == 50U,
                  "installs file, directory, environment, search, copy/move and handle APIs");

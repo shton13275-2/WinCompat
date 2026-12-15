@@ -155,8 +155,13 @@ int main() {
         const auto installed = wincompat::runtime::registerProcessWin32Apis(
             processRegistry, processDispatcher, processMemory, environment,
             processManager, 0x6000U);
+        wincompat::pe::ImportedSymbol exitProcessSymbol{};
+        exitProcessSymbol.name = "ExitProcess";
+        const auto exitProcess = processRegistry.resolve(
+            "kernel32.dll", exitProcessSymbol);
         ok &= expect(installed.success &&
-                         processMemory.write32(0x3000U, 0x6050U),
+                         exitProcess.status == wincompat::runtime::ApiLookupStatus::found &&
+                         processMemory.write32(0x3000U, exitProcess.guestAddress),
                      "registers and binds ExitProcess for the worker test");
 
         const GuestCodeRegion32 processRegion{
