@@ -70,5 +70,13 @@ int main() {
                  "unmaps the region and releases its accounting");
     ok &= expect(!memory.canRead(highBase),
                  "rejects reads after unmapping");
+    {
+        Memory64 gaps(0x1000U); constexpr std::uint64_t base=0x0000001200002000ULL;
+        ok &= expect(gaps.map(base,0x1000U), "maps query test region");
+        MemoryRegionInfo64 info{}; bool mapped=true;
+        ok &= expect(gaps.queryAddressSpace(base-0x1000U,info,mapped) && !mapped && info.base==0U && info.size==base, "queries large free gap before mapped region");
+        ok &= expect(gaps.queryAddressSpace(base+0x1000U,info,mapped) && !mapped && info.base==base+0x1000U && info.size==UINT64_MAX-(base+0x1000U), "queries free gap after mapped region");
+        ok &= expect(gaps.queryAddressSpace(base+8U,info,mapped) && mapped && info.base==base && info.size==0x1000U, "queries mapped x64 region");
+    }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

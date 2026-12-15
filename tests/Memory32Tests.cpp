@@ -207,5 +207,12 @@ int main() {
                      "unmaps an allocation after protection split its regions");
     }
 
+    {
+        Memory32 memory(0x1000U); ok &= expect(memory.map(0x2000U,0x1000U), "maps query test region");
+        wincompat::cpu::MemoryRegionInfo32 info{}; bool mapped=true;
+        ok &= expect(memory.queryAddressSpace(0x1000U,info,mapped) && !mapped && info.base==0U && info.size==0x2000U, "queries free gap before mapped region");
+        ok &= expect(memory.queryAddressSpace(0x2800U,info,mapped) && mapped && info.base==0x2000U && info.size==0x1000U, "queries mapped region");
+        ok &= expect(memory.queryAddressSpace(0x4000U,info,mapped) && !mapped && info.base==0x3000U && info.size==0xFFFFD000U, "queries free gap after mapped region");
+    }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

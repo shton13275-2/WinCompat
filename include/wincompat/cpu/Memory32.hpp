@@ -46,6 +46,7 @@ public:
                                      MemoryPermissions& permissions) const noexcept;
     [[nodiscard]] bool queryRegion(
         std::uint32_t address, MemoryRegionInfo32& info) const noexcept;
+    [[nodiscard]] bool queryAddressSpace(std::uint32_t address, MemoryRegionInfo32& info, bool& mapped) const noexcept;
     [[nodiscard]] bool readBytes(std::uint32_t address,
                                  std::span<std::uint8_t> destination) const noexcept;
     [[nodiscard]] bool readExecutableBytes(

@@ -319,6 +319,26 @@ bool Memory32::queryRegion(
     return true;
 }
 
+bool Memory32::queryAddressSpace(std::uint32_t address, MemoryRegionInfo32& info, bool& mapped) const noexcept {
+    if (const auto* region = findRegion(address, 1U); region != nullptr) {
+        info.base=region->base; info.size=static_cast<std::uint32_t>(region->bytes.size());
+        info.permissions=region->permissions; mapped=true; return true;
+    }
+    constexpr std::uint64_t limit=0x100000000ULL;
+    const auto point=static_cast<std::uint64_t>(address);
+    std::uint64_t lower=0U, upper=limit;
+    for (const auto& region:regions_) {
+        const auto begin=static_cast<std::uint64_t>(region.base);
+        const auto end=begin+static_cast<std::uint64_t>(region.bytes.size());
+        if(end<=point && end>lower) lower=end;
+        if(begin>point && begin<upper) upper=begin;
+    }
+    const auto length=upper-lower; if(length==0U) return false;
+    info.base=static_cast<std::uint32_t>(lower);
+    info.size=static_cast<std::uint32_t>(std::min<std::uint64_t>(length,std::numeric_limits<std::uint32_t>::max()));
+    info.permissions=MemoryPermissions{false,false,false}; mapped=false; return info.size!=0U;
+}
+
 const Memory32::Region* Memory32::findRegion(
     std::uint32_t address,
     std::size_t length) const noexcept {

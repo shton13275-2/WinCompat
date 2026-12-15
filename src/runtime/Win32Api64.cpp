@@ -80,7 +80,7 @@ std::uint32_t guestPageProtection(
 
 bool writeMemoryBasicInformation64(
     Memory64& memory, std::uint64_t output,
-    const cpu::MemoryRegionInfo64& region) noexcept {
+    const cpu::MemoryRegionInfo64& region, bool mapped) noexcept {
     constexpr std::size_t kStructureSize = 48U;
     if (output == 0U || !memory.canWrite(output, kStructureSize)) return false;
     std::array<std::uint8_t, kStructureSize> bytes{};
@@ -94,14 +94,14 @@ bool writeMemoryBasicInformation64(
             bytes[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
         }
     };
-    const auto protection = guestPageProtection(region.permissions);
+    const auto protection = mapped ? guestPageProtection(region.permissions) : 0x01U;
     store64(0U, region.base);
-    store64(8U, region.base);
-    store32(16U, protection);
+    store64(8U, mapped ? region.base : 0U);
+    store32(16U, mapped ? protection : 0U);
     store64(24U, region.size);
-    store32(32U, 0x1000U); // MEM_COMMIT
+    store32(32U, mapped ? 0x1000U : 0x10000U);
     store32(36U, protection);
-    store32(40U, 0x20000U); // MEM_PRIVATE
+    store32(40U, mapped ? 0x20000U : 0U);
     return memory.writeBytes(output, bytes);
 }
 
@@ -410,12 +410,13 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
                 return true;
             }
             cpu::MemoryRegionInfo64 region{};
-            if (!guestMemory.queryRegion(address, region)) {
+            bool mapped = false;
+            if (!guestMemory.queryAddressSpace(address, region, mapped)) {
                 environment.setLastError(kWin32ErrorInvalidParameter64);
                 setReturnValue(state, 0U);
                 return true;
             }
-            if (!writeMemoryBasicInformation64(guestMemory, output, region)) {
+            if (!writeMemoryBasicInformation64(guestMemory, output, region, mapped)) {
                 environment.setLastError(kWin32ErrorNoAccess64);
                 setReturnValue(state, 0U);
                 return true;

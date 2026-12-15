@@ -450,6 +450,7 @@ bool GuestMemoryManager::queryMemoryInformation(
         if (address < begin || static_cast<std::uint64_t>(address) >= end) {
             continue;
         }
+        information.baseAddress = allocation.base;
         information.allocationBase = allocation.base;
         information.regionSize = allocation.size;
         information.allocationProtection = allocation.allocationProtection;
@@ -619,17 +620,18 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
         }
         GuestMemoryInformation32 information{};
         if(!manager.queryMemoryInformation(address,information)) {
-            cpu::MemoryRegionInfo32 region{};
-            if(!m.queryRegion(address,region)) {
+            cpu::MemoryRegionInfo32 region{}; bool mapped=false;
+            if(!m.queryAddressSpace(address,region,mapped)) {
                 environment.setLastError(kWin32ErrorInvalidParameter);
                 setEax(s,0U); return true;
             }
-            information.allocationBase=region.base;
+            information.baseAddress=region.base;
+            information.allocationBase=mapped?region.base:0U;
             information.regionSize=region.size;
-            information.allocationProtection=guestProtection(region.permissions);
-            information.state=kMemCommit;
-            information.protection=guestProtection(region.permissions);
-            information.type=0x20000U; // MEM_PRIVATE
+            information.allocationProtection=mapped?guestProtection(region.permissions):0U;
+            information.state=mapped?kMemCommit:0x10000U;
+            information.protection=mapped?guestProtection(region.permissions):0x01U;
+            information.type=mapped?0x20000U:0U;
         }
         if(information.regionSize==0U) {
             environment.setLastError(kWin32ErrorInvalidParameter);
@@ -644,7 +646,7 @@ Win32ApiInstallResult registerMemoryWin32Apis(ApiRegistry& registry,
             for(std::size_t byte=0U;byte<4U;++byte)
                 bytes[offset+byte]=static_cast<std::uint8_t>(value>>(byte*8U));
         };
-        store32(0U,information.allocationBase);
+        store32(0U,information.baseAddress);
         store32(4U,information.allocationBase);
         store32(8U,information.allocationProtection);
         store16(12U,0U); // PartitionId
