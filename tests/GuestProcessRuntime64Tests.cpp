@@ -324,21 +324,29 @@ int main() {
     std::uint32_t moduleError = 0U;
     std::string dllPath;
     std::uint64_t exportedAddress = 0U;
-    ok &= expect(dllResolution.status == runtime::ApiLookupStatus::found &&
-                     process.moduleManager().getModuleHandle(
-                         "sample.dll", dllHandle, moduleError) &&
-                     process.moduleManager().getModuleFileName(
-                         dllHandle, dllPath, moduleError) &&
-                     dllPath == "C:/app/sample.dll" &&
-                     process.moduleManager().getProcAddress(
-                         dllHandle, importedTickCount, exportedAddress, moduleError) &&
-                     exportedAddress == dllHandle + 0x1000U &&
-                     memory.read64(0x0000000140001160ULL, importedThunk) &&
-                     importedThunk == exportedAddress &&
-                     memory.canExecute(importedThunk, 1U) &&
-                     process.bootstrap().pebLoaderLists != nullptr &&
-                     process.bootstrap().pebLoaderLists->size() == 2U,
-                 "loads the imported DLL, publishes its export and PEB entry, and binds the EXE IAT");
+    ok &= expect(dllResolution.status == runtime::ApiLookupStatus::found,
+                 "registers the imported DLL export namespace");
+    const bool dllHandleFound = process.moduleManager().getModuleHandle(
+        "sample.dll", dllHandle, moduleError);
+    ok &= expect(dllHandleFound, "publishes the imported DLL by module name");
+    const bool dllPathFound = dllHandleFound &&
+        process.moduleManager().getModuleFileName(dllHandle, dllPath, moduleError);
+    ok &= expect(dllPathFound && dllPath == "C:/app/sample.dll",
+                 "returns the loaded DLL path for its HMODULE");
+    const bool exportFound = dllHandleFound &&
+        process.moduleManager().getProcAddress(
+            dllHandle, importedTickCount, exportedAddress, moduleError);
+    ok &= expect(exportFound && exportedAddress == dllHandle + 0x1000U,
+                 "resolves the named DLL export to its mapped code address");
+    const bool iatRead = memory.read64(
+        0x0000000140001160ULL, importedThunk);
+    ok &= expect(iatRead && importedThunk == exportedAddress,
+                 "binds the EXE IAT to the guest DLL export");
+    ok &= expect(iatRead && memory.canExecute(importedThunk, 1U),
+                 "maps the imported DLL export as executable guest code");
+    const auto loaderLists = process.bootstrap().pebLoaderLists;
+    ok &= expect(loaderLists != nullptr && loaderLists->size() == 2U,
+                 "publishes the EXE and imported DLL in the PEB loader list");
     const auto step = process.runNextQuantum(32U);
     ok &= expect(step.ranPrimary &&
                      step.primary.state == runtime::GuestProcessExecutionState64::completed &&
@@ -352,7 +360,7 @@ int main() {
                      memory.mappedBytes() == 0U &&
                      process.apiRegistry().moduleCount() == 0U &&
                      process.moduleManager().loadedModuleCount() == 0U &&
-                     process.bootstrap().pebLoaderLists->size() == 0U,
+                     loaderLists != nullptr && loaderLists->size() == 0U,
                  "detaches and releases the complete x64 process and its API mappings");
     std::uint64_t staleMainHandle = 0U;
     std::uint32_t staleMainError = 0U;
