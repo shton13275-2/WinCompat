@@ -314,8 +314,20 @@ GuestProcessStartupResult64 GuestProcessStartup64::initializeFromImage(
     }
 
     auto codeRegions = bootstrap.codeRegions;
-    auto dllRegions = moduleManager.snapshotExecutableRegions();
-    codeRegions.insert(codeRegions.end(), dllRegions.begin(), dllRegions.end());
+    const auto dllRegions = moduleManager.snapshotExecutableRegions();
+    // bootstrapPE32PlusProcess already adds imported DLL executable sections
+    // after resolving imports. Keep this overload safe for callers that pass a
+    // bootstrap containing those sections: append only regions not already
+    // represented, otherwise the execution validator sees overlapping ranges.
+    for (const auto& region : dllRegions) {
+        const auto duplicate = std::find_if(
+            codeRegions.begin(), codeRegions.end(),
+            [&region](const GuestCodeRegion64& existing) {
+                return existing.base == region.base &&
+                       existing.size == region.size;
+            });
+        if (duplicate == codeRegions.end()) codeRegions.push_back(region);
+    }
     const auto dlls = moduleManager.snapshotInitializationOrder();
     return initialize(memory, bootstrap, dlls, executable,
         tlsMinimumAddress, tlsMaximumAddressExclusive, codeRegions,
