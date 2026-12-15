@@ -212,7 +212,7 @@ int main() {
         wincompat::cpu::MemoryRegionInfo32 info{}; bool mapped=true;
         ok &= expect(memory.queryAddressSpace(0x1000U,info,mapped) && !mapped && info.base==0U && info.size==0x2000U, "queries free gap before mapped region");
         ok &= expect(memory.queryAddressSpace(0x2800U,info,mapped) && mapped && info.base==0x2000U && info.size==0x1000U, "queries mapped region");
-        ok &= expect(memory.queryAddressSpace(0x4000U,info,mapped) && !mapped && info.base==0x3000U && info.size==0x1000U, "queries free gap after mapped region");
+        ok &= expect(memory.queryAddressSpace(0x4000U,info,mapped) && !mapped && info.base==0x3000U && info.size==0xFFFFD000U, "queries free gap after mapped region");
     }
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
