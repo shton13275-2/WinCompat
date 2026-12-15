@@ -259,7 +259,7 @@ int main() {
                  "runs the primary EXE entry point and records process completion");
     const auto mainImageBase = process.bootstrap().image.imageBase;
     const auto shutdown = process.shutdown();
-    if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\\n';
+    if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
     ok &= expect(shutdown.success &&
                      process.state() == runtime::GuestProcessRuntimeState64::released &&
                      memory.mappedBytes() == 0U &&
