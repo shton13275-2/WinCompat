@@ -158,6 +158,12 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
     };
 
     std::vector<GuestLoadedModuleInfo64> initializedDlls;
+    try {
+        initializedDlls.reserve(dependencyFirstDlls.size());
+    } catch (...) {
+        releaseStorage();
+        return fail({}, "Could not allocate DLL rollback metadata");
+    }
     const auto rollbackInitializedDlls = [&]() {
         for (auto module = initializedDlls.rbegin();
              module != initializedDlls.rend(); ++module) {
