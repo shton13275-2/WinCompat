@@ -452,6 +452,33 @@ bool GuestModuleManager64::getModuleHandle(
     return moduleHandle != 0U;
 }
 
+
+bool GuestModuleManager64::getModuleFileName(
+    std::uint64_t moduleHandle, std::string& fileName,
+    std::uint32_t& error) const {
+    fileName.clear();
+    error = 0U;
+    if (moduleHandle == 0U) {
+        error = kErrorInvalidParameter64;
+        return false;
+    }
+    const auto found = std::find_if(modules_.begin(), modules_.end(),
+        [moduleHandle](const LoadedModule& module) {
+            return !module.loading && module.info.imageBase == moduleHandle;
+        });
+    if (found == modules_.end()) {
+        error = kErrorModuleNotFound64;
+        return false;
+    }
+    if (found->info.fullName.empty() || found->info.fullName.size() > 32767U) {
+        error = kErrorInvalidParameter64;
+        return false;
+    }
+    fileName = found->info.fullName;
+    return true;
+}
+
+
 bool GuestModuleManager64::getProcAddress(
     std::uint64_t moduleHandle, const pe::ImportedSymbol& symbol,
     std::uint64_t& procedureAddress, std::uint32_t& error) const {
