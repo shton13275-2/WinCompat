@@ -27,6 +27,7 @@ GuestProcessRuntime64::~GuestProcessRuntime64() {
 }
 
 bool GuestProcessRuntime64::fail(std::string message) {
+    moduleManager_.clearMainExecutable();
     error_ = std::move(message);
     state_ = GuestProcessRuntimeState64::failed;
     return false;
