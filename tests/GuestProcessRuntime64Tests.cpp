@@ -331,7 +331,7 @@ int main() {
     ok &= expect(dllHandleFound, "publishes the imported DLL by module name");
     const bool dllPathFound = dllHandleFound &&
         process.moduleManager().getModuleFileName(dllHandle, dllPath, moduleError);
-    ok &= expect(dllPathFound && dllPath == "C:/app/sample.dll",
+    ok &= expect(dllPathFound && dllPath == "c:/app/sample.dll",
                  "returns the loaded DLL path for its HMODULE");
     const bool exportFound = dllHandleFound &&
         process.moduleManager().getProcAddress(
@@ -353,6 +353,7 @@ int main() {
                      process.state() == runtime::GuestProcessRuntimeState64::completed,
                  "runs the primary EXE entry point and records process completion");
     const auto mainImageBase = process.bootstrap().image.imageBase;
+    const auto loaderDataBase = process.bootstrap().loaderDataBase;
     const auto shutdown = process.shutdown();
     if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
     ok &= expect(shutdown.success &&
@@ -360,7 +361,8 @@ int main() {
                      memory.mappedBytes() == 0U &&
                      process.apiRegistry().moduleCount() == 0U &&
                      process.moduleManager().loadedModuleCount() == 0U &&
-                     loaderLists != nullptr && loaderLists->size() == 0U,
+                     loaderDataBase != 0U &&
+                     !memory.canRead(loaderDataBase, 1U),
                  "detaches and releases the complete x64 process and its API mappings");
     std::uint64_t staleMainHandle = 0U;
     std::uint32_t staleMainError = 0U;
