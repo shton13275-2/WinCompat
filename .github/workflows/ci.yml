@@ -47,3 +47,20 @@ jobs:
       - name: Show compiler cache statistics
         if: always()
         run: ccache --show-stats
+
+  ios-simulator-core:
+    name: iOS Simulator core build (arm64)
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Configure iOS Simulator target
+        run: >-
+          cmake -S . -B build-ios -G Ninja
+          -DCMAKE_SYSTEM_NAME=iOS
+          -DCMAKE_OSX_SYSROOT=iphonesimulator
+          -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          -DBUILD_TESTING=OFF
+      - name: Build portable WinCompat core for iOS Simulator
+        run: cmake --build build-ios --target wincompat_core --parallel 2
