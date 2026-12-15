@@ -171,7 +171,7 @@ int main() {
 
         const auto fileA = invoke(getModuleFileNameA.guestAddress, 0U, buffer, 64U);
         std::vector<std::uint8_t> ansiPath(18U, 0U);
-        const std::string expectedPath = "C:/app/sample.exe";
+        const std::string expectedPath = "c:/app/sample.exe";
         bool ansiMatches = memory.readBytes(buffer, ansiPath);
         for (std::size_t i = 0U; i < expectedPath.size() && ansiMatches; ++i) {
             ansiMatches = ansiPath[i] == static_cast<std::uint8_t>(expectedPath[i]);
