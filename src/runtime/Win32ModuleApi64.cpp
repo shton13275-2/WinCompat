@@ -45,14 +45,21 @@ Win32ApiInstallResult64 registerModuleWin32Apis64(ApiRegistry& registry,
  const std::array<GuestApiHandler64,3> handlers{{
   [&modules,&env](CpuState64& s,Memory64& m){std::string n;std::uint64_t h=0;std::uint32_t e=0;
    if(!readString(m,arg(s,0),260,n))e=kErrorInvalidParameter64;else static_cast<void>(modules.getModuleHandle(n,h,e));
-   if(e)env.setLastError(e);ret(s,h);return true;},
+   if(e) { env.setLastError(e); }
+   ret(s,h);
+   return true;
+  },
   [&modules,&env](CpuState64& s,Memory64& m){std::string n;std::uint64_t h=0;std::uint32_t e=0;
    if(!readString(m,arg(s,0),260,n,true))e=kErrorInvalidParameter64;else static_cast<void>(modules.getModuleHandle(n,h,e));
    if(e)env.setLastError(e);ret(s,h);return true;},
   [&modules,&env](CpuState64& s,Memory64& m){auto h=arg(s,0),p=arg(s,1);pe::ImportedSymbol sym{};std::uint64_t a=0;std::uint32_t e=0;
    if(!p)e=kErrorInvalidParameter64;else if(p<=0xffffU){sym.byOrdinal=true;sym.ordinal=static_cast<std::uint16_t>(p);if(!sym.ordinal)e=kErrorInvalidParameter64;}
    else if(!readString(m,p,1024,sym.name))e=kErrorInvalidParameter64;
-   if(!e)static_cast<void>(modules.getProcAddress(h,sym,a,e));if(e)env.setLastError(e);ret(s,a);return true;}
+   if(!e) { static_cast<void>(modules.getProcAddress(h,sym,a,e)); }
+   if(e) { env.setLastError(e); }
+   ret(s,a);
+   return true;
+  }
  }};
  const bool had32=registry.hasModule("kernel32.dll"),hadbase=registry.hasModule("kernelbase.dll");
  std::array<bool,3> d{},k{},kb{};
