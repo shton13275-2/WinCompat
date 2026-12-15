@@ -636,5 +636,33 @@ int main() {
                      "rolls back the entire DLL dependency transaction when PEB capacity is exhausted");
     }
 
+    {
+        cpu::Memory64 mainMemory(0x10000U);
+        runtime::VirtualFileSystem mainFs(1024U * 1024U);
+        runtime::ApiRegistry mainRegistry;
+        runtime::GuestModuleManager64 mainManager(
+            mainMemory, mainFs, mainRegistry);
+        runtime::GuestLoadedModuleInfo64 mainImage{};
+        mainImage.baseName = "sample.exe";
+        mainImage.fullName = "C:/app/sample.exe";
+        mainImage.imageBase = 0x0000000140000000ULL;
+        mainImage.imageSize = 0x5000U;
+        mainManager.registerMainExecutable(mainImage);
+        std::uint64_t mainHandle = 0U;
+        std::uint32_t mainError = 0U;
+        std::string mainPath;
+        ok &= expect(mainManager.getModuleHandle("", mainHandle, mainError) &&
+                         mainHandle == mainImage.imageBase && mainError == 0U,
+                     "resolves a null module name to the main executable");
+        ok &= expect(mainManager.getModuleFileName(0U, mainPath, mainError) &&
+                         mainPath == mainImage.fullName && mainError == 0U,
+                     "resolves a null module handle to the main executable path");
+        mainManager.clearMainExecutable();
+        ok &= expect(!mainManager.getModuleHandle("", mainHandle, mainError) &&
+                         mainError == runtime::kErrorModuleNotFound64 &&
+                         !mainManager.getModuleFileName(0U, mainPath, mainError),
+                     "stops resolving the main executable after process teardown");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
