@@ -333,6 +333,45 @@ int main() {
 
 
     {
+        cpu::Memory64 bindingRollbackMemory(0x30000U);
+        runtime::VirtualFileSystem bindingRollbackFs(1024U * 1024U);
+        runtime::ApiRegistry bindingRollbackRegistry;
+        runtime::GuestModuleManager64 bindingRollbackManager(
+            bindingRollbackMemory, bindingRollbackFs, bindingRollbackRegistry);
+        auto root = makeDllWithImport("child.dll");
+        const std::string missingSymbol = "MissingData";
+        for (std::size_t i = 0U; i < missingSymbol.size(); ++i) {
+            root[0x672U + i] = static_cast<std::uint8_t>(missingSymbol[i]);
+        }
+        root[0x672U + missingSymbol.size()] = 0U;
+        const auto child = makeDll();
+        ok &= expect(putFile(bindingRollbackFs, "C:/binding-rollback/root.dll", root) &&
+                         putFile(bindingRollbackFs, "C:/binding-rollback/child.dll",
+                                 makeDllWithImport("unused.dll", kBase + 0x10000U)) == false,
+                     "prepares an importer whose dependency cannot satisfy its requested export");
+        // Replace the child fixture with a valid export provider at a distinct base.
+        ok &= expect(putFile(bindingRollbackFs, "C:/binding-rollback/child.dll",
+                             [&child]() {
+                                 auto bytes = child;
+                                 u64(bytes, kOptional + 24U, kBase + 0x10000U);
+                                 return bytes;
+                             }()),
+                     "stores the dependency DLL with the expected export namespace");
+        std::uint64_t bindingRollbackHandle = 0U;
+        std::string bindingRollbackError;
+        ok &= expect(!bindingRollbackManager.loadLibrary(
+                         "C:/binding-rollback/root.dll", bindingRollbackHandle,
+                         bindingRollbackError),
+                     "fails loading when a mapped dependency lacks the requested import");
+        ok &= expect(bindingRollbackManager.loadedModuleCount() == 0U &&
+                         bindingRollbackRegistry.moduleCount() == 0U &&
+                         !bindingRollbackMemory.canRead(kBase + 0x1000U, 1U) &&
+                         !bindingRollbackMemory.canRead(
+                             kBase + 0x10000U + 0x1000U, 1U),
+                     "rolls back both importer and already-mapped dependency after import binding failure");
+    }
+
+    {
         cpu::Memory64 transitiveMemory(0x30000U);
         runtime::VirtualFileSystem transitiveFs(1024U * 1024U);
         runtime::ApiRegistry transitiveRegistry;
