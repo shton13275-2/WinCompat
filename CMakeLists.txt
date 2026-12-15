@@ -60,6 +60,7 @@ add_library(wincompat_core
     src/runtime/Win32SyncObjects.cpp
     src/runtime/Win32Api.cpp
     src/runtime/Win32Api64.cpp
+    src/runtime/Win32ModuleApi64.cpp
     src/runtime/Win32MemoryApi.cpp
     src/runtime/Win32FileApi.cpp
     src/runtime/Win32ModuleApi.cpp
@@ -110,6 +111,9 @@ if(BUILD_TESTING)
 
     add_executable(wincompat_win32_api64_tests tests/Win32Api64Tests.cpp)
     target_link_libraries(wincompat_win32_api64_tests PRIVATE wincompat_core)
+
+    add_executable(wincompat_win32_module_api64_tests tests/Win32ModuleApi64Tests.cpp)
+    target_link_libraries(wincompat_win32_module_api64_tests PRIVATE wincompat_core)
 
     add_executable(wincompat_guest_tls64_tests tests/GuestTls64Tests.cpp)
     target_link_libraries(wincompat_guest_tls64_tests PRIVATE wincompat_core)
@@ -229,7 +233,7 @@ if(BUILD_TESTING)
     if(MSVC)
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests wincompat_pe64_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests wincompat_import_binding64_tests wincompat_guest_module_manager64_tests wincompat_guest_peb_loader_lists64_tests
-                       wincompat_api_dispatch_tests wincompat_api_dispatch64_tests wincompat_win32_api64_tests wincompat_guest_tls64_tests wincompat_guest_tls_vector64_tests wincompat_guest_tls_thread64_tests wincompat_guest_thread_tls64_tests wincompat_guest_tls_storage64_tests wincompat_guest_tls_callback_runner64_tests wincompat_guest_dll_main_runner64_tests wincompat_guest_dll_initialization64_tests wincompat_process_execution64_tests wincompat_process_teardown64_tests wincompat_process_lifecycle64_tests wincompat_process_runtime64_tests wincompat_process_startup64_tests wincompat_process_bootstrap64_tests wincompat_thread_scheduler_tests wincompat_thread_scheduler64_tests wincompat_thread_tls_scheduler_adapter64_tests wincompat_thread_api_tests wincompat_thread_api64_tests wincompat_sync_object_tests wincompat_win32_api_tests
+                       wincompat_api_dispatch_tests wincompat_api_dispatch64_tests wincompat_win32_api64_tests wincompat_win32_module_api64_tests wincompat_guest_tls64_tests wincompat_guest_tls_vector64_tests wincompat_guest_tls_thread64_tests wincompat_guest_thread_tls64_tests wincompat_guest_tls_storage64_tests wincompat_guest_tls_callback_runner64_tests wincompat_guest_dll_main_runner64_tests wincompat_guest_dll_initialization64_tests wincompat_process_execution64_tests wincompat_process_teardown64_tests wincompat_process_lifecycle64_tests wincompat_process_runtime64_tests wincompat_process_startup64_tests wincompat_process_bootstrap64_tests wincompat_thread_scheduler_tests wincompat_thread_scheduler64_tests wincompat_thread_tls_scheduler_adapter64_tests wincompat_thread_api_tests wincompat_thread_api64_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests wincompat_win32_module_api_tests wincompat_win32_process_api_tests wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_cpu_tests wincompat_x64_cpu_state_tests wincompat_memory_tests wincompat_memory64_tests wincompat_x64_cpu_tests
                        wincompat_cpu_memory_tests)
             target_compile_options(${target} PRIVATE /W4 /WX)
@@ -237,7 +241,7 @@ if(BUILD_TESTING)
     else()
         foreach(target wincompat_core wincompat_tests wincompat_pe_loader_tests wincompat_pe64_loader_tests
                        wincompat_pe_import_tests wincompat_import_binding_tests wincompat_import_binding64_tests wincompat_guest_module_manager64_tests
-                       wincompat_api_dispatch_tests wincompat_api_dispatch64_tests wincompat_win32_api64_tests wincompat_guest_tls64_tests wincompat_guest_tls_vector64_tests wincompat_guest_tls_thread64_tests wincompat_guest_tls_callback_runner64_tests wincompat_guest_dll_main_runner64_tests wincompat_guest_dll_initialization64_tests wincompat_process_bootstrap64_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_thread_api64_tests wincompat_sync_object_tests wincompat_win32_api_tests
+                       wincompat_api_dispatch_tests wincompat_api_dispatch64_tests wincompat_win32_api64_tests wincompat_win32_module_api64_tests wincompat_guest_tls64_tests wincompat_guest_tls_vector64_tests wincompat_guest_tls_thread64_tests wincompat_guest_tls_callback_runner64_tests wincompat_guest_dll_main_runner64_tests wincompat_guest_dll_initialization64_tests wincompat_process_bootstrap64_tests wincompat_thread_scheduler_tests wincompat_thread_api_tests wincompat_thread_api64_tests wincompat_sync_object_tests wincompat_win32_api_tests
                        wincompat_win32_memory_api_tests wincompat_win32_file_api_tests
                        wincompat_win32_module_api_tests wincompat_win32_process_api_tests
                        wincompat_process_address_space_tests wincompat_process_runtime_tests wincompat_process_execution_tests wincompat_process_environment_tests wincompat_cpu_tests wincompat_x64_cpu_state_tests
@@ -267,6 +271,8 @@ if(BUILD_TESTING)
              COMMAND wincompat_api_dispatch64_tests)
     add_test(NAME wincompat_win32_api64_tests
              COMMAND wincompat_win32_api64_tests)
+    add_test(NAME wincompat_win32_module_api64_tests
+             COMMAND wincompat_win32_module_api64_tests)
     add_test(NAME wincompat_guest_tls64_tests COMMAND wincompat_guest_tls64_tests)
     add_test(NAME wincompat_guest_tls_vector64_tests COMMAND wincompat_guest_tls_vector64_tests)
     add_test(NAME wincompat_guest_tls_thread64_tests COMMAND wincompat_guest_tls_thread64_tests)
