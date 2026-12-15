@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -95,6 +96,44 @@ int main() {
     Win32ApiEnvironment environment(4242U, 77U);
     GuestProcessManager32 processes(environment.processId());
     VirtualFileSystem fileSystem(1024U * 1024U);
+    std::uint32_t launcherCalls = 0U;
+    runtime::GuestChildProcessRequest32 lastChildRequest{};
+    processes.setChildProcessLauncher(
+        [&launcherCalls, &lastChildRequest](
+            const runtime::GuestChildProcessRequest32& request,
+            Memory32&,
+            runtime::GuestChildProcessOperations32& operations,
+            std::uint32_t& error) {
+            ++launcherCalls;
+            lastChildRequest = request;
+            operations.processId = 5000U + launcherCalls;
+            operations.threadId = 6000U + launcherCalls;
+            operations.wait = [](
+                bool, std::uint32_t, bool& signaled, std::uint32_t& waitError) {
+                signaled = false;
+                waitError = 0U;
+                return true;
+            };
+            operations.terminate = [](
+                std::uint32_t, std::uint32_t& terminateError) {
+                terminateError = 0U;
+                return true;
+            };
+            operations.processExitCode = [](
+                std::uint32_t& code, std::uint32_t& exitError) {
+                code = runtime::kProcessStillActive;
+                exitError = 0U;
+                return true;
+            };
+            operations.threadExitCode = [](
+                std::uint32_t& code, std::uint32_t& exitError) {
+                code = 0U;
+                exitError = 0U;
+                return true;
+            };
+            error = 0U;
+            return true;
+        });
 
     const std::array<std::uint8_t, 7U> callerCode{
         0xFFU, 0x15U, 0x00U, 0x30U, 0x00U, 0x00U, 0x90U
@@ -105,7 +144,15 @@ int main() {
                                 static_cast<std::uint32_t>(callerCode.size()),
                                 {true, true, false}) &&
                      memory.map(kOutputAddress, 16U, {true, true, false}) &&
+                     memory.map(0x6000U, 0x500U, {true, true, false}) &&
                      memory.writeBytes(kCodeAddress, callerCode) &&
+                     memory.write32(0x6200U, 68U) &&
+                     memory.writeBytes(0x6000U, std::array<std::uint8_t, 10U>{
+                         'c', 'h', 'i', 'l', 'd', '.', 'e', 'x', 'e', 0U}) &&
+                     memory.writeBytes(0x6100U, std::array<std::uint8_t, 20U>{
+                         'c', 0U, 'h', 0U, 'i', 0U, 'l', 0U, 'd', 0U,
+                         'w', 0U, '.', 0U, 'e', 0U, 'x', 0U, 'e', 0U}) &&
+                     memory.writeBytes(0x6120U, std::array<std::uint8_t, 2U>{0U, 0U}) &&
                      memory.protect(
                          kCodeAddress,
                          static_cast<std::uint32_t>(callerCode.size()),
@@ -129,11 +176,40 @@ int main() {
     const auto terminateProcess = resolve(registry, "kernel32.dll", "TerminateProcess");
     const auto exitProcess = resolve(registry, "kernel32.dll", "ExitProcess");
     const auto closeHandle = resolve(registry, "kernel32.dll", "CloseHandle");
+    const auto createProcessA = resolve(registry, "kernel32.dll", "CreateProcessA");
+    const auto createProcessW = resolve(registry, "kernel32.dll", "CreateProcessW");
     ok &= expect(getCurrentProcess && openProcess && getProcessId &&
-                     getExitCodeProcess && terminateProcess && exitProcess && closeHandle,
+                     getExitCodeProcess && terminateProcess && exitProcess && closeHandle &&
+                     createProcessA && createProcessW,
                  "resolves process APIs and CloseHandle");
 
-    auto state = invoke(memory, stack, dispatcher, getCurrentProcess);
+    auto state = invoke(
+        memory, stack, dispatcher, createProcessA,
+        {0x6000U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
+    std::uint32_t childProcessHandle = 0U;
+    std::uint32_t childThreadHandle = 0U;
+    std::uint32_t childProcessId = 0U;
+    std::uint32_t childThreadId = 0U;
+    ok &= expect(reg(state, Register32::eax) == 1U && launcherCalls == 1U &&
+                     !lastChildRequest.wide &&
+                     lastChildRequest.applicationName == "child.exe" &&
+                     memory.read32(kOutputAddress, childProcessHandle) &&
+                     memory.read32(kOutputAddress + 4U, childThreadHandle) &&
+                     memory.read32(kOutputAddress + 8U, childProcessId) &&
+                     memory.read32(kOutputAddress + 12U, childThreadId) &&
+                     childProcessHandle != 0U && childThreadHandle != 0U &&
+                     childProcessId == 5001U && childThreadId == 6001U,
+                 "CreateProcessA dispatches to the configured launcher and writes PROCESS_INFORMATION");
+
+    state = invoke(
+        memory, stack, dispatcher, createProcessW,
+        {0x6100U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x6200U, kOutputAddress});
+    ok &= expect(reg(state, Register32::eax) == 1U && launcherCalls == 2U &&
+                     lastChildRequest.wide &&
+                     lastChildRequest.applicationName == "childw.exe",
+                 "CreateProcessW decodes UTF-16 input and dispatches to the configured launcher");
+
+    state = invoke(memory, stack, dispatcher, getCurrentProcess);
     ok &= expect(reg(state, Register32::eax) ==
                      runtime::kCurrentProcessPseudoHandle,
                  "GetCurrentProcess returns the pseudo handle");
