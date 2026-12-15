@@ -99,7 +99,7 @@ int main(){
  state={};ok&=check(memory.write64(rsp,exit),"restore return sentinel");
  set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,0U);
  result=dispatcher.dispatch(a.guestAddress,state,memory,exit);
- ok&=check(result.success&&get(state,cpu::Register64::rax)==0U&&env.lastError()==runtime::kErrorInvalidParameter64,"GetModuleHandleA rejects null input");
+ ok&=check(result.success&&get(state,cpu::Register64::rax)==0U&&env.lastError()==runtime::kErrorModuleNotFound64,"GetModuleHandleA returns null when no main executable is registered");
  state={};ok&=check(memory.write64(rsp,exit),"restore return sentinel");
  set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,0x12345000U);set(state,cpu::Register64::rdx,0U);
  result=dispatcher.dispatch(p.guestAddress,state,memory,exit);
