@@ -239,7 +239,10 @@ int main() {
     }
 
     const auto image = makeExe();
-    const auto dependencyDll = makeDllWithEntryPoint();
+    auto dependencyDll = makeDllWithEntryPoint();
+    // Give the dependency a distinct preferred image base; the fixture DLLs
+    // do not carry relocation data and therefore cannot share an image base.
+    write64(dependencyDll, kOptionalOffset + 24U, 0x0000000180010000ULL);
     const auto dll = makeDllWithDependency();
     ok &= expect(putFile(fileSystem, "C:/app/dependency.dll", dependencyDll) &&
                      putFile(fileSystem, "C:/app/sample.dll", dll),
