@@ -1,0 +1,173 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class RuntimeController: ObservableObject {
+    @Published var status = "EXEファイルを選択してね"
+    @Published var selectedFileName: String?
+    @Published var canRun = false
+    @Published var isCompleted = false
+
+    private var runtime: OpaquePointer?
+
+    deinit {
+        if let runtime {
+            wc_runtime_destroy(runtime)
+        }
+    }
+
+    func load(url: URL) {
+        stop()
+        guard url.startAccessingSecurityScopedResource() else {
+            status = "ファイルにアクセスできなかった"
+            return
+        }
+        defer { url.stopAccessingSecurityScopedResource() }
+
+        do {
+            let data = try Data(contentsOf: url)
+            var errorBuffer = [CChar](repeating: 0, count: 512)
+            guard let newRuntime = errorBuffer.withUnsafeMutableBufferPointer({
+                wc_runtime_create($0.baseAddress, $0.count)
+            }) else {
+                status = "ランタイム初期化エラー: " + String(cString: errorBuffer)
+                return
+            }
+
+            let loadResult = data.withUnsafeBytes { rawBuffer in
+                url.path.withCString { guestPath in
+                    wc_runtime_load_executable(
+                        newRuntime,
+                        rawBuffer.bindMemory(to: UInt8.self).baseAddress,
+                        rawBuffer.count,
+                        guestPath
+                    )
+                }
+            }
+
+            guard loadResult == Int32(WC_RUNTIME_OK) else {
+                let message = String(cString: wc_runtime_last_error(newRuntime))
+                wc_runtime_destroy(newRuntime)
+                status = "EXE読み込みエラー: " + message
+                return
+            }
+
+            runtime = newRuntime
+            selectedFileName = url.lastPathComponent
+            canRun = true
+            isCompleted = false
+            status = "読み込み完了。実行ボタンで少しずつ動かせるよ"
+        } catch {
+            status = "ファイル読み込みエラー: " + error.localizedDescription
+        }
+    }
+
+    func runOneQuantum() {
+        guard let runtime, canRun else { return }
+        var exitCode: UInt64 = 0
+        let result = wc_runtime_run_quantum(runtime, 10_000, &exitCode)
+
+        if result == Int32(WC_RUNTIME_YIELDED) {
+            status = "実行中（次の実行単位を待ってる）"
+        } else if result == Int32(WC_RUNTIME_COMPLETED) {
+            canRun = false
+            isCompleted = true
+            status = "実行完了。終了コード: \(exitCode)"
+        } else {
+            status = "実行エラー: " + String(cString: wc_runtime_last_error(runtime))
+            canRun = false
+        }
+    }
+
+    func stop() {
+        if let runtime {
+            _ = wc_runtime_shutdown(runtime)
+            wc_runtime_destroy(runtime)
+            self.runtime = nil
+        }
+        canRun = false
+        isCompleted = false
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var model = RuntimeController()
+    @State private var showingFilePicker = false
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 18) {
+                Image(systemName: "app.badge.checkmark")
+                    .font(.system(size: 48))
+                    .foregroundStyle(.blue)
+
+                Text("WinCompat")
+                    .font(.largeTitle.bold())
+
+                Text("Windows PE32+ EXE の実行テスト")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                GroupBox("選択中のファイル") {
+                    Text(model.selectedFileName ?? "未選択")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                GroupBox("実行状態") {
+                    Text(model.status)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+
+                Button {
+                    showingFilePicker = true
+                } label: {
+                    Label("EXEを選択", systemImage: "doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    model.runOneQuantum()
+                } label: {
+                    Label("実行を進める", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canRun)
+
+                Button(role: .destructive) {
+                    model.stop()
+                } label: {
+                    Label("停止・解放", systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canRun && model.selectedFileName == nil)
+
+                Spacer()
+
+                Text("現在は最小実行テスト用。未対応APIや命令を使うEXEは動かない場合があるよ。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding()
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .fileImporter(
+            isPresented: $showingFilePicker,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first {
+                    model.load(url: url)
+                }
+            case .failure(let error):
+                model.status = "ファイル選択エラー: " + error.localizedDescription
+            }
+        }
+    }
+}
