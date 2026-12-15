@@ -657,11 +657,18 @@ int main() {
         ok &= expect(mainManager.getModuleFileName(0U, mainPath, mainError) &&
                          mainPath == mainImage.fullName && mainError == 0U,
                      "resolves a null module handle to the main executable path");
+        ok &= expect(mainManager.getModuleFileName(
+                         mainImage.imageBase, mainPath, mainError) &&
+                         mainPath == mainImage.fullName && mainError == 0U,
+                     "resolves the main executable path from its non-null HMODULE");
         mainManager.clearMainExecutable();
         ok &= expect(!mainManager.getModuleHandle("", mainHandle, mainError) &&
                          mainError == runtime::kErrorModuleNotFound64 &&
-                         !mainManager.getModuleFileName(0U, mainPath, mainError),
-                     "stops resolving the main executable after process teardown");
+                         !mainManager.getModuleFileName(0U, mainPath, mainError) &&
+                         !mainManager.getModuleFileName(
+                             mainImage.imageBase, mainPath, mainError) &&
+                         mainError == runtime::kErrorModuleNotFound64,
+                     "stops resolving null and stale main executable handles after teardown");
     }
 
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

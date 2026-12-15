@@ -477,8 +477,14 @@ bool GuestModuleManager64::getModuleFileName(
     std::uint32_t& error) const {
     fileName.clear();
     error = 0U;
-    if (moduleHandle == 0U) {
+    if (moduleHandle == 0U ||
+        (hasMainExecutable_ && moduleHandle == mainExecutable_.imageBase)) {
         if (hasMainExecutable_) {
+            if (mainExecutable_.fullName.empty() ||
+                mainExecutable_.fullName.size() > 32767U) {
+                error = kErrorInvalidParameter64;
+                return false;
+            }
             fileName = mainExecutable_.fullName;
             return true;
         }
