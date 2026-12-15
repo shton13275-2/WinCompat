@@ -64,3 +64,19 @@ jobs:
           -DBUILD_TESTING=OFF
       - name: Build portable WinCompat core for iOS Simulator
         run: cmake --build build-ios --target wincompat_core --parallel 2
+
+  ios-app-shell:
+    name: Build iOS app shell (Simulator)
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Build WinCompatApp for iOS Simulator
+        run: >-
+          xcodebuild
+          -project ios/WinCompatApp.xcodeproj
+          -scheme WinCompatApp
+          -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
+          build
