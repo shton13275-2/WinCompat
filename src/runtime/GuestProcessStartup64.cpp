@@ -187,6 +187,23 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         initializedTlsCallbacks.clear();
     };
 
+    try {
+        std::size_t callbackCapacity = 0U;
+        for (const auto& module : layouts) {
+            if (module.tlsDirectory.callbackRvas.size() >
+                std::numeric_limits<std::size_t>::max() - callbackCapacity) {
+                releaseStorage();
+                return fail(module.baseName,
+                    "TLS callback rollback metadata size overflows");
+            }
+            callbackCapacity += module.tlsDirectory.callbackRvas.size();
+        }
+        initializedTlsCallbacks.reserve(callbackCapacity);
+    } catch (...) {
+        releaseStorage();
+        return fail({}, "Could not allocate TLS callback rollback metadata");
+    }
+
     auto tls = initializeGuestTlsForThread64(
         memory, bootstrap.tebBase, storage.vectorBase, layouts,
         storage.blockBases, true);
@@ -194,12 +211,6 @@ GuestProcessStartupResult64 GuestProcessStartup64::initialize(
         releaseStorage();
         return fail({}, tls.error.empty()
             ? "Could not initialize the process static TLS layout" : tls.error);
-    }
-    try {
-        initializedTlsCallbacks.reserve(tls.callbacks.size());
-    } catch (...) {
-        releaseStorage();
-        return fail({}, "Could not allocate TLS callback rollback metadata");
     }
 
     for (const auto& dll : dependencyFirstDlls) {
