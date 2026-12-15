@@ -32,6 +32,7 @@ GuestProcessRuntime32::GuestProcessRuntime32(
           options.defaultThreadStackSize, options.firstThreadStackBase),
       moduleManager_(memory, fileSystem, registry_),
       processEnvironment_(memory, options.processEnvironment) {
+    processManager_.setChildProcessLauncher(options_.childProcessLauncher);
     moduleManager_.setModuleListChangedCallback(
         [this]() { refreshProcessLoaderData(); });
     threadScheduler_.setCurrentThreadChangedCallback(

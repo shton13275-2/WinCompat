@@ -41,6 +41,7 @@ struct GuestProcessRuntimeOptions32 {
     std::uint32_t firstThreadStackBase{0x70000000U};
     std::uint64_t dllEntryInstructionLimit{10000U};
     GuestProcessEnvironmentOptions32 processEnvironment{};
+    GuestChildProcessLauncher32 childProcessLauncher{};
 };
 
 // Owns the mutable Win32 runtime state belonging to one PE32 process. The
