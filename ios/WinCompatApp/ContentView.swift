@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 final class RuntimeController: ObservableObject {
     @Published var status = "EXEファイルを選択してね"
     @Published var selectedFileName: String?
+    @Published var importedDLLNames: [String] = []
     @Published var canRun = false
     @Published var isCompleted = false
 
@@ -16,8 +17,74 @@ final class RuntimeController: ObservableObject {
         }
     }
 
+    private func ensureRuntime() -> Bool {
+        if runtime != nil {
+            return true
+        }
+
+        var errorBuffer = [CChar](repeating: 0, count: 512)
+        guard let newRuntime = errorBuffer.withUnsafeMutableBufferPointer({
+            wc_runtime_create($0.baseAddress, $0.count)
+        }) else {
+            status = "ランタイム初期化エラー: " + String(cString: errorBuffer)
+            return false
+        }
+        runtime = newRuntime
+        return true
+    }
+
+    func addDependencies(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        guard selectedFileName == nil else {
+            status = "DLLはEXEを読み込む前に追加してね"
+            return
+        }
+        guard ensureRuntime(), let runtime else { return }
+
+        for url in urls {
+            let didStartAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if didStartAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+
+            do {
+                let data = try Data(contentsOf: url)
+                let result = data.withUnsafeBytes { rawBuffer in
+                    ("C:/WinCompat/" + url.lastPathComponent).withCString { guestPath in
+                        wc_runtime_add_file(
+                            runtime,
+                            rawBuffer.bindMemory(to: UInt8.self).baseAddress,
+                            rawBuffer.count,
+                            guestPath
+                        )
+                    }
+                }
+                guard result == WC_RUNTIME_OK.rawValue else {
+                    status = "DLL追加エラー (\(url.lastPathComponent)): " +
+                        String(cString: wc_runtime_last_error(runtime))
+                    return
+                }
+                if !importedDLLNames.contains(url.lastPathComponent) {
+                    importedDLLNames.append(url.lastPathComponent)
+                }
+            } catch {
+                status = "DLL読み込みエラー (\(url.lastPathComponent)): " +
+                    error.localizedDescription
+                return
+            }
+        }
+
+        status = "DLLを\(importedDLLNames.count)個登録したよ。続けてEXEを選択してね"
+    }
+
     func load(url: URL) {
-        stop()
+        if selectedFileName != nil {
+            stop()
+        }
+        guard ensureRuntime(), let runtime else { return }
+
         let didStartAccess = url.startAccessingSecurityScopedResource()
         defer {
             if didStartAccess {
@@ -27,18 +94,10 @@ final class RuntimeController: ObservableObject {
 
         do {
             let data = try Data(contentsOf: url)
-            var errorBuffer = [CChar](repeating: 0, count: 512)
-            guard let newRuntime = errorBuffer.withUnsafeMutableBufferPointer({
-                wc_runtime_create($0.baseAddress, $0.count)
-            }) else {
-                status = "ランタイム初期化エラー: " + String(cString: errorBuffer)
-                return
-            }
-
             let loadResult = data.withUnsafeBytes { rawBuffer in
                 ("C:/WinCompat/" + url.lastPathComponent).withCString { guestPath in
                     wc_runtime_load_executable(
-                        newRuntime,
+                        runtime,
                         rawBuffer.bindMemory(to: UInt8.self).baseAddress,
                         rawBuffer.count,
                         guestPath
@@ -47,13 +106,10 @@ final class RuntimeController: ObservableObject {
             }
 
             guard loadResult == WC_RUNTIME_OK.rawValue else {
-                let message = String(cString: wc_runtime_last_error(newRuntime))
-                wc_runtime_destroy(newRuntime)
-                status = "EXE読み込みエラー: " + message
+                status = "EXE読み込みエラー: " + String(cString: wc_runtime_last_error(runtime))
                 return
             }
 
-            runtime = newRuntime
             selectedFileName = url.lastPathComponent
             canRun = true
             isCompleted = false
@@ -89,6 +145,7 @@ final class RuntimeController: ObservableObject {
         canRun = false
         isCompleted = false
         selectedFileName = nil
+        importedDLLNames = []
         status = "停止してランタイムを解放したよ"
     }
 }
@@ -96,6 +153,7 @@ final class RuntimeController: ObservableObject {
 struct ContentView: View {
     @StateObject private var model = RuntimeController()
     @State private var showingFilePicker = false
+    @State private var showingDLLPicker = false
 
     var body: some View {
         NavigationView {
@@ -111,9 +169,25 @@ struct ContentView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
-                GroupBox("選択中のファイル") {
+                GroupBox("選択中のEXE") {
                     Text(model.selectedFileName ?? "未選択")
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                GroupBox("登録済みDLL") {
+                    if model.importedDLLNames.isEmpty {
+                        Text("DLLはまだ登録されていないよ")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(model.importedDLLNames, id: \.self) { name in
+                                Label(name, systemImage: "doc.badge.gearshape")
+                                    .font(.footnote)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
 
                 GroupBox("実行状態") {
@@ -121,6 +195,15 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
+
+                Button {
+                    showingDLLPicker = true
+                } label: {
+                    Label("依存DLLを追加", systemImage: "doc.badge.plus")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.selectedFileName != nil)
 
                 Button {
                     showingFilePicker = true
@@ -146,17 +229,29 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(!model.canRun && model.selectedFileName == nil)
+                .disabled(model.selectedFileName == nil && model.importedDLLNames.isEmpty)
 
                 Spacer()
 
-                Text("現在は最小実行テスト用。未対応APIや命令を使うEXEは動かない場合があるよ。")
+                Text("現在は互換性テスト用。未対応APIや命令を使うEXEは動かない場合があるよ。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             .padding()
             .navigationBarTitleDisplayMode(.inline)
+        }
+        .fileImporter(
+            isPresented: $showingDLLPicker,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                model.addDependencies(urls: urls)
+            case .failure(let error):
+                model.status = "DLL選択エラー: " + error.localizedDescription
+            }
         }
         .fileImporter(
             isPresented: $showingFilePicker,
