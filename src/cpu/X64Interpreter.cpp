@@ -471,7 +471,46 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             return failure(state, StopReason64::truncatedInstruction,
                            executed, "Truncated x64 instruction prefix");
         const auto opcode = code[cursor++];
-        if (opcode == 0x0FU) {
+        if (opcode == 0xABU) {
+            // STOSD/STOSW/STOSQ: store the accumulator at [RDI], optionally
+            // repeating while RCX is non-zero for REP/REPE/REPNE prefixes.
+            const std::size_t width = hasRex && (rex & 0x08U) != 0U
+                ? 8U : (operandSize16 ? 2U : 4U);
+            const bool repeat = mandatoryPrefix == 0xF2U ||
+                                mandatoryPrefix == 0xF3U;
+            const std::uint64_t count = repeat
+                ? state.registers[registerIndex(Register64::rcx)] : 1U;
+            const std::uint64_t maxIterations = std::min<std::uint64_t>(
+                count, 1000000U);
+            if (count > maxIterations)
+                return failure(state, StopReason64::instructionLimit, executed,
+                               "REP STOS iteration limit exceeded");
+            if (memory == nullptr && count != 0U)
+                return failure(state, StopReason64::memoryFault, executed,
+                               "STOS requires guest memory");
+            const auto accumulator =
+                state.registers[registerIndex(Register64::rax)];
+            const auto step = (state.rflags & flags64::direction) != 0U
+                ? -static_cast<std::int64_t>(width)
+                : static_cast<std::int64_t>(width);
+            auto destination = state.registers[registerIndex(Register64::rdi)];
+            std::array<std::uint8_t, 8U> value{};
+            for (std::size_t index = 0U; index < width; ++index)
+                value[index] = static_cast<std::uint8_t>(
+                    (accumulator >> (index * 8U)) & 0xFFU);
+            for (std::uint64_t index = 0U; index < count; ++index) {
+                if (!memory->writeBytes(destination,
+                        std::span<const std::uint8_t>(value.data(), width)))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "STOS destination is unmapped or not writable");
+                destination = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(destination) + step);
+            }
+            state.registers[registerIndex(Register64::rdi)] = destination;
+            if (repeat)
+                state.registers[registerIndex(Register64::rcx)] = 0U;
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
+        } else if (opcode == 0x0FU) {
             if (!hasRange(code, cursor, 1U))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated two-byte x64 opcode");
