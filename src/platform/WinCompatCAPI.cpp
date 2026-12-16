@@ -16,6 +16,8 @@ struct wc_runtime {
     wincompat::runtime::VirtualFileSystem fileSystem;
     wincompat::runtime::GuestProcessRuntime64 process;
     std::string lastError;
+    std::uint64_t exitCode{0U};
+    bool hasExitCode{false};
 
     wc_runtime()
         : memory(64U * 1024U * 1024U),
@@ -58,6 +60,8 @@ extern "C" int wc_runtime_load_executable(
         return WC_RUNTIME_ERROR;
     }
     try {
+        runtime->hasExitCode = false;
+        runtime->exitCode = 0U;
         const auto image = std::span<const std::uint8_t>(image_bytes, image_size);
         const auto result = runtime->process.loadProcess(image, guest_path);
         runtime->lastError = result.error;
@@ -76,6 +80,10 @@ extern "C" int wc_runtime_run_quantum(
     try {
         const auto state = runtime->process.state();
         if (state == wincompat::runtime::GuestProcessRuntimeState64::completed) {
+            if (exit_code != nullptr && runtime->hasExitCode) {
+                *exit_code = runtime->exitCode;
+            }
+            runtime->lastError.clear();
             return WC_RUNTIME_COMPLETED;
         }
         if (state != wincompat::runtime::GuestProcessRuntimeState64::running) {
@@ -90,7 +98,10 @@ extern "C" int wc_runtime_run_quantum(
             return WC_RUNTIME_ERROR;
         }
         if (step.primary.state == wincompat::runtime::GuestProcessExecutionState64::completed) {
-            if (exit_code != nullptr) *exit_code = step.primary.exitCode;
+            runtime->exitCode = step.primary.exitCode;
+            runtime->hasExitCode = true;
+            if (exit_code != nullptr) *exit_code = runtime->exitCode;
+            runtime->lastError.clear();
             return WC_RUNTIME_COMPLETED;
         }
         runtime->lastError.clear();
