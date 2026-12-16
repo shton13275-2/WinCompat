@@ -1,5 +1,6 @@
 #include "wincompat/platform/GuiBridge.hpp"
 #include "wincompat/runtime/Win32GuiApi64.hpp"
+#include "wincompat/runtime/Win32GuiMessage64.hpp"
 
 #include <array>
 #include <cstdint>
@@ -127,5 +128,42 @@ int main() {
     ok &= expect(destroyed.first.success && bridge.poll(command) &&
                      command.type == platform::GuiCommandType::destroyWindow,
                  "DestroyWindow publishes native window teardown");
+    runtime::Win32GuiMessageBatch64 translated{};
+    ok &= expect(runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::leftClick, 1U, 12, 34},
+                     hwnd, translated) &&
+                     translated.count == 2U &&
+                     translated.messages[0U].message == 0x0201U &&
+                     translated.messages[0U].wParam == 1U &&
+                     translated.messages[1U].message == 0x0202U &&
+                     translated.messages[1U].wParam == 0U &&
+                     translated.messages[0U].lParam == 0x0022000c,
+                 "translates a left click into ordered Win32 down/up messages");
+    ok &= expect(runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::rightClick, 1U, 5, 9},
+                     hwnd, translated) &&
+                     translated.count == 2U &&
+                     translated.messages[0U].message == 0x0204U &&
+                     translated.messages[1U].message == 0x0205U,
+                 "translates a right click into ordered Win32 down/up messages");
+    ok &= expect(runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::mouseMove, 1U, -2, 7},
+                     hwnd, translated) &&
+                     translated.count == 1U &&
+                     translated.messages[0U].message == 0x0200U &&
+                     static_cast<std::uint64_t>(translated.messages[0U].lParam) ==
+                         0x0007fffeU,
+                 "preserves signed client coordinates for mouse movement");
+    ok &= expect(runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::wheel, 1U, 20, -120},
+                     hwnd, translated) &&
+                     translated.count == 1U &&
+                     translated.messages[0U].message == 0x020aU &&
+                     translated.messages[0U].wParam == 0xff880000U,
+                 "encodes wheel delta in the high word of wParam");
+    ok &= expect(!runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::leftClick, 1U, 0, 0},
+                     0U, translated) && translated.count == 0U,
+                 "rejects messages without a valid HWND");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
