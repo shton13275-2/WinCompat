@@ -85,16 +85,13 @@ struct GuestWindowHost: View {
                     onPan: { point, state in
                         handlePan(point, state: state, size: geometry.size)
                     },
-                    onLeftTap: { point in
-                        cursor = clamped(point, to: geometry.size)
+                    onLeftTap: { _ in
                         send(type: 4, at: cursor, size: geometry.size)
                     },
-                    onRightTap: { point in
-                        cursor = clamped(point, to: geometry.size)
+                    onRightTap: { _ in
                         send(type: 5, at: cursor, size: geometry.size)
                     },
-                    onWheel: { point, delta in
-                        cursor = clamped(point, to: geometry.size)
+                    onWheel: { _, delta in
                         guard let window = windowAt(cursor, size: geometry.size) else {
                             wheelRemainder = 0
                             return
@@ -173,9 +170,14 @@ struct GuestWindowHost: View {
         size: CGSize
     ) {
         switch state {
-        case .began, .changed, .ended:
-            cursor = clamped(point, to: size)
+        case .began, .changed:
+            cursor = clamped(
+                CGPoint(x: cursor.x + point.x, y: cursor.y + point.y),
+                to: size
+            )
             send(type: 3, at: cursor, size: size)
+        case .ended, .cancelled, .failed:
+            break
         default:
             break
         }
@@ -288,7 +290,11 @@ private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
         guard [.began, .changed, .ended, .cancelled, .failed].contains(gesture.state) else {
             return
         }
-        onPan?(gesture.location(in: self), gesture.state)
+        let delta = gesture.translation(in: self)
+        onPan?(delta, gesture.state)
+        if gesture.state == .changed {
+            gesture.setTranslation(.zero, in: self)
+        }
     }
 
     @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
