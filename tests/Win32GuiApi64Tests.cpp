@@ -180,5 +180,27 @@ int main() {
                      !runtime::pollWin32GuiMessage64(bridge, translated) &&
                      translated.count == 0U,
                  "drops native input without a guest window identifier");
+
+    runtime::Win32GuiMessageQueue64 messageQueue;
+    ok &= expect(messageQueue.post(translated) == false &&
+                     messageQueue.size() == 0U,
+                 "rejects empty message batches");
+    ok &= expect(runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::leftClick, 7U, 4, 8},
+                     hwnd, translated) &&
+                     messageQueue.post(translated) &&
+                     messageQueue.size() == 2U,
+                 "queues both messages from one click atomically");
+    runtime::Win32GuiMessage64 queued{};
+    ok &= expect(messageQueue.peek(queued, false) &&
+                     queued.message == 0x0201U &&
+                     messageQueue.size() == 2U,
+                 "supports non-removing message inspection");
+    ok &= expect(messageQueue.peek(queued) &&
+                     queued.message == 0x0201U &&
+                     messageQueue.peek(queued) &&
+                     queued.message == 0x0202U &&
+                     messageQueue.size() == 0U,
+                 "removes queued click messages in FIFO order");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
