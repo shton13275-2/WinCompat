@@ -98,4 +98,48 @@ struct Win32GuiMessageBatch64 {
     return translateGuiInput64(input, kHwndTag | input.windowId, output);
 }
 
+class Win32GuiMessageQueue64 {
+public:
+    static constexpr std::size_t kCapacity = 256U;
+
+    [[nodiscard]] bool post(
+        const Win32GuiMessageBatch64& batch) noexcept {
+        if (batch.count == 0U || batch.count > batch.messages.size() ||
+            batch.count > kCapacity - count_) {
+            return false;
+        }
+        for (std::size_t index = 0U; index < batch.count; ++index) {
+            const auto tail = (head_ + count_) % kCapacity;
+            messages_[tail] = batch.messages[index];
+            ++count_;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool peek(
+        Win32GuiMessage64& message, bool remove = true) noexcept {
+        if (count_ == 0U) return false;
+        message = messages_[head_];
+        if (remove) {
+            head_ = (head_ + 1U) % kCapacity;
+            --count_;
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return count_;
+    }
+
+    void clear() noexcept {
+        head_ = 0U;
+        count_ = 0U;
+    }
+
+private:
+    std::array<Win32GuiMessage64, kCapacity> messages_{};
+    std::size_t head_{0U};
+    std::size_t count_{0U};
+};
+
 } // namespace wincompat::runtime
