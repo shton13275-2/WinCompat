@@ -326,12 +326,17 @@ bool windowFromDc(GuiWindowState& state, std::uint64_t dc,
 }
 
 void importNativeInput(GuiWindowState& state) noexcept {
-    if (state.messages.available() < 2U) return;
     platform::GuiInput input{};
-    if (!state.bridge.pollInput(input) || input.windowId == 0U ||
+    if (!state.bridge.peekInput(input) || input.windowId == 0U ||
         input.windowId > kHwndIdMask) {
         return;
     }
+    const auto requiredSlots =
+        input.type == platform::GuiInputType::tap ||
+        input.type == platform::GuiInputType::leftClick ||
+        input.type == platform::GuiInputType::rightClick ? 2U : 1U;
+    if (state.messages.available() < requiredSlots) return;
+    if (!state.bridge.pollInput(input)) return;
     const auto found = state.windows.find(input.windowId);
     if (found == state.windows.end()) return;
     Win32GuiMessageBatch64 batch{};
