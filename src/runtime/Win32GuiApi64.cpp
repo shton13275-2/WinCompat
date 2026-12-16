@@ -29,7 +29,16 @@ std::uint64_t arg(const CpuState64& state, Register64 reg) noexcept {
 void ret(CpuState64& state, std::uint64_t value) noexcept {
     state.registers[cpu::registerIndex(Register64::rax)] = value;
 }
-bool read32(const Memory64& memory, std::uint64_t address, std::uint32_t& value) noexcept {\n    std::array<std::uint8_t, 4U> bytes{};\n    if (!memory.readBytes(address, bytes)) return false;\n    value = static_cast<std::uint32_t>(bytes[0]) |\n        (static_cast<std::uint32_t>(bytes[1]) << 8U) |\n        (static_cast<std::uint32_t>(bytes[2]) << 16U) |\n        (static_cast<std::uint32_t>(bytes[3]) << 24U);\n    return true;\n}\nbool stackArg(const CpuState64& state, Memory64& memory,
+bool read32(const Memory64& memory, std::uint64_t address, std::uint32_t& value) noexcept {
+    std::array<std::uint8_t, 4U> bytes{};
+    if (!memory.readBytes(address, bytes)) return false;
+    value = static_cast<std::uint32_t>(bytes[0]) |
+        (static_cast<std::uint32_t>(bytes[1]) << 8U) |
+        (static_cast<std::uint32_t>(bytes[2]) << 16U) |
+        (static_cast<std::uint32_t>(bytes[3]) << 24U);
+    return true;
+}
+bool stackArg(const CpuState64& state, Memory64& memory,
               std::uint64_t offset, std::uint64_t& value) noexcept {
     const auto rsp = arg(state, Register64::rsp);
     return rsp <= std::numeric_limits<std::uint64_t>::max() - offset &&
