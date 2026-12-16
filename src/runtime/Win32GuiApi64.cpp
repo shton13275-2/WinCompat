@@ -1,14 +1,16 @@
 #include "wincompat/runtime/Win32GuiApi64.hpp"
+
 #include "wincompat/pe/PEImage.hpp"
+#include "wincompat/runtime/Win32GuiMessage64.hpp"
 
 #include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <memory>
-#include <utility>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace wincompat::runtime {
@@ -16,20 +18,42 @@ namespace {
 using cpu::CpuState64;
 using cpu::Memory64;
 using cpu::Register64;
+
 constexpr std::uint64_t kStride = 16U;
 constexpr std::uint64_t kBytes = kGuiWin32Api64Count * kStride;
 constexpr std::uint64_t kMaximumAddress = 0x00007FFFFFFFFFFFULL;
+constexpr std::uint64_t kHwndTag = 0x5743000000000000ULL;
+constexpr std::uint64_t kHdcTag = 0x4443000000000000ULL;
+constexpr std::uint64_t kBrushTag = 0x4243000000000000ULL;
+constexpr std::uint64_t kHwndIdMask = 0x0000ffffffffffffULL;
+constexpr std::uint64_t kInvalidWindowFilter =
+    std::numeric_limits<std::uint64_t>::max();
+constexpr std::uint64_t kCallbackStackSize = 64U * 1024U;
 constexpr std::uint32_t kErrorInvalidHandle = 6U;
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
+constexpr std::uint32_t kErrorNotSupported = 50U;
 constexpr std::uint32_t kErrorNoAccess = 998U;
+constexpr std::uint32_t kErrorInvalidWindowHandle = 1400U;
+constexpr std::uint32_t kWmCreate = 0x0001U;
+constexpr std::uint32_t kWmDestroy = 0x0002U;
+constexpr std::uint32_t kWmPaint = 0x000fU;
+constexpr std::uint32_t kWmClose = 0x0010U;
+constexpr std::uint32_t kWmQuit = 0x0012U;
+constexpr std::uint32_t kWmShowWindow = 0x0018U;
+constexpr std::uint32_t kWmSize = 0x0005U;
+constexpr std::uint32_t kWmNcCreate = 0x0081U;
+constexpr std::uint32_t kWmNcDestroy = 0x0082U;
 
 std::uint64_t arg(const CpuState64& state, Register64 reg) noexcept {
     return state.registers[cpu::registerIndex(reg)];
 }
+
 void ret(CpuState64& state, std::uint64_t value) noexcept {
     state.registers[cpu::registerIndex(Register64::rax)] = value;
 }
-bool read32(const Memory64& memory, std::uint64_t address, std::uint32_t& value) noexcept {
+
+bool read32(const Memory64& memory, std::uint64_t address,
+            std::uint32_t& value) noexcept {
     std::array<std::uint8_t, 4U> bytes{};
     if (!memory.readBytes(address, bytes)) return false;
     value = static_cast<std::uint32_t>(bytes[0]) |
@@ -38,32 +62,112 @@ bool read32(const Memory64& memory, std::uint64_t address, std::uint32_t& value)
         (static_cast<std::uint32_t>(bytes[3]) << 24U);
     return true;
 }
+
+bool write32(Memory64& memory, std::uint64_t address,
+             std::uint32_t value) noexcept {
+    const std::array<std::uint8_t, 4U> bytes{
+        static_cast<std::uint8_t>(value),
+        static_cast<std::uint8_t>(value >> 8U),
+        static_cast<std::uint8_t>(value >> 16U),
+        static_cast<std::uint8_t>(value >> 24U)};
+    return memory.writeBytes(address, bytes);
+}
+
+bool readAt64(const Memory64& memory, std::uint64_t base,
+              std::uint64_t offset, std::uint64_t& value) noexcept {
+    if (base > std::numeric_limits<std::uint64_t>::max() - offset) {
+        return false;
+    }
+    return memory.read64(base + offset, value);
+}
+
+bool read32At(const Memory64& memory, std::uint64_t base,
+              std::uint64_t offset, std::uint32_t& value) noexcept {
+    if (base > std::numeric_limits<std::uint64_t>::max() - offset) {
+        return false;
+    }
+    return read32(memory, base + offset, value);
+}
+
+bool write32At(Memory64& memory, std::uint64_t base,
+               std::uint64_t offset, std::uint32_t value) noexcept {
+    if (base > std::numeric_limits<std::uint64_t>::max() - offset) {
+        return false;
+    }
+    return write32(memory, base + offset, value);
+}
+
 bool stackArg(const CpuState64& state, Memory64& memory,
               std::uint64_t offset, std::uint64_t& value) noexcept {
     const auto rsp = arg(state, Register64::rsp);
     return rsp <= std::numeric_limits<std::uint64_t>::max() - offset &&
            memory.read64(rsp + offset, value);
 }
+
+void appendUtf8(std::string& output, std::uint32_t codePoint) {
+    if (codePoint <= 0x7fU) {
+        output.push_back(static_cast<char>(codePoint));
+    } else if (codePoint <= 0x7ffU) {
+        output.push_back(static_cast<char>(0xc0U | (codePoint >> 6U)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3fU)));
+    } else if (codePoint <= 0xffffU) {
+        output.push_back(static_cast<char>(0xe0U | (codePoint >> 12U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3fU)));
+    } else {
+        output.push_back(static_cast<char>(0xf0U | (codePoint >> 18U)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3fU)));
+        output.push_back(static_cast<char>(0x80U | (codePoint & 0x3fU)));
+    }
+}
+
 bool readWideString(const Memory64& memory, std::uint64_t address,
                     std::string& output) {
     output.clear();
     if (address == 0U) return false;
     try {
         for (std::size_t index = 0U; index < 512U; ++index) {
+            const auto offset = static_cast<std::uint64_t>(index) * 2U;
+            if (address > std::numeric_limits<std::uint64_t>::max() - offset) {
+                output.clear();
+                return false;
+            }
             std::array<std::uint8_t, 2U> bytes{};
-            if (address > std::numeric_limits<std::uint64_t>::max() - index * 2U ||
-                !memory.readBytes(address + index * 2U, bytes)) {
+            if (!memory.readBytes(address + offset, bytes)) {
                 output.clear();
                 return false;
             }
             const auto value = static_cast<std::uint16_t>(
                 bytes[0] | (static_cast<std::uint16_t>(bytes[1]) << 8U));
             if (value == 0U) return true;
-            if (value < 0x20U || value > 0x7eU) {
+            std::uint32_t codePoint = value;
+            if (value >= 0xd800U && value <= 0xdbffU) {
+                if (index + 1U >= 512U ||
+                    address > std::numeric_limits<std::uint64_t>::max() - offset - 2U) {
+                    output.clear();
+                    return false;
+                }
+                std::array<std::uint8_t, 2U> lowBytes{};
+                if (!memory.readBytes(address + offset + 2U, lowBytes)) {
+                    output.clear();
+                    return false;
+                }
+                const auto low = static_cast<std::uint16_t>(
+                    lowBytes[0] | (static_cast<std::uint16_t>(lowBytes[1]) << 8U));
+                if (low < 0xdc00U || low > 0xdfffU) {
+                    output.clear();
+                    return false;
+                }
+                codePoint = 0x10000U +
+                    ((static_cast<std::uint32_t>(value) - 0xd800U) << 10U) +
+                    (static_cast<std::uint32_t>(low) - 0xdc00U);
+                ++index;
+            } else if (value >= 0xdc00U && value <= 0xdfffU) {
                 output.clear();
                 return false;
             }
-            output.push_back(static_cast<char>(value));
+            appendUtf8(output, codePoint);
         }
     } catch (...) {
         output.clear();
@@ -73,30 +177,289 @@ bool readWideString(const Memory64& memory, std::uint64_t address,
     return false;
 }
 
+bool writeGuestMessage(Memory64& memory, std::uint64_t address,
+                       const Win32GuiMessage64& message) noexcept {
+    if (address == 0U || !memory.canWrite(address, 48U)) return false;
+    if (!memory.write64(address, message.hwnd) ||
+        !write32At(memory, address, 8U, message.message) ||
+        !memory.write64(address + 16U, message.wParam) ||
+        !memory.write64(address + 24U,
+                        static_cast<std::uint64_t>(message.lParam)) ||
+        !write32At(memory, address, 32U, message.time) ||
+        !write32At(memory, address, 36U,
+                   static_cast<std::uint32_t>(message.pointX)) ||
+        !write32At(memory, address, 40U,
+                   static_cast<std::uint32_t>(message.pointY)) ||
+        !write32At(memory, address, 44U, 0U)) {
+        return false;
+    }
+    return true;
+}
+
+bool readWideText(const Memory64& memory, std::uint64_t address,
+                  std::uint32_t characterCount, std::string& output) {
+    output.clear();
+    if (address == 0U || characterCount > 512U) return false;
+    try {
+        for (std::uint32_t index = 0U; index < characterCount; ++index) {
+            const auto offset = static_cast<std::uint64_t>(index) * 2U;
+            if (address > std::numeric_limits<std::uint64_t>::max() - offset) {
+                output.clear();
+                return false;
+            }
+            std::array<std::uint8_t, 2U> bytes{};
+            if (!memory.readBytes(address + offset, bytes)) {
+                output.clear();
+                return false;
+            }
+            const auto value = static_cast<std::uint16_t>(
+                bytes[0] | (static_cast<std::uint16_t>(bytes[1]) << 8U));
+            if (value >= 0xd800U && value <= 0xdbffU) {
+                if (++index >= characterCount ||
+                    address > std::numeric_limits<std::uint64_t>::max() - offset - 2U) {
+                    output.clear();
+                    return false;
+                }
+                std::array<std::uint8_t, 2U> lowBytes{};
+                if (!memory.readBytes(address + offset + 2U, lowBytes)) {
+                    output.clear();
+                    return false;
+                }
+                const auto low = static_cast<std::uint16_t>(
+                    lowBytes[0] | (static_cast<std::uint16_t>(lowBytes[1]) << 8U));
+                if (low < 0xdc00U || low > 0xdfffU) {
+                    output.clear();
+                    return false;
+                }
+                const auto codePoint = 0x10000U +
+                    ((static_cast<std::uint32_t>(value) - 0xd800U) << 10U) +
+                    (static_cast<std::uint32_t>(low) - 0xdc00U);
+                appendUtf8(output, codePoint);
+            } else if (value >= 0xdc00U && value <= 0xdfffU) {
+                output.clear();
+                return false;
+            } else {
+                appendUtf8(output, value);
+            }
+        }
+    } catch (...) {
+        output.clear();
+        return false;
+    }
+    return true;
+}
+
+bool readGuestMessage(const Memory64& memory, std::uint64_t address,
+                      Win32GuiMessage64& message) noexcept {
+    std::uint32_t messageId = 0U, time = 0U, pointX = 0U, pointY = 0U;
+    std::uint64_t hwnd = 0U, wParam = 0U, lParam = 0U;
+    if (address == 0U || !memory.canRead(address, 48U) ||
+        !readAt64(memory, address, 0U, hwnd) ||
+        !read32At(memory, address, 8U, messageId) ||
+        !readAt64(memory, address, 16U, wParam) ||
+        !readAt64(memory, address, 24U, lParam) ||
+        !read32At(memory, address, 32U, time) ||
+        !read32At(memory, address, 36U, pointX) ||
+        !read32At(memory, address, 40U, pointY)) {
+        return false;
+    }
+    message = {hwnd, messageId, wParam, static_cast<std::int64_t>(lParam),
+               time, static_cast<std::int32_t>(pointX),
+               static_cast<std::int32_t>(pointY)};
+    return true;
+}
+
 struct Window {
     std::uint64_t id{0U};
     std::uint64_t windowProcedure{0U};
+    std::int32_t x{0};
+    std::int32_t y{0};
+    std::int32_t width{0};
+    std::int32_t height{0};
+    std::string title;
     bool visible{false};
+    bool invalidated{false};
+    bool destroying{false};
 };
+
 class GuiWindowState final {
 public:
-    explicit GuiWindowState(platform::GuiBridge& value) : bridge(value) {}
+    explicit GuiWindowState(platform::GuiBridge& value,
+                            Win32GuiExecutionContext64* contextValue)
+        : bridge(value), executionContext(contextValue) {}
+
     platform::GuiBridge& bridge;
+    Win32GuiExecutionContext64* executionContext{nullptr};
     std::map<std::string, std::uint64_t, std::less<>> classes;
     std::map<std::uint64_t, Window> windows;
+    std::map<std::uint64_t, std::uint32_t> textColors;
+    std::map<std::uint64_t, std::uint32_t> brushes;
+    Win32GuiMessageQueue64 messages;
     std::uint64_t nextId{1U};
+    std::uint64_t nextBrushId{1U};
 };
 
 bool validRange(std::uint64_t base) noexcept {
     return base != 0U && base % kStride == 0U &&
         base <= kMaximumAddress && kBytes <= kMaximumAddress + 1U - base;
 }
+
+bool windowFromHandle(GuiWindowState& state, std::uint64_t handle,
+                      Window*& window) noexcept {
+    if ((handle & 0xffff000000000000ULL) != kHwndTag) return false;
+    const auto id = handle & kHwndIdMask;
+    const auto found = state.windows.find(id);
+    if (found == state.windows.end()) return false;
+    window = &found->second;
+    return true;
+}
+
+bool windowFromDc(GuiWindowState& state, std::uint64_t dc,
+                  Window*& window) noexcept {
+    if ((dc & 0xffff000000000000ULL) != kHdcTag) return false;
+    const auto id = dc & kHwndIdMask;
+    const auto found = state.windows.find(id);
+    if (found == state.windows.end()) return false;
+    window = &found->second;
+    return true;
+}
+
+void importNativeInput(GuiWindowState& state) noexcept {
+    if (state.messages.available() < 2U) return;
+    platform::GuiInput input{};
+    if (!state.bridge.pollInput(input) || input.windowId == 0U ||
+        input.windowId > kHwndIdMask) {
+        return;
+    }
+    const auto found = state.windows.find(input.windowId);
+    if (found == state.windows.end()) return;
+    Win32GuiMessageBatch64 batch{};
+    const auto handle = kHwndTag | input.windowId;
+    if (translateGuiInput64(input, handle, batch)) {
+        static_cast<void>(state.messages.post(batch));
+    }
+}
+
+bool retrieveMessage(GuiWindowState& state, std::uint64_t messageAddress,
+                     std::uint64_t hwndFilter, std::uint32_t minimum,
+                     std::uint32_t maximum, bool remove,
+                     Memory64& memory, bool pumpInput) noexcept {
+    Win32GuiMessage64 message{};
+    if (!state.messages.retrieve(message, hwndFilter, minimum, maximum, remove)) {
+        if (pumpInput) importNativeInput(state);
+        if (!state.messages.retrieve(message, hwndFilter, minimum, maximum,
+                                      remove)) {
+            return false;
+        }
+    }
+    return writeGuestMessage(memory, messageAddress, message);
+}
+
+bool invokeWindowProcedure(
+    std::uint64_t procedure, std::uint64_t hwnd, std::uint32_t message,
+    std::uint64_t wParam, std::int64_t lParam, const CpuState64& caller,
+    Memory64& memory, GuestApiDispatcher64& dispatcher,
+    Win32GuiExecutionContext64* executionContext,
+    std::uint64_t& returnValue) {
+    returnValue = 0U;
+    if (executionContext == nullptr || executionContext->codeRegions == nullptr ||
+        executionContext->exitAddress == nullptr ||
+        executionContext->codeRegions->empty() ||
+        *executionContext->exitAddress == 0U) {
+        return false;
+    }
+
+    std::uint64_t stackBase = 0U;
+    if (!memory.mapFirstAvailable(
+            kCallbackStackSize, kCallbackStackSize, 0x0000000010000000ULL,
+            0x0000800000000000ULL, {true, true, false}, stackBase)) {
+        return false;
+    }
+    struct StackMapping final {
+        Memory64& memory;
+        std::uint64_t base;
+        ~StackMapping() {
+            static_cast<void>(memory.unmap(base, kCallbackStackSize));
+        }
+    } stackMapping{memory, stackBase};
+    CpuState64 callback = caller;
+    callback.rip = procedure;
+    callback.registers[cpu::registerIndex(Register64::rcx)] = hwnd;
+    callback.registers[cpu::registerIndex(Register64::rdx)] = message;
+    callback.registers[cpu::registerIndex(Register64::r8)] = wParam;
+    callback.registers[cpu::registerIndex(Register64::r9)] =
+        static_cast<std::uint64_t>(lParam);
+    callback.registers[cpu::registerIndex(Register64::rsp)] =
+        stackBase + kCallbackStackSize - 8U;
+    if (!memory.write64(
+            callback.registers[cpu::registerIndex(Register64::rsp)],
+            *executionContext->exitAddress)) {
+        return false;
+    }
+
+    try {
+        const auto execution = run64WithApiDispatch(
+            memory, *executionContext->codeRegions, callback, dispatcher,
+            *executionContext->exitAddress, 1000000U);
+        if (!execution.completed()) return false;
+        returnValue = execution.state.registers[
+            cpu::registerIndex(Register64::rax)];
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool destroyWindow(GuiWindowState& state, Window& window,
+                   const CpuState64& caller, Memory64& memory,
+                   GuestApiDispatcher64& dispatcher,
+                   Win32ApiEnvironment64& environment) {
+    if (window.destroying) {
+        environment.setLastError(kErrorInvalidWindowHandle);
+        return false;
+    }
+    window.destroying = true;
+    const auto id = window.id;
+    const auto handle = kHwndTag | id;
+    const auto procedure = window.windowProcedure;
+    if (state.executionContext != nullptr &&
+        state.executionContext->codeRegions != nullptr &&
+        !state.executionContext->codeRegions->empty() &&
+        state.executionContext->exitAddress != nullptr &&
+        *state.executionContext->exitAddress != 0U) {
+        std::uint64_t ignored = 0U;
+        if (!invokeWindowProcedure(procedure, handle, kWmDestroy, 0U, 0,
+                                   caller, memory, dispatcher,
+                                   state.executionContext, ignored) ||
+            !invokeWindowProcedure(procedure, handle, kWmNcDestroy, 0U, 0,
+                                   caller, memory, dispatcher,
+                                   state.executionContext, ignored)) {
+            window.destroying = false;
+            environment.setLastError(kErrorInvalidParameter);
+            return false;
+        }
+    }
+    platform::GuiCommand command{};
+    command.type = platform::GuiCommandType::destroyWindow;
+    command.windowId = id;
+    if (!state.bridge.publish(std::move(command))) {
+        window.destroying = false;
+        environment.setLastError(kErrorNoAccess);
+        return false;
+    }
+    state.messages.eraseForWindow(handle);
+    state.textColors.erase(id);
+    state.windows.erase(id);
+    return true;
+}
+
 } // namespace
 
 Win32ApiInstallResult64 registerGuiWin32Apis64(
     ApiRegistry& registry, GuestApiDispatcher64& dispatcher,
     Memory64& memory, Win32ApiEnvironment64& environment,
-    platform::GuiBridge& bridge, std::uint64_t thunkBase) {
+    platform::GuiBridge& bridge, std::uint64_t thunkBase,
+    Win32GuiExecutionContext64* executionContext) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
     if (!validRange(thunkBase)) {
@@ -105,14 +468,22 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
     }
     constexpr std::array<const char*, kGuiWin32Api64Count> names{
         "RegisterClassExW", "CreateWindowExW", "ShowWindow",
-        "SetWindowTextW", "DestroyWindow"
+        "SetWindowTextW", "DestroyWindow", "GetMessageW", "PeekMessageW",
+        "DispatchMessageW", "TranslateMessage", "PostQuitMessage",
+        "DefWindowProcW", "IsWindow", "GetClientRect", "GetWindowRect",
+        "PostMessageW", "UpdateWindow", "GetDC", "ReleaseDC",
+        "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
+        "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
+        "SetTextColor"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
         symbol.name = names[index];
         const auto address = thunkBase + index * kStride;
+        const auto moduleName = index < kUser32GuiWin32Api64Count
+            ? "user32.dll" : "gdi32.dll";
         if (dispatcher.hasHandler(address) ||
-            registry.resolve("user32.dll", symbol).status == ApiLookupStatus::found) {
+            registry.resolve(moduleName, symbol).status == ApiLookupStatus::found) {
             result.error = "A GUI API name or thunk is already registered";
             return result;
         }
@@ -122,6 +493,15 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         result.error = "Could not map x64 GUI API thunk slots";
         return result;
     }
+    struct ThunkMappingGuard final {
+        Memory64& memory;
+        std::uint64_t base;
+        bool active{true};
+        ~ThunkMappingGuard() {
+            if (active) static_cast<void>(memory.unmap(
+                base, static_cast<std::size_t>(kBytes)));
+        }
+    } thunkMapping{memory, thunkBase};
     std::vector<std::uint8_t> code(static_cast<std::size_t>(kBytes), 0x90U);
     for (std::size_t index = 0U; index < names.size(); ++index) {
         code[index * kStride] = 0x0fU;
@@ -129,22 +509,59 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
     }
     if (!memory.writeBytes(thunkBase, code) ||
         !memory.protect(thunkBase, code.size(), {true, false, true})) {
-        static_cast<void>(memory.unmap(thunkBase, code.size()));
         result.error = "Could not initialize x64 GUI API thunks";
         return result;
     }
 
-    const auto state = std::make_shared<GuiWindowState>(bridge);
+    const auto state = std::make_shared<GuiWindowState>(bridge, executionContext);
+    const GuestApiRetryHandler64 getMessage =
+        [state, &environment](CpuState64& cpu, Memory64& guest,
+                              bool& shouldRetry) {
+            const auto output = arg(cpu, Register64::rcx);
+            const auto filter = arg(cpu, Register64::rdx);
+            const auto minimum = static_cast<std::uint32_t>(arg(cpu, Register64::r8));
+            const auto maximum = static_cast<std::uint32_t>(arg(cpu, Register64::r9));
+            if (output == 0U || !guest.canWrite(output, 48U) ||
+                (filter != 0U && filter != kInvalidWindowFilter &&
+                 (filter & 0xffff000000000000ULL) != kHwndTag)) {
+                environment.setLastError(output == 0U
+                    ? kErrorInvalidParameter : kErrorNoAccess);
+                ret(cpu, std::numeric_limits<std::uint64_t>::max());
+                return true;
+            }
+            if (filter != 0U && filter != kInvalidWindowFilter &&
+                !state->windows.contains(filter & kHwndIdMask)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, std::numeric_limits<std::uint64_t>::max());
+                return true;
+            }
+            Win32GuiMessage64 message{};
+            if (!state->messages.retrieve(message, filter, minimum, maximum, true)) {
+                importNativeInput(*state);
+                if (!state->messages.retrieve(
+                        message, filter, minimum, maximum, true)) {
+                    shouldRetry = true;
+                    return true;
+                }
+            }
+            if (!writeGuestMessage(guest, output, message)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, std::numeric_limits<std::uint64_t>::max());
+                return true;
+            }
+            ret(cpu, message.message == kWmQuit ? 0U : 1U);
+            return true;
+        };
+
     const std::array<GuestApiHandler64, kGuiWin32Api64Count> handlers{{
         [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto structure = arg(cpu, Register64::rcx);
             std::uint32_t size = 0U;
-            std::uint64_t windowProcedure = 0U;
-            std::uint64_t classNameAddress = 0U;
+            std::uint64_t windowProcedure = 0U, classNameAddress = 0U;
             if (structure == 0U || !read32(guest, structure, size) ||
-                size < 80U || !guest.read64(structure + 8U, windowProcedure) ||
+                size < 80U || !readAt64(guest, structure, 8U, windowProcedure) ||
                 windowProcedure == 0U || !guest.canExecute(windowProcedure) ||
-                !guest.read64(structure + 64U, classNameAddress)) {
+                !readAt64(guest, structure, 64U, classNameAddress)) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
                 return true;
@@ -155,7 +572,13 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            state->classes[name] = windowProcedure;
+            try {
+                state->classes[name] = windowProcedure;
+            } catch (...) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
             ret(cpu, 1U);
             return true;
         },
@@ -164,8 +587,10 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             const auto titleAddress = arg(cpu, Register64::r8);
             std::string className, title;
             std::uint64_t x = 0U, y = 0U, width = 0U, height = 0U;
+            const bool titleValid = titleAddress == 0U
+                ? true : readWideString(guest, titleAddress, title);
             if (!readWideString(guest, classAddress, className) ||
-                !readWideString(guest, titleAddress, title) ||
+                !titleValid ||
                 state->classes.find(className) == state->classes.end() ||
                 !stackArg(cpu, guest, 0x28U, x) ||
                 !stackArg(cpu, guest, 0x30U, y) ||
@@ -175,16 +600,22 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            const auto signedWidth = static_cast<std::int32_t>(width);
-            const auto signedHeight = static_cast<std::int32_t>(height);
+            auto signedWidth = static_cast<std::int32_t>(width);
+            auto signedHeight = static_cast<std::int32_t>(height);
+            if (signedWidth == std::numeric_limits<std::int32_t>::min()) {
+                signedWidth = 640;
+            }
+            if (signedHeight == std::numeric_limits<std::int32_t>::min()) {
+                signedHeight = 480;
+            }
             if (signedWidth <= 0 || signedHeight <= 0 ||
                 signedWidth > 4096 || signedHeight > 4096 ||
-                state->nextId > 0x0000ffffffffffffULL) {
+                state->nextId > kHwndIdMask) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
                 return true;
             }
-            const auto id = state->nextId++;
+            const auto id = state->nextId;
             platform::GuiCommand command{};
             command.type = platform::GuiCommandType::createWindow;
             command.windowId = id;
@@ -198,38 +629,66 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            state->windows.emplace(id, Window{id, state->classes.at(className), false});
-            ret(cpu, 0x5743000000000000ULL | id);
+            try {
+                state->windows.emplace(id, Window{
+                    id, state->classes.at(className),
+                    static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
+                    signedWidth, signedHeight, std::move(title), false});
+                ++state->nextId;
+                static_cast<void>(state->messages.post(
+                    Win32GuiMessage64{kHwndTag | id, kWmCreate, 0U, 0}));
+            } catch (...) {
+                platform::GuiCommand rollback{};
+                rollback.type = platform::GuiCommandType::destroyWindow;
+                rollback.windowId = id;
+                static_cast<void>(state->bridge.publish(std::move(rollback)));
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, kHwndTag | id);
             return true;
         },
         [state, &environment](CpuState64& cpu, Memory64&) {
             const auto handle = arg(cpu, Register64::rcx);
-            const auto id = handle & 0x0000ffffffffffffULL;
-            const auto found = state->windows.find(id);
-            if ((handle >> 48U) != 0x5743U || found == state->windows.end()) {
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
             }
-            const bool wasVisible = found->second.visible;
+            const bool wasVisible = window->visible;
+            const bool show = arg(cpu, Register64::rdx) != 0U;
             platform::GuiCommand command{};
-            command.type = platform::GuiCommandType::showWindow;
-            command.windowId = id;
+            command.type = show ? platform::GuiCommandType::showWindow
+                                : platform::GuiCommandType::hideWindow;
+            command.windowId = window->id;
             if (!state->bridge.publish(std::move(command))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
             }
-            found->second.visible = true;
+            window->visible = show;
+            if (show && !wasVisible) {
+                const auto packedSize =
+                    (static_cast<std::uint32_t>(window->height) << 16U) |
+                    (static_cast<std::uint32_t>(window->width) & 0xffffU);
+                static_cast<void>(state->messages.post(Win32GuiMessage64{
+                    handle, kWmShowWindow, 1U, 0}));
+                static_cast<void>(state->messages.post(Win32GuiMessage64{
+                    handle, kWmSize, 0U, static_cast<std::int64_t>(packedSize)}));
+                window->invalidated = true;
+                static_cast<void>(state->messages.post(Win32GuiMessage64{
+                    handle, kWmPaint, 0U, 0}));
+            }
             ret(cpu, wasVisible ? 1U : 0U);
             return true;
         },
         [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto handle = arg(cpu, Register64::rcx);
-            const auto id = handle & 0x0000ffffffffffffULL;
-            const auto found = state->windows.find(id);
+            Window* window = nullptr;
             std::string title;
-            if ((handle >> 48U) != 0x5743U || found == state->windows.end()) {
+            if (!windowFromHandle(*state, handle, window)) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
@@ -241,9 +700,181 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             platform::GuiCommand command{};
             command.type = platform::GuiCommandType::setWindowTitle;
-            command.windowId = id;
-            command.text = std::move(title);
+            command.windowId = window->id;
+            command.text = title;
             if (!state->bridge.publish(std::move(command))) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            window->title = std::move(title);
+            ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment, &dispatcher](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            const bool destroyed = destroyWindow(
+                *state, *window, cpu, guest, dispatcher, environment);
+            ret(cpu, destroyed ? 1U : 0U);
+            return true;
+        },
+        [](CpuState64&, Memory64&) { return true; }, // registered as retry
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto output = arg(cpu, Register64::rcx);
+            const auto filter = arg(cpu, Register64::rdx);
+            const auto minimum = static_cast<std::uint32_t>(arg(cpu, Register64::r8));
+            const auto maximum = static_cast<std::uint32_t>(arg(cpu, Register64::r9));
+            if (output == 0U || !guest.canWrite(output, 48U) ||
+                (filter != 0U && filter != kInvalidWindowFilter &&
+                 (filter & 0xffff000000000000ULL) != kHwndTag)) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (filter != 0U && filter != kInvalidWindowFilter &&
+                !state->windows.contains(filter & kHwndIdMask)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            std::uint64_t flagsValue = 0U;
+            if (!stackArg(cpu, guest, 0x28U, flagsValue)) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto flags = static_cast<std::uint32_t>(flagsValue);
+            const bool remove = (flags & 1U) != 0U;
+            const bool found = retrieveMessage(
+                *state, output, filter, minimum, maximum, remove,
+                guest, true);
+            if (!found && !guest.canWrite(output, 48U)) {
+                environment.setLastError(kErrorNoAccess);
+            }
+            ret(cpu, found ? 1U : 0U);
+            return true;
+        },
+        [state, &environment, &dispatcher](CpuState64& cpu, Memory64& guest) {
+            Win32GuiMessage64 message{};
+            if (!readGuestMessage(guest, arg(cpu, Register64::rcx), message)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (message.hwnd == 0U || message.message == kWmQuit) {
+                ret(cpu, 0U);
+                return true;
+            }
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, message.hwnd, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            std::uint64_t value = 0U;
+            if (!invokeWindowProcedure(
+                    window->windowProcedure, message.hwnd, message.message,
+                    message.wParam, message.lParam, cpu, guest, dispatcher,
+                    state->executionContext, value)) {
+                environment.setLastError(kErrorNotSupported);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, value);
+            return true;
+        },
+        [](CpuState64& cpu, Memory64&) {
+            // The native bridge currently produces pointer and close events;
+            // it does not synthesize keyboard messages for TranslateMessage.
+            ret(cpu, 0U);
+            return true;
+        },
+        [state](CpuState64& cpu, Memory64&) {
+            const auto exitCode = arg(cpu, Register64::rcx);
+            static_cast<void>(state->messages.post(Win32GuiMessage64{
+                0U, kWmQuit, exitCode, 0}));
+            ret(cpu, 0U);
+            return true;
+        },
+        [state, &environment, &dispatcher](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto message = static_cast<std::uint32_t>(arg(cpu, Register64::rdx));
+            const auto wParam = arg(cpu, Register64::r8);
+            const auto lParam = static_cast<std::int64_t>(arg(cpu, Register64::r9));
+            if (message == kWmNcCreate) {
+                ret(cpu, 1U);
+                return true;
+            }
+            if (message == kWmClose) {
+                Window* window = nullptr;
+                if (!windowFromHandle(*state, handle, window)) {
+                    environment.setLastError(kErrorInvalidWindowHandle);
+                    ret(cpu, 0U);
+                    return true;
+                }
+                static_cast<void>(destroyWindow(
+                    *state, *window, cpu, guest, dispatcher, environment));
+                ret(cpu, 0U);
+                return true;
+            }
+            static_cast<void>(wParam);
+            static_cast<void>(lParam);
+            ret(cpu, 0U);
+            return true;
+        },
+        [state](CpuState64& cpu, Memory64&) {
+            Window* window = nullptr;
+            ret(cpu, windowFromHandle(*state, arg(cpu, Register64::rcx), window)
+                ? 1U : 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto rect = arg(cpu, Register64::rdx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (rect == 0U || !guest.canWrite(rect, 16U) ||
+                !write32At(guest, rect, 0U, 0U) ||
+                !write32At(guest, rect, 4U, 0U) ||
+                !write32At(guest, rect, 8U,
+                           static_cast<std::uint32_t>(window->width)) ||
+                !write32At(guest, rect, 12U,
+                           static_cast<std::uint32_t>(window->height))) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto rect = arg(cpu, Register64::rdx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (rect == 0U || !guest.canWrite(rect, 16U) ||
+                !write32At(guest, rect, 0U,
+                           static_cast<std::uint32_t>(window->x)) ||
+                !write32At(guest, rect, 4U,
+                           static_cast<std::uint32_t>(window->y)) ||
+                !write32At(guest, rect, 8U, static_cast<std::uint32_t>(
+                    static_cast<std::int64_t>(window->x) + window->width)) ||
+                !write32At(guest, rect, 12U, static_cast<std::uint32_t>(
+                    static_cast<std::int64_t>(window->y) + window->height))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
@@ -253,47 +884,382 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         },
         [state, &environment](CpuState64& cpu, Memory64&) {
             const auto handle = arg(cpu, Register64::rcx);
-            const auto id = handle & 0x0000ffffffffffffULL;
-            const auto found = state->windows.find(id);
-            if ((handle >> 48U) != 0x5743U || found == state->windows.end()) {
+            const auto message = static_cast<std::uint32_t>(arg(cpu, Register64::rdx));
+            const auto wParam = arg(cpu, Register64::r8);
+            const auto lParam = static_cast<std::int64_t>(arg(cpu, Register64::r9));
+            if (handle != 0U) {
+                Window* window = nullptr;
+                if (!windowFromHandle(*state, handle, window)) {
+                    environment.setLastError(kErrorInvalidWindowHandle);
+                    ret(cpu, 0U);
+                    return true;
+                }
+            }
+            const bool posted = state->messages.post(
+                Win32GuiMessage64{handle, message, wParam, lParam});
+            if (!posted) environment.setLastError(kErrorNoAccess);
+            ret(cpu, posted ? 1U : 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (!window->visible) {
+                ret(cpu, 0U);
+                return true;
+            }
+            if (!window->invalidated) {
+                ret(cpu, 0U);
+                return true;
+            }
+            const bool posted = state->messages.contains(handle, kWmPaint) ||
+                state->messages.post(Win32GuiMessage64{
+                    handle, kWmPaint, 0U, 0});
+            if (!posted) environment.setLastError(kErrorNoAccess);
+            ret(cpu, posted ? 1U : 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, kHdcTag | window->id);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto windowHandle = arg(cpu, Register64::rcx);
+            const auto dc = arg(cpu, Register64::rdx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, windowHandle, window) ||
+                dc != (kHdcTag | window->id)) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
             }
-            platform::GuiCommand command{};
-            command.type = platform::GuiCommandType::destroyWindow;
-            command.windowId = id;
-            if (!state->bridge.publish(std::move(command))) {
+            ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto paintAddress = arg(cpu, Register64::rdx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (paintAddress == 0U || !guest.canWrite(paintAddress, 72U)) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
             }
-            state->windows.erase(found);
+            std::array<std::uint8_t, 72U> paint{};
+            const auto dc = kHdcTag | window->id;
+            for (std::size_t index = 0U; index < 8U; ++index) {
+                paint[index] = static_cast<std::uint8_t>(dc >> (index * 8U));
+            }
+            const auto put32 = [&paint](std::size_t offset, std::uint32_t value) {
+                for (std::size_t index = 0U; index < 4U; ++index) {
+                    paint[offset + index] =
+                        static_cast<std::uint8_t>(value >> (index * 8U));
+                }
+            };
+            put32(8U, 1U);
+            put32(20U, static_cast<std::uint32_t>(window->width));
+            put32(24U, static_cast<std::uint32_t>(window->height));
+            if (!guest.writeBytes(paintAddress, paint)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            platform::GuiCommand clear{};
+            clear.type = platform::GuiCommandType::clearWindow;
+            clear.windowId = window->id;
+            if (!state->bridge.publish(std::move(clear))) {
+                window->invalidated = true;
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            window->invalidated = false;
+            state->messages.erase(handle, kWmPaint);
+            ret(cpu, dc);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto paintAddress = arg(cpu, Register64::rdx);
+            Window* window = nullptr;
+            std::uint64_t dc = 0U;
+            if (!windowFromHandle(*state, handle, window) ||
+                paintAddress == 0U || !guest.canRead(paintAddress, 72U) ||
+                !readAt64(guest, paintAddress, 0U, dc) ||
+                dc != (kHdcTag | window->id)) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
             ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto dc = arg(cpu, Register64::rcx);
+            const auto rectAddress = arg(cpu, Register64::rdx);
+            const auto brushHandle = arg(cpu, Register64::r8);
+            Window* window = nullptr;
+            if (!windowFromDc(*state, dc, window) || rectAddress == 0U ||
+                !guest.canRead(rectAddress, 16U) ||
+                (brushHandle & 0xffff000000000000ULL) != kBrushTag) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto brush = state->brushes.find(brushHandle & kHwndIdMask);
+            std::uint32_t leftBits = 0U, topBits = 0U;
+            std::uint32_t rightBits = 0U, bottomBits = 0U;
+            if (brush == state->brushes.end() ||
+                !read32At(guest, rectAddress, 0U, leftBits) ||
+                !read32At(guest, rectAddress, 4U, topBits) ||
+                !read32At(guest, rectAddress, 8U, rightBits) ||
+                !read32At(guest, rectAddress, 12U, bottomBits)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto left = static_cast<std::int32_t>(leftBits);
+            const auto top = static_cast<std::int32_t>(topBits);
+            const auto right = static_cast<std::int32_t>(rightBits);
+            const auto bottom = static_cast<std::int32_t>(bottomBits);
+            const auto width = static_cast<std::int64_t>(right) - left;
+            const auto height = static_cast<std::int64_t>(bottom) - top;
+            if (width < 0 || height < 0 ||
+                width > std::numeric_limits<std::int32_t>::max() ||
+                height > std::numeric_limits<std::int32_t>::max()) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            platform::GuiCommand command{};
+            command.type = platform::GuiCommandType::fillRect;
+            command.windowId = window->id;
+            command.x = left;
+            command.y = top;
+            command.width = static_cast<std::int32_t>(width);
+            command.height = static_cast<std::int32_t>(height);
+            command.red = static_cast<std::uint8_t>(brush->second);
+            command.green = static_cast<std::uint8_t>(brush->second >> 8U);
+            command.blue = static_cast<std::uint8_t>(brush->second >> 16U);
+            const bool published = state->bridge.publish(std::move(command));
+            if (!published) environment.setLastError(kErrorNoAccess);
+            ret(cpu, published ? 1U : 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto rectAddress = arg(cpu, Register64::rdx);
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (rectAddress != 0U && !guest.canRead(rectAddress, 16U)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            const bool wasInvalidated = window->invalidated;
+            window->invalidated = true;
+            const bool posted = !window->visible || wasInvalidated ||
+                state->messages.post(Win32GuiMessage64{
+                    handle, kWmPaint, 0U, 0});
+            if (!posted) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto dc = arg(cpu, Register64::rcx);
+            const auto x = static_cast<std::int32_t>(arg(cpu, Register64::rdx));
+            const auto y = static_cast<std::int32_t>(arg(cpu, Register64::r8));
+            const auto characterCount = static_cast<std::uint32_t>(arg(cpu, Register64::r9));
+            std::uint64_t textAddress = 0U;
+            Window* window = nullptr;
+            std::string text;
+            if (!windowFromDc(*state, dc, window) || characterCount > 512U ||
+                !stackArg(cpu, guest, 0x28U, textAddress) ||
+                (characterCount != 0U && !readWideText(
+                    guest, textAddress, characterCount, text))) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (characterCount == 0U) {
+                ret(cpu, 1U);
+                return true;
+            }
+            const auto color = state->textColors.find(window->id);
+            const auto textColor = color == state->textColors.end()
+                ? 0U : color->second;
+            platform::GuiCommand command{};
+            command.type = platform::GuiCommandType::drawText;
+            command.windowId = window->id;
+            command.x = x;
+            command.y = y;
+            command.red = static_cast<std::uint8_t>(textColor);
+            command.green = static_cast<std::uint8_t>(textColor >> 8U);
+            command.blue = static_cast<std::uint8_t>(textColor >> 16U);
+            command.text = std::move(text);
+            const bool published = state->bridge.publish(std::move(command));
+            if (!published) environment.setLastError(kErrorNoAccess);
+            ret(cpu, published ? 1U : 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto dc = arg(cpu, Register64::rcx);
+            const auto left = static_cast<std::int32_t>(arg(cpu, Register64::rdx));
+            const auto top = static_cast<std::int32_t>(arg(cpu, Register64::r8));
+            const auto right = static_cast<std::int32_t>(arg(cpu, Register64::r9));
+            std::uint64_t bottomValue = 0U;
+            Window* window = nullptr;
+            if (!windowFromDc(*state, dc, window) ||
+                !stackArg(cpu, guest, 0x28U, bottomValue)) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto bottom = static_cast<std::int32_t>(bottomValue);
+            const auto width = static_cast<std::int64_t>(right) - left;
+            const auto height = static_cast<std::int64_t>(bottom) - top;
+            if (width < std::numeric_limits<std::int32_t>::min() ||
+                width > std::numeric_limits<std::int32_t>::max() ||
+                height < std::numeric_limits<std::int32_t>::min() ||
+                height > std::numeric_limits<std::int32_t>::max()) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto foundColor = state->textColors.find(window->id);
+            const auto color = foundColor == state->textColors.end()
+                ? 0U : foundColor->second;
+            platform::GuiCommand command{};
+            command.type = platform::GuiCommandType::strokeRect;
+            command.windowId = window->id;
+            command.x = left;
+            command.y = top;
+            command.width = static_cast<std::int32_t>(width);
+            command.height = static_cast<std::int32_t>(height);
+            command.red = static_cast<std::uint8_t>(color);
+            command.green = static_cast<std::uint8_t>(color >> 8U);
+            command.blue = static_cast<std::uint8_t>(color >> 16U);
+            const bool published = state->bridge.publish(std::move(command));
+            if (!published) environment.setLastError(kErrorNoAccess);
+            ret(cpu, published ? 1U : 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            if (state->nextBrushId > kHwndIdMask) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto id = state->nextBrushId++;
+            try {
+                state->brushes.emplace(id,
+                    static_cast<std::uint32_t>(arg(cpu, Register64::rcx)));
+            } catch (...) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, kBrushTag | id);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            if ((handle & 0xffff000000000000ULL) != kBrushTag ||
+                state->brushes.erase(handle & kHwndIdMask) == 0U) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto dc = arg(cpu, Register64::rcx);
+            Window* window = nullptr;
+            if (!windowFromDc(*state, dc, window)) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0xffffffffU);
+                return true;
+            }
+            const auto previous = state->textColors.find(window->id);
+            const auto previousColor = previous == state->textColors.end()
+                ? 0U : previous->second;
+            try {
+                state->textColors[window->id] =
+                    static_cast<std::uint32_t>(arg(cpu, Register64::rdx));
+            } catch (...) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0xffffffffU);
+                return true;
+            }
+            ret(cpu, previousColor);
             return true;
         }
     }};
 
     const bool hadUser32 = registry.hasModule("user32.dll");
+    const bool hadGdi32 = registry.hasModule("gdi32.dll");
     std::array<bool, kGuiWin32Api64Count> dispatcherAdded{};
     std::array<bool, kGuiWin32Api64Count> registryAdded{};
     const auto rollback = [&]() {
         for (std::size_t index = 0U; index < names.size(); ++index) {
             const auto address = thunkBase + index * kStride;
-            if (dispatcherAdded[index]) static_cast<void>(dispatcher.unregisterHandler(address));
-            if (registryAdded[index]) static_cast<void>(registry.unregisterFunction(
-                "user32.dll", names[index], address));
+            if (dispatcherAdded[index]) {
+                static_cast<void>(dispatcher.unregisterHandler(address));
+            }
+            if (registryAdded[index]) {
+                const auto moduleName = index < kUser32GuiWin32Api64Count
+                    ? "user32.dll" : "gdi32.dll";
+                static_cast<void>(registry.unregisterFunction(
+                    moduleName, names[index], address));
+            }
         }
-        if (!hadUser32) static_cast<void>(registry.unregisterModuleIfEmpty("user32.dll"));
-        static_cast<void>(memory.unmap(thunkBase, static_cast<std::size_t>(kBytes)));
+        if (!hadUser32) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("user32.dll"));
+        }
+        if (!hadGdi32) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("gdi32.dll"));
+        }
+        thunkMapping.active = false;
+        static_cast<void>(memory.unmap(
+            thunkBase, static_cast<std::size_t>(kBytes)));
     };
     try {
         for (std::size_t index = 0U; index < names.size(); ++index) {
             const auto address = thunkBase + index * kStride;
-            dispatcherAdded[index] = dispatcher.registerHandler(address, handlers[index]);
+            dispatcherAdded[index] = index == 5U
+                ? dispatcher.registerRetryHandler(address, getMessage)
+                : dispatcher.registerHandler(address, handlers[index]);
             if (!dispatcherAdded[index]) throw 0;
+            const auto moduleName = index < kUser32GuiWin32Api64Count
+                ? "user32.dll" : "gdi32.dll";
             registryAdded[index] = registry.registerFunction(
-                "user32.dll", names[index], address);
+                moduleName, names[index], address);
             if (!registryAdded[index]) throw 0;
         }
     } catch (...) {
@@ -301,6 +1267,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         result.error = "Could not register x64 GUI APIs; changes were rolled back";
         return result;
     }
+    thunkMapping.active = false;
     result.success = true;
     result.apiCount = kGuiWin32Api64Count;
     return result;

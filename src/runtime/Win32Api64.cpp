@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32Api64.hpp"
+#include "wincompat/runtime/Win32MemoryApi64.hpp"
 
 #include <array>
 #include <chrono>
@@ -102,6 +103,32 @@ bool writeMemoryBasicInformation64(
     store32(32U, mapped ? 0x1000U : 0x10000U);
     store32(36U, protection);
     store32(40U, mapped ? 0x20000U : 0U);
+    return memory.writeBytes(output, bytes);
+}
+
+bool writeMemoryBasicInformation64(
+    Memory64& memory, std::uint64_t output,
+    const GuestMemoryInformation64& information) noexcept {
+    constexpr std::size_t kStructureSize = 48U;
+    if (output == 0U || !memory.canWrite(output, kStructureSize)) return false;
+    std::array<std::uint8_t, kStructureSize> bytes{};
+    const auto store32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (std::size_t byte = 0U; byte < 4U; ++byte) {
+            bytes[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+        }
+    };
+    const auto store64 = [&bytes](std::size_t offset, std::uint64_t value) {
+        for (std::size_t byte = 0U; byte < 8U; ++byte) {
+            bytes[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
+        }
+    };
+    store64(0U, information.baseAddress);
+    store64(8U, information.allocationBase);
+    store32(16U, information.allocationProtection);
+    store64(24U, information.regionSize);
+    store32(32U, information.state);
+    store32(36U, information.protection);
+    store32(40U, information.type);
     return memory.writeBytes(output, bytes);
 }
 
@@ -252,7 +279,8 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
     Memory64& memory,
     Win32ApiEnvironment64& environment,
     std::uint64_t thunkBase,
-    std::size_t failAfterRegistrationForTesting) {
+    std::size_t failAfterRegistrationForTesting,
+    const GuestMemoryManager64* memoryManager) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
 
@@ -393,7 +421,7 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
             setReturnValue(state, 0U);
             return true;
         }},
-        {"VirtualQuery", [&environment](CpuState64& state, Memory64& guestMemory) {
+        {"VirtualQuery", [&environment, memoryManager](CpuState64& state, Memory64& guestMemory) {
             constexpr std::uint64_t kMemoryBasicInformationSize = 48U;
             const auto address = argument(state, 0U);
             const auto output = argument(state, 1U);
@@ -416,7 +444,13 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
                 setReturnValue(state, 0U);
                 return true;
             }
-            if (!writeMemoryBasicInformation64(guestMemory, output, region, mapped)) {
+            GuestMemoryInformation64 allocation{};
+            const bool trackedAllocation = memoryManager != nullptr &&
+                memoryManager->queryAllocationInformation(address, allocation);
+            const bool written = trackedAllocation
+                ? writeMemoryBasicInformation64(guestMemory, output, allocation)
+                : writeMemoryBasicInformation64(guestMemory, output, region, mapped);
+            if (!written) {
                 environment.setLastError(kWin32ErrorNoAccess64);
                 setReturnValue(state, 0U);
                 return true;

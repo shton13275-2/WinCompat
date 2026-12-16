@@ -1,4 +1,4 @@
-# WC-086: x64 module-query API design
+# WC-086: x64 module-query APIs
 
 ## Goal
 
@@ -7,25 +7,24 @@ small, bounded x64 kernel32/kernelbase module API surface. This is a query-only
 milestone; it must not pretend that dynamic DLL loading is initialized when it
 is not.
 
-## Verified starting point
+## Implemented surface
 
-- `registerCoreWin32Apis64` currently installs nine core APIs.
+- The x64 process runtime registers `GetModuleHandleA/W`, `GetProcAddress`,
+  and `GetModuleFileNameA/W` through both `kernel32.dll` and `kernelbase.dll`.
 - `GuestModuleManager64` maps PE32+ DLLs, resolves imports/forwarders, tracks
   dependency edges, and publishes dynamic module changes to the PEB loader lists.
 - `GuestLoadedModuleInfo64` retains image base, entry point, image size, and
   validated TLS metadata.
 - Startup already runs TLS callbacks and DllMain in dependency-first order.
-- The x64 API surface does not yet expose GetModuleHandleA/W,
-  GetProcAddress, or GetModuleFileNameA/W.
-- The existing x86 module API implementation is not directly reusable because
-  its ABI, memory model, dispatcher, and guest string handling are 32-bit.
-- Dynamic LoadLibrary from guest code is not safe to expose as success yet:
+- These APIs query modules loaded during process initialization; guest-driven
+  `LoadLibrary`/`FreeLibrary` are not exposed yet.
+- The x86 module API implementation is not directly reusable because its ABI,
+  memory model, dispatcher, and guest string handling are 32-bit.
+- Dynamic loading from guest code is not safe to expose as success yet:
   the x64 manager maps a module but does not automatically allocate/update
   static TLS for every live thread or issue process/thread attach notifications.
 
-## Phase 1 API contract
-
-Implement only queries over modules that are already loaded:
+## Supported query contract
 
 1. `GetModuleHandleA` and `GetModuleHandleW`
    - A null module name returns the primary executable handle only when the
@@ -48,11 +47,11 @@ Implement only queries over modules that are already loaded:
 5. Keep API thunk ranges separate from the nine core API thunk slots and
    validate alignment, overflow, overlap, and pre-existing mappings.
 
-## Explicitly deferred
+## Deferred APIs and behavior
 
 - `LoadLibraryA/W` and `FreeLibrary`: require dynamic process attach/detach,
   reference ownership, dependency rollback, and safe loader re-entry policy.
-- `GetModuleFileNameA/W`: separate bounded output-buffer and encoding work.
+- `GetModuleHandleExA/W`: reference and pin semantics are not modeled.
 - Loader lock and recursive LoadLibrary calls from DllMain.
 - Updating static TLS vectors for every existing thread after a dynamic load.
 - Full Windows search-path, activation-context, side-by-side, and KnownDLL rules.
@@ -74,6 +73,7 @@ Implement only queries over modules that are already loaded:
 
 ## Acceptance
 
-Keep this as a draft milestone until the focused tests and full Ubuntu/macOS
-CI matrix pass. No dynamic LoadLibrary compatibility claim is made by this
-phase.
+No guest-driven dynamic LoadLibrary compatibility claim is made by this
+milestone. The existing focused module API tests cover the query-only surface;
+the test suite and CI matrix must be run separately before treating it as
+verified.

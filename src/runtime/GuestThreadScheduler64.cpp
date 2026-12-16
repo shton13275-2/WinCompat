@@ -225,10 +225,15 @@ GuestThreadStep64 GuestThreadScheduler64::runNextQuantum(std::uint64_t instructi
         step.instructionsExecuted = execution.instructionsExecuted;
         if (execution.reason == cpu::StopReason64::instructionLimit) {
             thread.status = GuestThreadState64::ready;
-        } else if (execution.reason == cpu::StopReason64::apiYielded &&
-                   thread.status == GuestThreadState64::blocked) {
-            // The API handler blocked this running worker before yielding.
-            // Keep its post-call CPU state parked until its dependency exits.
+        } else if (execution.reason == cpu::StopReason64::apiYielded) {
+            if (thread.status == GuestThreadState64::blocked) {
+                // A wait API parked this worker before yielding. Keep its
+                // post-call CPU state until its dependency exits.
+            } else {
+                // Retry-style APIs such as GetMessage keep RIP/RSP at the API
+                // thunk so the next worker quantum can resume that call.
+                thread.status = GuestThreadState64::ready;
+            }
         } else if (execution.completed()) {
             thread.status = GuestThreadState64::terminated;
             thread.exitCode = static_cast<std::uint32_t>(

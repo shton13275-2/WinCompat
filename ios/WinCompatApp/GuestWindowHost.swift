@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+private enum GuestWindowLayout {
+    static let titleBarHeight: CGFloat = 44
+    static let closeTargetWidth: CGFloat = 44
+}
+
 struct GuestWindowSnapshot: Identifiable {
     let id: UInt64
     var title: String
@@ -23,8 +28,8 @@ struct GuestWindowSnapshot: Identifiable {
     ) {
         self.id = id
         self.title = title
-        self.width = max(160, width)
-        self.height = max(120, height)
+        self.width = max(1, width)
+        self.height = max(1, height)
         self.offsetX = offsetX
         self.offsetY = offsetY
         self.isVisible = isVisible
@@ -33,7 +38,8 @@ struct GuestWindowSnapshot: Identifiable {
 }
 
 enum GuestDrawCommand {
-    case text(String, x: CGFloat, y: CGFloat)
+    case text(String, x: CGFloat, y: CGFloat,
+              red: Double, green: Double, blue: Double, alpha: Double)
     case fillRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat,
                   red: Double, green: Double, blue: Double, alpha: Double)
     case strokeRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat,
@@ -45,21 +51,25 @@ struct GuestWindowHost: View {
     @Binding var windows: [GuestWindowSnapshot]
     var onInput: (UInt32, UInt64, Int32, Int32) -> Void
     @State private var cursor = CGPoint(x: 180, y: 150)
+    @State private var wheelRemainder: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
                 Color(uiColor: .secondarySystemBackground)
 
-                ForEach(windows.indices, id: \.self) { index in
-                    if windows[index].isVisible {
+                ForEach(windows) { window in
+                    if window.isVisible {
+                        let scale = displayScale(for: window, within: geometry.size)
+                        let windowOrigin = origin(of: window, size: geometry.size)
                         GuestWindowSurface(
-                            window: $windows[index],
-                            onClose: { onInput(2, windows[index].id, 0, 0) }
+                            window: window,
+                            scale: scale
                         )
                         .position(
-                            x: geometry.size.width / 2 + windows[index].offsetX,
-                            y: geometry.size.height / 2 + windows[index].offsetY
+                            x: windowOrigin.x + window.width * scale / 2,
+                            y: windowOrigin.y +
+                                (window.height * scale + GuestWindowLayout.titleBarHeight) / 2
                         )
                     }
                 }
@@ -72,15 +82,36 @@ struct GuestWindowHost: View {
                     .allowsHitTesting(false)
 
                 TouchInputSurface(
-                    onMove: { delta in
-                        cursor.x = min(max(0, cursor.x + delta.width), geometry.size.width)
-                        cursor.y = min(max(0, cursor.y + delta.height), geometry.size.height)
-                        send(type: 3, at: cursor, size: geometry.size)
+                    onPan: { point, state in
+                        handlePan(point, state: state, size: geometry.size)
                     },
-                    onLeftTap: { send(type: 4, at: cursor, size: geometry.size) },
-                    onRightTap: { send(type: 5, at: cursor, size: geometry.size) },
-                    onWheel: { delta in
-                        send(type: 6, at: cursor, size: geometry.size, wheelDelta: delta)
+                    onLeftTap: { point in
+                        cursor = clamped(point, to: geometry.size)
+                        send(type: 4, at: cursor, size: geometry.size)
+                    },
+                    onRightTap: { point in
+                        cursor = clamped(point, to: geometry.size)
+                        send(type: 5, at: cursor, size: geometry.size)
+                    },
+                    onWheel: { point, delta in
+                        cursor = clamped(point, to: geometry.size)
+                        guard let window = windowAt(cursor, size: geometry.size) else {
+                            wheelRemainder = 0
+                            return
+                        }
+                        let windowTop = origin(of: window, size: geometry.size).y
+                        guard cursor.y >= windowTop + GuestWindowLayout.titleBarHeight else {
+                            wheelRemainder = 0
+                            return
+                        }
+                        wheelRemainder += delta
+                        let detents = max(-4, min(4, Int(wheelRemainder / 40)))
+                        guard detents != 0 else { return }
+                        wheelRemainder -= CGFloat(detents) * 40
+                        send(
+                            type: 6, at: cursor, size: geometry.size,
+                            wheelDelta: CGFloat(-detents * 120)
+                        )
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -88,6 +119,9 @@ struct GuestWindowHost: View {
             .clipped()
             .onAppear {
                 cursor = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            }
+            .onChange(of: geometry.size) { newSize in
+                cursor = clamped(cursor, to: newSize)
             }
         }
     }
@@ -102,44 +136,107 @@ struct GuestWindowHost: View {
         // while it is being traversed.
         guard let window = windows.reversed().first(where: { candidate in
             guard candidate.isVisible else { return false }
-            let origin = CGPoint(
-                x: size.width / 2 + candidate.offsetX - candidate.width / 2,
-                y: size.height / 2 + candidate.offsetY - candidate.height / 2
-            )
-            return CGRect(origin: origin,
-                          size: CGSize(width: candidate.width, height: candidate.height))
+            let candidateOrigin = origin(of: candidate, size: size)
+            let scale = displayScale(for: candidate, within: size)
+            return CGRect(origin: candidateOrigin,
+                          size: CGSize(width: candidate.width * scale,
+                                       height: candidate.height * scale +
+                                        GuestWindowLayout.titleBarHeight))
                 .contains(point)
         }) else { return }
 
-        let origin = CGPoint(
-            x: size.width / 2 + window.offsetX - window.width / 2,
-            y: size.height / 2 + window.offsetY - window.height / 2
-        )
+        let windowOrigin = origin(of: window, size: size)
+        let scale = displayScale(for: window, within: size)
+        bringToFront(window.id)
         if type == 4 &&
-            point.y >= origin.y && point.y <= origin.y + 36 &&
-            point.x >= origin.x + window.width - 38 {
+            point.y >= windowOrigin.y &&
+            point.y <= windowOrigin.y + GuestWindowLayout.titleBarHeight &&
+            point.x >= windowOrigin.x + window.width * scale -
+                GuestWindowLayout.closeTargetWidth {
             onInput(2, window.id, 0, 0)
-            windows.removeAll { $0.id == window.id }
             return
         }
+        // The simulated title bar belongs to the iOS window host. Only the
+        // close affordance sends a guest event; it is not guest client area.
+        if point.y < windowOrigin.y + GuestWindowLayout.titleBarHeight { return }
 
-        let clientX = Int32(point.x - origin.x)
-        let clientY = Int32(point.y - origin.y - 36)
+        let clientX = Int32((point.x - windowOrigin.x) / scale)
+        let clientY = Int32(
+            (point.y - windowOrigin.y - GuestWindowLayout.titleBarHeight) / scale
+        )
         onInput(type, window.id, clientX, type == 6 ? Int32(wheelDelta) : clientY)
+    }
+
+    private func handlePan(
+        _ point: CGPoint,
+        state: UIGestureRecognizer.State,
+        size: CGSize
+    ) {
+        switch state {
+        case .began, .changed, .ended:
+            cursor = clamped(point, to: size)
+            send(type: 3, at: cursor, size: size)
+        default:
+            break
+        }
+    }
+
+    private func windowAt(_ point: CGPoint, size: CGSize) -> GuestWindowSnapshot? {
+        windows.reversed().first { window in
+            guard window.isVisible else { return false }
+            let scale = displayScale(for: window, within: size)
+            return CGRect(origin: origin(of: window, size: size),
+                          size: CGSize(width: window.width * scale,
+                                       height: window.height * scale +
+                                        GuestWindowLayout.titleBarHeight))
+                .contains(point)
+        }
+    }
+
+    private func bringToFront(_ windowID: UInt64) {
+        guard let index = windows.firstIndex(where: { $0.id == windowID }),
+              index != windows.count - 1 else { return }
+        let window = windows.remove(at: index)
+        windows.append(window)
+    }
+
+    private func origin(of window: GuestWindowSnapshot, size: CGSize) -> CGPoint {
+        let scale = displayScale(for: window, within: size)
+        let displayWidth = window.width * scale
+        let displayHeight = window.height * scale + GuestWindowLayout.titleBarHeight
+        return CGPoint(
+            x: min(max(0, window.offsetX), max(0, size.width - displayWidth)),
+            y: min(max(0, window.offsetY), max(0, size.height - displayHeight))
+        )
+    }
+
+    private func displayScale(for window: GuestWindowSnapshot, within size: CGSize) -> CGFloat {
+        let widthScale = max(1, size.width - 16) / window.width
+        let heightScale = max(
+            1, size.height - 16 - GuestWindowLayout.titleBarHeight
+        ) / window.height
+        return min(1, min(widthScale, heightScale))
+    }
+
+    private func clamped(_ point: CGPoint, to size: CGSize) -> CGPoint {
+        CGPoint(
+            x: min(max(0, point.x), size.width),
+            y: min(max(0, point.y), size.height)
+        )
     }
 }
 
 private struct TouchInputSurface: UIViewRepresentable {
-    var onMove: (CGSize) -> Void
-    var onLeftTap: () -> Void
-    var onRightTap: () -> Void
-    var onWheel: (CGFloat) -> Void
+    var onPan: (CGPoint, UIGestureRecognizer.State) -> Void
+    var onLeftTap: (CGPoint) -> Void
+    var onRightTap: (CGPoint) -> Void
+    var onWheel: (CGPoint, CGFloat) -> Void
 
     func makeUIView(context: Context) -> TouchCaptureView {
         let view = TouchCaptureView()
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = true
-        view.onMove = onMove
+        view.onPan = onPan
         view.onLeftTap = onLeftTap
         view.onRightTap = onRightTap
         view.onWheel = onWheel
@@ -147,7 +244,7 @@ private struct TouchInputSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TouchCaptureView, context: Context) {
-        view.onMove = onMove
+        view.onPan = onPan
         view.onLeftTap = onLeftTap
         view.onRightTap = onRightTap
         view.onWheel = onWheel
@@ -155,10 +252,10 @@ private struct TouchInputSurface: UIViewRepresentable {
 }
 
 private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
-    var onMove: ((CGSize) -> Void)?
-    var onLeftTap: (() -> Void)?
-    var onRightTap: (() -> Void)?
-    var onWheel: ((CGFloat) -> Void)?
+    var onPan: ((CGPoint, UIGestureRecognizer.State) -> Void)?
+    var onLeftTap: ((CGPoint) -> Void)?
+    var onRightTap: ((CGPoint) -> Void)?
+    var onWheel: ((CGPoint, CGFloat) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -174,12 +271,12 @@ private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
         twoFingerPan.delegate = self
         addGestureRecognizer(twoFingerPan)
 
-        let oneFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleOneFingerTap))
+        let oneFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleOneFingerTap(_:)))
         oneFingerTap.numberOfTouchesRequired = 1
         oneFingerTap.delegate = self
         addGestureRecognizer(oneFingerTap)
 
-        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap))
+        let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
@@ -188,21 +285,25 @@ private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     @objc private func handleOneFingerPan(_ gesture: UIPanGestureRecognizer) {
-        guard gesture.state == .changed else { return }
-        let delta = gesture.translation(in: self)
-        onMove?(CGSize(width: delta.x, height: delta.y))
-        gesture.setTranslation(.zero, in: self)
+        guard [.began, .changed, .ended, .cancelled, .failed].contains(gesture.state) else {
+            return
+        }
+        onPan?(gesture.location(in: self), gesture.state)
     }
 
     @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
         guard gesture.state == .changed else { return }
         let delta = gesture.translation(in: self)
-        if abs(delta.y) >= 1 { onWheel?(delta.y) }
+        if abs(delta.y) >= 1 { onWheel?(gesture.location(in: self), delta.y) }
         gesture.setTranslation(.zero, in: self)
     }
 
-    @objc private func handleOneFingerTap() { onLeftTap?() }
-    @objc private func handleTwoFingerTap() { onRightTap?() }
+    @objc private func handleOneFingerTap(_ gesture: UITapGestureRecognizer) {
+        onLeftTap?(gesture.location(in: self))
+    }
+    @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
+        onRightTap?(gesture.location(in: self))
+    }
 
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
@@ -211,19 +312,21 @@ private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
 }
 
 private struct GuestWindowSurface: View {
-    @Binding var window: GuestWindowSnapshot
-    var onClose: () -> Void
-    @State private var dragTranslation: CGSize = .zero
+    let window: GuestWindowSnapshot
+    let scale: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
             titleBar
-            GuestWindowCanvas(commands: window.drawCommands)
+            GuestWindowCanvas(commands: window.drawCommands, scale: scale)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.white)
                 .clipped()
         }
-        .frame(width: window.width, height: window.height)
+        .frame(
+            width: window.width * scale,
+            height: window.height * scale + GuestWindowLayout.titleBarHeight
+        )
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay {
@@ -231,7 +334,6 @@ private struct GuestWindowSurface: View {
                 .stroke(Color.primary.opacity(0.18), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
-        .offset(dragTranslation)
     }
 
     private var titleBar: some View {
@@ -240,48 +342,55 @@ private struct GuestWindowSurface: View {
             Text(window.title.isEmpty ? "Windows Application" : window.title)
                 .font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 8)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close window")
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: GuestWindowLayout.closeTargetWidth,
+                       height: GuestWindowLayout.titleBarHeight)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         .foregroundStyle(.primary)
         .padding(.horizontal, 10)
-        .frame(height: 36)
+        .frame(height: GuestWindowLayout.titleBarHeight)
         .background(Color(uiColor: .tertiarySystemBackground))
         .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 5)
-                .onChanged { dragTranslation = $0.translation }
-                .onEnded {
-                    window.offsetX += $0.translation.width
-                    window.offsetY += $0.translation.height
-                    dragTranslation = .zero
-                }
-        )
     }
 }
 
 private struct GuestWindowCanvas: View {
     let commands: [GuestDrawCommand]
+    let scale: CGFloat
     var body: some View {
         Canvas { context, _ in
+            var drawingContext = context
+            drawingContext.scaleBy(x: scale, y: scale)
             for command in commands {
                 switch command {
-                case let .text(value, x, y):
-                    context.draw(Text(value).font(.system(size: 14)).foregroundColor(.primary),
-                                 at: CGPoint(x: x, y: y), anchor: .topLeading)
+                case let .text(value, x, y, red, green, blue, alpha):
+                    drawingContext.draw(
+                        Text(value)
+                            .font(.system(size: 14))
+                            .foregroundColor(
+                                Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
+                            ),
+                        at: CGPoint(x: x, y: y),
+                        anchor: .topLeading
+                    )
                 case let .fillRect(x, y, width, height, red, green, blue, alpha):
-                    context.fill(Path(CGRect(x: x, y: y, width: width, height: height)),
-                                 with: .color(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)))
+                    drawingContext.fill(
+                        Path(CGRect(x: x, y: y, width: width, height: height)),
+                        with: .color(Color(
+                            .sRGB, red: red, green: green, blue: blue, opacity: alpha
+                        ))
+                    )
                 case let .strokeRect(x, y, width, height, red, green, blue, alpha, lineWidth):
-                    context.stroke(Path(CGRect(x: x, y: y, width: width, height: height)),
-                                   with: .color(Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)),
-                                   lineWidth: lineWidth)
+                    drawingContext.stroke(
+                        Path(CGRect(x: x, y: y, width: width, height: height)),
+                        with: .color(Color(
+                            .sRGB, red: red, green: green, blue: blue, opacity: alpha
+                        )),
+                        lineWidth: lineWidth
+                    )
                 }
             }
         }

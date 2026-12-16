@@ -12,6 +12,8 @@
 
 namespace wincompat::runtime {
 
+class GuestMemoryManager64;
+
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
 inline constexpr std::uint32_t kWin32ErrorNoAccess64 = 998U;
 inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
@@ -69,6 +71,7 @@ struct Win32ApiInstallResult64 {
     cpu::Memory64& memory,
     Win32ApiEnvironment64& environment,
     std::uint64_t thunkBase,
-    std::size_t failAfterRegistrationForTesting = static_cast<std::size_t>(-1));
+    std::size_t failAfterRegistrationForTesting = static_cast<std::size_t>(-1),
+    const GuestMemoryManager64* memoryManager = nullptr);
 
 } // namespace wincompat::runtime

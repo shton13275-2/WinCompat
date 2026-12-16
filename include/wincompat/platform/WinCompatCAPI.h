@@ -9,6 +9,28 @@ extern "C" {
 
 typedef struct wc_runtime wc_runtime;
 
+typedef enum wc_gui_command_type {
+    WC_GUI_CREATE_WINDOW = 1,
+    WC_GUI_SHOW_WINDOW = 2,
+    WC_GUI_DESTROY_WINDOW = 3,
+    WC_GUI_SET_WINDOW_TITLE = 4,
+    WC_GUI_DRAW_TEXT = 5,
+    WC_GUI_FILL_RECT = 6,
+    WC_GUI_STROKE_RECT = 7,
+    WC_GUI_HIDE_WINDOW = 8,
+    WC_GUI_CLEAR_WINDOW = 9
+} wc_gui_command_type;
+
+typedef enum wc_gui_input_type {
+    WC_GUI_INPUT_TAP = 1,
+    WC_GUI_INPUT_CLOSE = 2,
+    WC_GUI_INPUT_MOUSE_MOVE = 3,
+    WC_GUI_INPUT_LEFT_CLICK = 4,
+    WC_GUI_INPUT_RIGHT_CLICK = 5,
+    WC_GUI_INPUT_WHEEL = 6,
+    WC_GUI_INPUT_CHARACTER = 7
+} wc_gui_input_type;
+
 typedef struct wc_gui_command {
     uint32_t type;
     uint64_t window_id;
@@ -21,9 +43,11 @@ typedef struct wc_gui_command {
     uint8_t blue;
     uint8_t alpha;
     int32_t line_width;
-    char text[512];
+    char text[512]; /* UTF-8, null-terminated; may be truncated to fit. */
 } wc_gui_command;
 
+// For WC_GUI_INPUT_CHARACTER, x is one UTF-16 code unit and y is ignored.
+// For WC_GUI_INPUT_WHEEL, y is the signed wheel delta.
 typedef struct wc_gui_input {
     uint32_t type;
     uint64_t window_id;
@@ -61,7 +85,9 @@ int wc_runtime_add_file(
 
 // Executes at most instruction_budget guest instructions. Returns
 // WC_RUNTIME_YIELDED while more execution is available, COMPLETED on normal
-// process exit, or ERROR. exit_code is written on completion when non-null.
+// process exit, or ERROR. A guest waiting in GetMessageW yields here; after
+// native input is posted, a later call resumes that same message retrieval.
+// exit_code is written on completion when non-null.
 int wc_runtime_run_quantum(
     wc_runtime* runtime,
     uint64_t instruction_budget,

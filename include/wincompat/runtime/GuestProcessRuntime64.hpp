@@ -7,6 +7,7 @@
 #include "wincompat/runtime/Win32ThreadApi64.hpp"
 #include "wincompat/runtime/Win32ModuleApi64.hpp"
 #include "wincompat/runtime/Win32GuiApi64.hpp"
+#include "wincompat/runtime/Win32MemoryApi64.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,8 @@ inline constexpr std::uint64_t kGuestProcessRuntime64ThreadThunkBase =
     0x0000000050001000ULL;
 inline constexpr std::uint64_t kGuestProcessRuntime64GuiThunkBase =
     0x0000000050001800ULL;
+inline constexpr std::uint64_t kGuestProcessRuntime64MemoryThunkBase =
+    0x0000000050002000ULL;
 
 enum class GuestProcessRuntimeState64 {
     uninitialized,
@@ -44,6 +47,7 @@ struct GuestProcessRuntimeOptions64 {
     std::uint64_t moduleThunkBase{kGuestProcessRuntime64ModuleThunkBase};
     std::uint64_t threadThunkBase{kGuestProcessRuntime64ThreadThunkBase};
     std::uint64_t guiThunkBase{kGuestProcessRuntime64GuiThunkBase};
+    std::uint64_t memoryThunkBase{kGuestProcessRuntime64MemoryThunkBase};
     GuestProcessBootstrapOptions64 bootstrap{};
     std::uint64_t workerStackSize{64U * 1024U};
     std::uint64_t firstWorkerStackBase{0x0000000074000000ULL};
@@ -110,7 +114,9 @@ private:
     GuestApiDispatcher64 dispatcher_;
     Win32ApiEnvironment64 environment_;
     GuestModuleManager64 moduleManager_;
+    GuestMemoryManager64 memoryManager_;
     platform::GuiBridge guiBridge_;
+    Win32GuiExecutionContext64 guiExecutionContext_{};
     GuestProcessStartup64 processStartup_;
     GuestProcessTeardown64 processTeardown_;
     GuestProcessLifecycle64 lifecycle_;
@@ -134,7 +140,9 @@ private:
     bool moduleThunksMapped_{false};
     bool threadThunksMapped_{false};
     bool guiThunksMapped_{false};
+    bool memoryThunksMapped_{false};
     bool user32RegistryReleased_{false};
+    bool gdi32RegistryReleased_{false};
     bool kernel32RegistryReleased_{false};
     bool kernelbaseRegistryReleased_{false};
     GuestProcessRuntimeState64 state_{GuestProcessRuntimeState64::uninitialized};

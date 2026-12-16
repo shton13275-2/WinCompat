@@ -23,6 +23,11 @@ struct ApiDispatchResult64 {
 using GuestApiYieldHandler64 = std::function<bool(
     cpu::CpuState64&, cpu::Memory64&, bool& shouldYield)>;
 
+// A retry handler can suspend an API call without consuming its return address.
+// The next process quantum resumes at the same thunk and invokes it again.
+using GuestApiRetryHandler64 = std::function<bool(
+    cpu::CpuState64&, cpu::Memory64&, bool& shouldRetry)>;
+
 struct GuestCodeRegion64 {
     std::uint64_t base{0U};
     std::uint64_t size{0U};
@@ -38,12 +43,18 @@ public:
     [[nodiscard]] bool registerYieldHandler(
         std::uint64_t guestAddress, GuestApiYieldHandler64 handler);
 
+    [[nodiscard]] bool registerRetryHandler(
+        std::uint64_t guestAddress, GuestApiRetryHandler64 handler);
+
     [[nodiscard]] bool registerThreadExitHandler(
         std::uint64_t guestAddress, GuestApiHandler64 handler);
 
     [[nodiscard]] bool unregisterHandler(std::uint64_t guestAddress) noexcept;
 
     [[nodiscard]] bool hasHandler(
+        std::uint64_t guestAddress) const noexcept;
+
+    [[nodiscard]] bool hasRetryHandler(
         std::uint64_t guestAddress) const noexcept;
 
     [[nodiscard]] ApiDispatchResult64 dispatch(
@@ -56,6 +67,7 @@ private:
     std::unordered_map<std::uint64_t, GuestApiHandler64> handlers_;
     std::unordered_set<std::uint64_t> threadExitHandlers_;
     std::unordered_map<std::uint64_t, GuestApiYieldHandler64> yieldHandlers_;
+    std::unordered_map<std::uint64_t, GuestApiRetryHandler64> retryHandlers_;
 };
 
 // Runs across a bounded set of executable guest regions. External CALLs are

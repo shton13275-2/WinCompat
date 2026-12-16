@@ -12,6 +12,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 
 struct wc_runtime {
     wincompat::cpu::Memory64 memory;
@@ -33,6 +34,24 @@ void copyError(const std::string& error, char* destination, size_t capacity) noe
     const auto count = std::min(error.size(), capacity - 1U);
     if (count != 0U) std::memcpy(destination, error.data(), count);
     destination[count] = '\0';
+}
+
+std::size_t utf8PrefixLength(std::string_view text,
+                             std::size_t maximumBytes) noexcept {
+    auto length = std::min(text.size(), maximumBytes);
+    if (length == text.size()) return length;
+    if (length == 0U) return 0U;
+    auto start = length - 1U;
+    while (start > 0U &&
+           (static_cast<std::uint8_t>(text[start]) & 0xc0U) == 0x80U) {
+        --start;
+    }
+    const auto lead = static_cast<std::uint8_t>(text[start]);
+    const std::size_t codePointLength = lead < 0x80U ? 1U
+        : (lead & 0xe0U) == 0xc0U ? 2U
+        : (lead & 0xf0U) == 0xe0U ? 3U
+        : (lead & 0xf8U) == 0xf0U ? 4U : 1U;
+    return start + codePointLength <= length ? length : start;
 }
 }
 
@@ -231,7 +250,8 @@ extern "C" int wc_runtime_poll_gui_command(
     command->blue = queued.blue;
     command->alpha = queued.alpha;
     command->line_width = queued.lineWidth;
-    const auto count = std::min(queued.text.size(), sizeof(command->text) - 1U);
+    const auto count = utf8PrefixLength(
+        queued.text, sizeof(command->text) - 1U);
     if (count != 0U) {
         std::memcpy(command->text, queued.text.data(), count);
     }
@@ -246,7 +266,10 @@ extern "C" int wc_runtime_post_gui_input(
         (input->type < static_cast<std::uint32_t>(
             wincompat::platform::GuiInputType::tap) ||
          input->type > static_cast<std::uint32_t>(
-            wincompat::platform::GuiInputType::wheel))) {
+            wincompat::platform::GuiInputType::character) ||
+         (input->type == static_cast<std::uint32_t>(
+            wincompat::platform::GuiInputType::character) &&
+          (input->x < 0 || input->x > 0xffff)))) {
         return WC_RUNTIME_ERROR;
     }
     const wincompat::platform::GuiInput queued{

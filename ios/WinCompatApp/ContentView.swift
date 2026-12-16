@@ -3,17 +3,25 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class RuntimeController: ObservableObject {
+    private static let maximumGuestWindows = 16
+    private static let maximumDrawCommandsPerWindow = 2048
+
     @Published var status = "EXEファイルを選択してね"
     @Published var selectedFileName: String?
     @Published var importedDLLNames: [String] = []
     @Published var hasRuntime = false
     @Published var canRun = false
+    @Published var isExecuting = false
     @Published var isCompleted = false
     @Published var guestWindows: [GuestWindowSnapshot] = []
 
     private var runtime: OpaquePointer?
+    private var executionTask: Task<Void, Never>?
+    private var executionGeneration: UInt64 = 0
+    private var keyboardTargetWindowID: UInt64?
 
     deinit {
+        executionTask?.cancel()
         if let runtime {
             wc_runtime_destroy(runtime)
         }
@@ -151,7 +159,7 @@ final class RuntimeController: ObservableObject {
             selectedFileName = url.lastPathComponent
             canRun = true
             isCompleted = false
-            status = "読み込み完了。実行ボタンで少しずつ動かせるよ"
+            status = "読み込み完了。「実行開始」でウィンドウを表示できるよ"
         } catch {
             status = "ファイル読み込みエラー: " + error.localizedDescription
         }
@@ -173,63 +181,100 @@ final class RuntimeController: ObservableObject {
             switch command.type {
             case 1: // createWindow
                 guestWindows.removeAll { $0.id == command.window_id }
+                guard guestWindows.count < Self.maximumGuestWindows else {
+                    status = "表示できるウィンドウ数の上限（16個）に達したよ"
+                    continue
+                }
+                let cascade = CGFloat(12 + (guestWindows.count % 8) * 22)
                 guestWindows.append(
                     GuestWindowSnapshot(
                         id: command.window_id,
                         title: text,
                         width: CGFloat(command.width),
                         height: CGFloat(command.height),
-                        offsetX: CGFloat(command.x),
-                        offsetY: CGFloat(command.y)
+                        offsetX: command.x == Int32.min ? cascade : CGFloat(command.x),
+                        offsetY: command.y == Int32.min ? cascade : CGFloat(command.y)
                     )
                 )
+                if keyboardTargetWindowID == nil {
+                    keyboardTargetWindowID = command.window_id
+                }
             case 2: // showWindow
                 if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
                     guestWindows[index].isVisible = true
+                    if keyboardTargetWindowID == nil {
+                        keyboardTargetWindowID = command.window_id
+                    }
                 }
             case 3: // destroyWindow
                 guestWindows.removeAll { $0.id == command.window_id }
+                if keyboardTargetWindowID == command.window_id {
+                    keyboardTargetWindowID = guestWindows.last(where: { $0.isVisible })?.id
+                }
             case 4: // setWindowTitle
                 if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
                     guestWindows[index].title = text
                 }
             case 5: // drawText
-                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
-                    guestWindows[index].drawCommands.append(
-                        .text(text, x: CGFloat(command.x), y: CGFloat(command.y))
-                    )
-                }
+                appendDrawCommand(
+                    .text(
+                        text,
+                        x: CGFloat(command.x), y: CGFloat(command.y),
+                        red: Double(command.red) / 255,
+                        green: Double(command.green) / 255,
+                        blue: Double(command.blue) / 255,
+                        alpha: Double(command.alpha) / 255
+                    ),
+                    to: command.window_id
+                )
             case 6: // fillRect
-                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
-                    guestWindows[index].drawCommands.append(
-                        .fillRect(
-                            x: CGFloat(command.x), y: CGFloat(command.y),
-                            width: CGFloat(command.width), height: CGFloat(command.height),
-                            red: Double(command.red) / 255,
-                            green: Double(command.green) / 255,
-                            blue: Double(command.blue) / 255,
-                            alpha: Double(command.alpha) / 255
-                        )
-                    )
-                }
+                appendDrawCommand(
+                    .fillRect(
+                        x: CGFloat(command.x), y: CGFloat(command.y),
+                        width: CGFloat(command.width), height: CGFloat(command.height),
+                        red: Double(command.red) / 255,
+                        green: Double(command.green) / 255,
+                        blue: Double(command.blue) / 255,
+                        alpha: Double(command.alpha) / 255
+                    ),
+                    to: command.window_id
+                )
             case 7: // strokeRect
+                appendDrawCommand(
+                    .strokeRect(
+                        x: CGFloat(command.x), y: CGFloat(command.y),
+                        width: CGFloat(command.width), height: CGFloat(command.height),
+                        red: Double(command.red) / 255,
+                        green: Double(command.green) / 255,
+                        blue: Double(command.blue) / 255,
+                        alpha: Double(command.alpha) / 255,
+                        lineWidth: CGFloat(max(1, command.line_width))
+                    ),
+                    to: command.window_id
+                )
+            case 8: // hideWindow
                 if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
-                    guestWindows[index].drawCommands.append(
-                        .strokeRect(
-                            x: CGFloat(command.x), y: CGFloat(command.y),
-                            width: CGFloat(command.width), height: CGFloat(command.height),
-                            red: Double(command.red) / 255,
-                            green: Double(command.green) / 255,
-                            blue: Double(command.blue) / 255,
-                            alpha: Double(command.alpha) / 255,
-                            lineWidth: CGFloat(max(1, command.line_width))
-                        )
-                    )
+                    guestWindows[index].isVisible = false
+                    if keyboardTargetWindowID == command.window_id {
+                        keyboardTargetWindowID = guestWindows.last(where: { $0.isVisible })?.id
+                    }
+                }
+            case 9: // clearWindow, sent at BeginPaint before the new frame
+                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
+                    guestWindows[index].drawCommands.removeAll(keepingCapacity: true)
                 }
             default:
-                status = "未対応のGUIコマンドを受信したよ: \\(command.type)"
+                status = "未対応のGUIコマンドを受信したよ: \(command.type)"
             }
         }
+    }
+
+    private func appendDrawCommand(_ drawCommand: GuestDrawCommand, to windowID: UInt64) {
+        guard let index = guestWindows.firstIndex(where: { $0.id == windowID }),
+              guestWindows[index].drawCommands.count < Self.maximumDrawCommandsPerWindow else {
+            return
+        }
+        guestWindows[index].drawCommands.append(drawCommand)
     }
 
     func postGUIInput(type: UInt32, windowID: UInt64, x: Int32, y: Int32) {
@@ -241,7 +286,50 @@ final class RuntimeController: ObservableObject {
         input.y = y
         if wc_runtime_post_gui_input(runtime, &input) != WC_RUNTIME_OK.rawValue {
             status = "GUI入力をランタイムに送れなかったよ"
+        } else if type == 4 { // left click selects the guest keyboard target
+            keyboardTargetWindowID = windowID
         }
+    }
+
+    @discardableResult
+    func sendTextToGuest(_ text: String, includeEnter: Bool = false) -> Bool {
+        guard let windowID = keyboardTargetWindowID,
+              guestWindows.contains(where: { $0.id == windowID && $0.isVisible }) else {
+            status = "先に入力したいウィンドウをタップしてね"
+            return false
+        }
+        let allCodeUnits = Array(text.utf16)
+        var codeUnits = Array(allCodeUnits.prefix(127))
+        if let last = codeUnits.last, (0xd800...0xdbff).contains(last) {
+            codeUnits.removeLast()
+        }
+        guard !codeUnits.isEmpty || includeEnter else { return false }
+
+        for codeUnit in codeUnits {
+            guard postGuestCharacter(codeUnit, windowID: windowID) else { return false }
+        }
+        if includeEnter,
+           !postGuestCharacter(0x000d, windowID: windowID) {
+            return false
+        }
+        status = allCodeUnits.count > codeUnits.count
+            ? "文字を送信したよ（長文は一部省略）"
+            : (includeEnter ? "文字とEnterを送信したよ" : "文字を送信したよ")
+        return true
+    }
+
+    private func postGuestCharacter(_ codeUnit: UInt16, windowID: UInt64) -> Bool {
+        guard let runtime else { return false }
+        var input = wc_gui_input()
+        input.type = 7 // WC_GUI_INPUT_CHARACTER
+        input.window_id = windowID
+        input.x = Int32(codeUnit)
+        input.y = 0
+        guard wc_runtime_post_gui_input(runtime, &input) == WC_RUNTIME_OK.rawValue else {
+            status = "文字入力をランタイムに送れなかったよ"
+            return false
+        }
+        return true
     }
 
     func runOneQuantum() {
@@ -262,7 +350,52 @@ final class RuntimeController: ObservableObject {
         }
     }
 
+    func toggleExecution() {
+        if isExecuting {
+            pauseExecution()
+            status = "実行を一時停止したよ"
+            return
+        }
+        guard canRun else { return }
+
+        executionGeneration &+= 1
+        let generation = executionGeneration
+        isExecuting = true
+        status = "実行中…"
+        executionTask = Task { [weak self] in
+            while !Task.isCancelled,
+                  self?.runPumpQuantum(for: generation) == true {
+                do {
+                    try await Task.sleep(nanoseconds: 16_000_000)
+                } catch {
+                    break
+                }
+            }
+            self?.finishExecutionPump(for: generation)
+        }
+    }
+
+    private func runPumpQuantum(for generation: UInt64) -> Bool {
+        guard executionGeneration == generation, canRun else { return false }
+        runOneQuantum()
+        return executionGeneration == generation && canRun
+    }
+
+    private func finishExecutionPump(for generation: UInt64) {
+        guard executionGeneration == generation else { return }
+        executionTask = nil
+        isExecuting = false
+    }
+
+    func pauseExecution() {
+        executionGeneration &+= 1
+        executionTask?.cancel()
+        executionTask = nil
+        isExecuting = false
+    }
+
     func stop() {
+        pauseExecution()
         if let runtime {
             _ = wc_runtime_shutdown(runtime)
             wc_runtime_destroy(runtime)
@@ -274,6 +407,7 @@ final class RuntimeController: ObservableObject {
         selectedFileName = nil
         importedDLLNames = []
         guestWindows = []
+        keyboardTargetWindowID = nil
         status = "停止してランタイムを解放したよ"
     }
 }
@@ -282,6 +416,8 @@ struct ContentView: View {
     @StateObject private var model = RuntimeController()
     @State private var showingFilePicker = false
     @State private var showingDLLPicker = false
+    @State private var showingGuestDisplay = false
+    @State private var guestTextInput = ""
 
     var body: some View {
         NavigationView {
@@ -325,10 +461,18 @@ struct ContentView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        GuestWindowHost(windows: $model.guestWindows) { type, id, x, y in
-                            model.postGUIInput(type: type, windowID: id, x: x, y: y)
+                        VStack(alignment: .trailing, spacing: 8) {
+                            Button {
+                                showingGuestDisplay = true
+                            } label: {
+                                Label("全画面で表示", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .font(.footnote)
+                            }
+                            GuestWindowHost(windows: $model.guestWindows) { type, id, x, y in
+                                model.postGUIInput(type: type, windowID: id, x: x, y: y)
+                            }
+                            .frame(height: 360)
                         }
-                        .frame(height: 360)
                     }
                 }
 
@@ -356,13 +500,25 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button {
-                    model.runOneQuantum()
+                    model.toggleExecution()
                 } label: {
-                    Label("実行を進める", systemImage: "play.fill")
+                    Label(
+                        model.isExecuting ? "一時停止" : "実行開始",
+                        systemImage: model.isExecuting ? "pause.fill" : "play.fill"
+                    )
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .disabled(!model.canRun)
+
+                Button {
+                    model.runOneQuantum()
+                } label: {
+                    Label("1クォンタム進める", systemImage: "forward.end.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canRun || model.isExecuting)
 
                 Button(role: .destructive) {
                     model.stop()
@@ -383,6 +539,59 @@ struct ContentView: View {
             .padding()
             }
             .navigationBarTitleDisplayMode(.inline)
+        }
+        .fullScreenCover(isPresented: $showingGuestDisplay) {
+            NavigationView {
+                VStack(spacing: 0) {
+                    GuestWindowHost(windows: $model.guestWindows) { type, id, x, y in
+                        model.postGUIInput(type: type, windowID: id, x: x, y: y)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    Text(model.status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+
+                    HStack(spacing: 10) {
+                        TextField("ゲストへ文字を入力", text: $guestTextInput)
+                            .textFieldStyle(.roundedBorder)
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.send)
+                            .onSubmit {
+                                if model.sendTextToGuest(guestTextInput, includeEnter: true) {
+                                    guestTextInput = ""
+                                }
+                            }
+                        Button("送信") {
+                            if model.sendTextToGuest(guestTextInput) {
+                                guestTextInput = ""
+                            }
+                        }
+                        .disabled(guestTextInput.isEmpty)
+                    }
+                    .padding()
+                    .background(Color(uiColor: .secondarySystemBackground))
+                }
+                .navigationTitle("ゲスト画面")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Button {
+                            model.toggleExecution()
+                        } label: {
+                            Image(systemName: model.isExecuting ? "pause.fill" : "play.fill")
+                        }
+                        .disabled(!model.canRun)
+                        .accessibilityLabel(model.isExecuting ? "一時停止" : "実行開始")
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("閉じる") { showingGuestDisplay = false }
+                    }
+                }
+            }
         }
         .fileImporter(
             isPresented: $showingDLLPicker,

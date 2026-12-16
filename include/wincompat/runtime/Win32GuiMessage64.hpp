@@ -5,18 +5,22 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace wincompat::runtime {
 
 // Minimal Win32 MSG-compatible payloads produced from native iOS input.
 // Mouse-move and button coordinates are client coordinates. The current
 // native input payload carries wheel delta in y (not a screen-space point), so
-// wheel lParam is zero until the transport carries both values separately.
+// wheel lParam is zero; character input maps one UTF-16 unit to WM_CHAR.
 struct Win32GuiMessage64 {
     std::uint64_t hwnd{0U};
     std::uint32_t message{0U};
     std::uint64_t wParam{0U};
     std::int64_t lParam{0};
+    std::uint32_t time{0U};
+    std::int32_t pointX{0};
+    std::int32_t pointY{0};
 };
 
 struct Win32GuiMessageBatch64 {
@@ -42,6 +46,7 @@ struct Win32GuiMessageBatch64 {
     constexpr std::uint32_t kWmRButtonDown = 0x0204U;
     constexpr std::uint32_t kWmRButtonUp = 0x0205U;
     constexpr std::uint32_t kWmMouseWheel = 0x020AU;
+    constexpr std::uint32_t kWmChar = 0x0102U;
     constexpr std::uint64_t kMkLButton = 0x0001U;
     constexpr std::uint64_t kMkRButton = 0x0002U;
 
@@ -81,6 +86,12 @@ struct Win32GuiMessageBatch64 {
         output.messages[0U] = {hwnd, kWmClose, 0U, 0};
         output.count = 1U;
         return true;
+    case platform::GuiInputType::character:
+        if (input.x < 0 || input.x > 0xffff) return false;
+        output.messages[0U] = {
+            hwnd, kWmChar, static_cast<std::uint16_t>(input.x), 1};
+        output.count = 1U;
+        return true;
     }
     return false;
 }
@@ -116,6 +127,14 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool post(const Win32GuiMessage64& message) noexcept {
+        if (count_ == kCapacity) return false;
+        const auto tail = (head_ + count_) % kCapacity;
+        messages_[tail] = message;
+        ++count_;
+        return true;
+    }
+
     [[nodiscard]] bool peek(
         Win32GuiMessage64& message, bool remove = true) noexcept {
         if (count_ == 0U) return false;
@@ -127,8 +146,80 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool retrieve(
+        Win32GuiMessage64& message, std::uint64_t hwndFilter,
+        std::uint32_t minimum, std::uint32_t maximum,
+        bool remove = true) noexcept {
+        const auto lowMinimum = minimum & 0xffffU;
+        const auto lowMaximum = maximum & 0xffffU;
+        for (std::size_t offset = 0U; offset < count_; ++offset) {
+            const auto index = (head_ + offset) % kCapacity;
+            const auto& candidate = messages_[index];
+            const bool isQuit = candidate.message == 0x0012U;
+            if (!isQuit &&
+                hwndFilter == std::numeric_limits<std::uint64_t>::max()) {
+                if (candidate.hwnd != 0U) continue;
+            } else if (!isQuit && hwndFilter != 0U &&
+                       candidate.hwnd != hwndFilter) {
+                continue;
+            }
+            if (!isQuit && (minimum != 0U || maximum != 0U) &&
+                (candidate.message < lowMinimum ||
+                 candidate.message > lowMaximum)) continue;
+            message = candidate;
+            if (remove) {
+                for (std::size_t move = offset; move + 1U < count_; ++move) {
+                    messages_[(head_ + move) % kCapacity] =
+                        messages_[(head_ + move + 1U) % kCapacity];
+                }
+                --count_;
+            }
+            return true;
+        }
+        return false;
+    }
+
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
+    }
+
+    [[nodiscard]] std::size_t available() const noexcept {
+        return kCapacity - count_;
+    }
+
+    [[nodiscard]] bool contains(
+        std::uint64_t hwnd, std::uint32_t message) const noexcept {
+        for (std::size_t offset = 0U; offset < count_; ++offset) {
+            const auto& candidate = messages_[(head_ + offset) % kCapacity];
+            if (candidate.hwnd == hwnd && candidate.message == message) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void erase(std::uint64_t hwnd, std::uint32_t message) noexcept {
+        const auto originalCount = count_;
+        std::size_t kept = 0U;
+        for (std::size_t offset = 0U; offset < originalCount; ++offset) {
+            const auto candidate = messages_[(head_ + offset) % kCapacity];
+            if (candidate.hwnd == hwnd && candidate.message == message) continue;
+            messages_[(head_ + kept) % kCapacity] = candidate;
+            ++kept;
+        }
+        count_ = kept;
+    }
+
+    void eraseForWindow(std::uint64_t hwnd) noexcept {
+        const auto originalCount = count_;
+        std::size_t kept = 0U;
+        for (std::size_t offset = 0U; offset < originalCount; ++offset) {
+            const auto candidate = messages_[(head_ + offset) % kCapacity];
+            if (candidate.hwnd == hwnd) continue;
+            messages_[(head_ + kept) % kCapacity] = candidate;
+            ++kept;
+        }
+        count_ = kept;
     }
 
     void clear() noexcept {

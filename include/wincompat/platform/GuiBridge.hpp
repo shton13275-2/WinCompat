@@ -16,7 +16,9 @@ enum class GuiCommandType : std::uint32_t {
     setWindowTitle = 4,
     drawText = 5,
     fillRect = 6,
-    strokeRect = 7
+    strokeRect = 7,
+    hideWindow = 8,
+    clearWindow = 9
 };
 
 struct GuiCommand {
@@ -40,7 +42,8 @@ enum class GuiInputType : std::uint32_t {
     mouseMove = 3,
     leftClick = 4,
     rightClick = 5,
-    wheel = 6
+    wheel = 6,
+    character = 7
 };
 
 struct GuiInput {

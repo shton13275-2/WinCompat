@@ -1,6 +1,7 @@
 #include "wincompat/runtime/GuestProcessRuntime64.hpp"
 
 #include "wincompat/pe/PEImage.hpp"
+#include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 #include "wincompat/runtime/GuestTlsStorage64.hpp"
 
 #include <algorithm>
@@ -16,7 +17,8 @@ GuestProcessRuntime64::GuestProcessRuntime64(
     const GuestProcessRuntimeOptions64& options)
     : options_(options), memory_(&memory), fileSystem_(&fileSystem),
       environment_(options.processId, options.primaryThreadId),
-      moduleManager_(memory, fileSystem, registry_) {
+      moduleManager_(memory, fileSystem, registry_),
+      memoryManager_(memory) {
     options_.bootstrap.processId = options.processId;
     options_.bootstrap.threadId = options.primaryThreadId;
 }
@@ -43,7 +45,7 @@ bool GuestProcessRuntime64::initialize() {
     }
     const auto installed = registerCoreWin32Apis64(
         registry_, dispatcher_, *memory_, environment_,
-        options_.coreThunkBase);
+        options_.coreThunkBase, static_cast<std::size_t>(-1), &memoryManager_);
     if (!installed.success) {
         return fail("Core x64 Win32 API installation failed: " + installed.error);
     }
@@ -60,9 +62,22 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += moduleApis.apiCount;
     moduleThunksMapped_ = true;
+    const auto memoryApis = registerMemoryWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_, memoryManager_,
+        options_.memoryThunkBase);
+    if (!memoryApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 memory API installation failed: " + memoryApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += memoryApis.apiCount;
+    memoryThunksMapped_ = true;
+    guiExecutionContext_.codeRegions = &codeRegions_;
+    guiExecutionContext_.exitAddress = &bootstrap_.exitAddress;
     const auto guiApis = registerGuiWin32Apis64(
         registry_, dispatcher_, *memory_, environment_, guiBridge_,
-        options_.guiThunkBase);
+        options_.guiThunkBase, &guiExecutionContext_);
     if (!guiApis.success) {
         std::string cleanupError;
         static_cast<void>(releaseApiSurface(cleanupError));
@@ -95,6 +110,14 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
     if (!bootstrap_.valid) {
         result.error = bootstrap_.error.empty()
             ? "Could not bootstrap the PE32+ process image" : bootstrap_.error;
+        fail(result.error);
+        return result;
+    }
+
+    const auto processHeap = memoryManager_.processHeapHandle();
+    if (processHeap == 0U || !memory_->write64(
+            bootstrap_.pebBase + kGuestPeb64ProcessHeapOffset, processHeap)) {
+        result.error = "Could not publish the x64 process heap in the PEB";
         fail(result.error);
         return result;
     }
@@ -328,12 +351,15 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
                       threadThunksMapped_) ||
         !releaseRange(options_.guiThunkBase, kGuiWin32Api64Count,
                       guiThunksMapped_) ||
+        !releaseRange(options_.memoryThunkBase, kMemoryWin32Api64Count,
+                      memoryThunksMapped_) ||
         !releaseRange(options_.moduleThunkBase, kModuleWin32Api64Count,
                       moduleThunksMapped_) ||
         !releaseRange(options_.coreThunkBase, kCoreWin32Api64Count,
                       coreThunksMapped_)) {
         return false;
     }
+    if (!memoryManager_.release(error)) return false;
     if (!user32RegistryReleased_) {
         if (registry_.hasModule("user32.dll") &&
             !registry_.unregisterModule("user32.dll")) {
@@ -341,6 +367,14 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
             return false;
         }
         user32RegistryReleased_ = true;
+    }
+    if (!gdi32RegistryReleased_) {
+        if (registry_.hasModule("gdi32.dll") &&
+            !registry_.unregisterModule("gdi32.dll")) {
+            error = "Could not unregister the process gdi32 API namespace";
+            return false;
+        }
+        gdi32RegistryReleased_ = true;
     }
     if (!kernel32RegistryReleased_) {
         if (registry_.hasModule("kernel32.dll") &&
