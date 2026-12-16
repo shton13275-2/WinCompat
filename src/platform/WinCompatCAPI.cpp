@@ -57,7 +57,7 @@ extern "C" int wc_runtime_load_executable(
     size_t image_size,
     const char* guest_path) {
     if (runtime == nullptr || image_bytes == nullptr || image_size == 0U ||
-        guest_path == nullptr || guest_path[0] == '\0') {
+        guest_path == nullptr || guest_path[0] == 0) {
         return WC_RUNTIME_ERROR;
     }
     try {
