@@ -151,6 +151,25 @@ int main() {
     ok &= expect(memory.map(callbackAddress, callbackSize, {true, true, true}) &&
                      memory.writeBytes(callbackAddress, callbackCode),
                  "maps an executable test WndProc");
+
+    // Isolate the guest callback from DispatchMessageW: verify that the CPU
+    // executes its RIP-relative store and returns through the callback stack.
+    cpu::CpuState64 isolatedCallback{};
+    isolatedCallback.rip = callbackAddress;
+    isolatedCallback.registers[cpu::registerIndex(cpu::Register64::rdx)] = 0x12345678U;
+    isolatedCallback.registers[cpu::registerIndex(cpu::Register64::rsp)] = kStack;
+    ok &= expect(memory.write64(kStack, kReturnAddress),
+                 "prepares the isolated callback return address");
+    const auto isolatedExecution = cpu::run64FromMemory(
+        memory, callbackAddress, callbackSize, isolatedCallback);
+    std::uint64_t isolatedValue = 0U;
+    const bool isolatedWrite = memory.read64(callbackResult, isolatedValue);
+    ok &= expect(isolatedExecution.reason == cpu::StopReason64::externalReturn &&
+                     isolatedExecution.state.rip == kReturnAddress &&
+                     isolatedWrite && isolatedValue == 0x12345678U,
+                 "executes the WndProc instruction sequence directly in the x64 CPU");
+    ok &= expect(memory.write64(callbackResult, 0U),
+                 "clears the isolated callback result before GUI dispatch");
     std::vector<runtime::GuestCodeRegion64> callbackRegions{
         {callbackAddress, callbackSize}};
     const std::uint64_t callbackExit = kReturnAddress;
