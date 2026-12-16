@@ -115,7 +115,7 @@ extern "C" int wc_runtime_add_file(
     const uint8_t* file_bytes,
     size_t file_size,
     const char* guest_path) {
-    if (runtime == nullptr || guest_path == nullptr || guest_path[0] == '\\0' ||
+    if (runtime == nullptr || guest_path == nullptr || guest_path[0] == '\0' ||
         (file_bytes == nullptr && file_size != 0U) ||
         file_size > std::numeric_limits<std::uint32_t>::max()) {
         return WC_RUNTIME_ERROR;
