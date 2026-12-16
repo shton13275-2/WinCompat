@@ -83,12 +83,13 @@ int main() {
                      writeWide(memory, title, "GUI smoke test") &&
                      writeWide(memory, updatedTitle, "Updated title") &&
                      write32(memory, classStruct, 80U) &&
+                     memory.write64(classStruct + 8U, kReturnAddress) &&
                      memory.write64(classStruct + 64U, className),
                  "writes a minimal WNDCLASSEXW and UTF-16 strings");
     const auto registered = invoke(0U, {classStruct, 0U, 0U, 0U});
     ok &= expect(registered.first.success &&
                      registered.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
-                 "RegisterClassExW records the guest window class");
+                 "RegisterClassExW records the guest window class and executable WndProc");
 
     const auto created = invoke(1U, {0U, className, title, 0x00CF0000U},
                                 {10U, 20U, 480U, 320U});
