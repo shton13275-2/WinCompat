@@ -3,10 +3,41 @@
 
 namespace {
 constexpr wchar_t kClassName[] = L"WinCompatGuiSmokeWindow";
-constexpr wchar_t kWindowTitle[] = L"WinCompat GUI Smoke Test";
+constexpr wchar_t kWindowTitle[] = L"WinCompat GUI Input Smoke Test";
 constexpr wchar_t kInitialText[] = L"WinCompat GUI drawing is alive";
-constexpr wchar_t kClickedText[] = L"Mouse click received!";
+
 bool g_clicked = false;
+bool g_inputFocused = false;
+wchar_t g_input[64] = {};
+unsigned int g_inputLength = 0U;
+unsigned int g_rightClicks = 0U;
+int g_rightX = 0;
+int g_rightY = 0;
+int g_wheelDelta = 0;
+int g_scrollSteps = 0;
+
+int appendNumber(wchar_t* output, int value) {
+    wchar_t reversed[16]{};
+    int count = 0;
+    unsigned int magnitude = value < 0
+        ? static_cast<unsigned int>(-static_cast<long long>(value))
+        : static_cast<unsigned int>(value);
+    do {
+        reversed[count++] = static_cast<wchar_t>(L'0' + magnitude % 10U);
+        magnitude /= 10U;
+    } while (magnitude != 0U && count < 15);
+    int written = 0;
+    if (value < 0) output[written++] = L'-';
+    while (count > 0) output[written++] = reversed[--count];
+    output[written] = L'\0';
+    return written;
+}
+
+void drawText(HDC dc, int x, int y, const wchar_t* text) {
+    int length = 0;
+    while (text[length] != L'\0') ++length;
+    TextOutW(dc, x, y, text, length);
+}
 
 LRESULT CALLBACK windowProcedure(HWND window, UINT message,
                                  WPARAM wParam, LPARAM lParam) {
@@ -15,21 +46,82 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
         if (dc != nullptr) {
-            const wchar_t* text = g_clicked ? kClickedText : kInitialText;
-            const int length = g_clicked
-                ? static_cast<int>(sizeof(kClickedText) / sizeof(wchar_t) - 1)
-                : static_cast<int>(sizeof(kInitialText) / sizeof(wchar_t) - 1);
-            TextOutW(dc, 20, 20, text, length);
-            Rectangle(dc, 20, 60, 260, 150);
-            TextOutW(dc, 36, 82, L"Tap inside the window", 21);
+            drawText(dc, 20, 16, kInitialText);
+            Rectangle(dc, 20, 48, 430, 104);
+            drawText(dc, 30, 56, L"Text input (tap here, then type):");
+            drawText(dc, 30, 78, g_inputLength == 0U ? L"(empty)" : g_input);
+
+            drawText(dc, 20, 122, L"Left click anywhere: ");
+            drawText(dc, 190, 122, g_clicked ? L"received" : L"waiting");
+            drawText(dc, 20, 150, L"Two-finger tap = right click");
+            wchar_t rightLine[] = L"Right clicks: 0  Last position: 0, 0";
+            int n = appendNumber(rightLine + 14, static_cast<int>(g_rightClicks));
+            rightLine[14 + n] = L' ';
+            rightLine[15 + n] = L' ';
+            n = appendNumber(rightLine + 31 + n, g_rightX);
+            rightLine[31 + n] = L',';
+            rightLine[32 + n] = L' ';
+            appendNumber(rightLine + 33 + n, g_rightY);
+            drawText(dc, 20, 178, rightLine);
+
+            drawText(dc, 20, 208, L"Two-finger vertical swipe = scroll");
+            wchar_t wheelLine[] = L"Wheel delta: 0   Scroll steps: 0";
+            n = appendNumber(wheelLine + 13, g_wheelDelta);
+            wheelLine[13 + n] = L' ';
+            wheelLine[14 + n] = L' ';
+            wheelLine[15 + n] = L' ';
+            wheelLine[16 + n] = L'S';
+            wheelLine[17 + n] = L'c';
+            wheelLine[18 + n] = L'r';
+            wheelLine[19 + n] = L'o';
+            wheelLine[20 + n] = L'l';
+            wheelLine[21 + n] = L'l';
+            wheelLine[22 + n] = L' ';
+            wheelLine[23 + n] = L's';
+            wheelLine[24 + n] = L't';
+            wheelLine[25 + n] = L'e';
+            wheelLine[26 + n] = L'p';
+            wheelLine[27 + n] = L's';
+            wheelLine[28 + n] = L':';
+            wheelLine[29 + n] = L' ';
+            appendNumber(wheelLine + 30 + n, g_scrollSteps);
+            drawText(dc, 20, 236, wheelLine);
+            drawText(dc, 20, 278, L"Tap the input box to focus. Backspace deletes.");
             EndPaint(window, &paint);
         }
         return 0;
     }
     case WM_LBUTTONDOWN:
-        g_clicked = !g_clicked;
+        g_clicked = true;
+        g_inputFocused = (LOWORD(lParam) >= 20U && LOWORD(lParam) <= 430U &&
+                          HIWORD(lParam) >= 48U && HIWORD(lParam) <= 104U);
         InvalidateRect(window, nullptr, FALSE);
         return 0;
+    case WM_CHAR:
+        if (g_inputFocused) {
+            if (wParam == 8U) {
+                if (g_inputLength > 0U) g_input[--g_inputLength] = L'\0';
+            } else if (wParam >= 32U && wParam <= 0xffffU &&
+                       g_inputLength + 1U < sizeof(g_input) / sizeof(g_input[0])) {
+                g_input[g_inputLength++] = static_cast<wchar_t>(wParam);
+                g_input[g_inputLength] = L'\0';
+            }
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case WM_RBUTTONDOWN:
+        ++g_rightClicks;
+        g_rightX = static_cast<short>(LOWORD(lParam));
+        g_rightY = static_cast<short>(HIWORD(lParam));
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    case WM_MOUSEWHEEL: {
+        const int delta = static_cast<short>(HIWORD(wParam));
+        g_wheelDelta += delta;
+        g_scrollSteps += delta / WHEEL_DELTA;
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    }
     case WM_CLOSE:
         DestroyWindow(window);
         return 0;
@@ -51,7 +143,7 @@ extern "C" void entry() {
 
     HWND window = CreateWindowExW(
         0U, kClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
-        40, 40, 520, 340, nullptr, nullptr, nullptr, nullptr);
+        40, 40, 500, 390, nullptr, nullptr, nullptr, nullptr);
     if (window == nullptr) return;
 
     ShowWindow(window, SW_SHOW);
