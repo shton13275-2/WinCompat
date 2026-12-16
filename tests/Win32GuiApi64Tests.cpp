@@ -41,7 +41,9 @@ bool writeWide(cpu::Memory64& memory, std::uint64_t address, const std::string& 
 }
 
 int main() {
-    cpu::Memory64 memory(0x10000U);
+    // Leave room for the 64 KiB guest WndProc callback stack in addition
+    // to the test image, API thunks, and message buffers.
+    cpu::Memory64 memory(0x20000U);
     platform::GuiBridge bridge;
     runtime::ApiRegistry registry;
     runtime::GuestApiDispatcher64 dispatcher;
