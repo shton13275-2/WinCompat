@@ -181,9 +181,9 @@ int main() {
             received.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U;
         if (!gotMessage) return false;
         const auto dispatched = invoke(7U, {messageBuffer, 0U, 0U, 0U});
-        std::uint32_t actualMessage = 0U;
+        std::uint64_t actualMessage = 0U;
         return dispatched.first.success &&
-            memory.read32(callbackResult, actualMessage) &&
+            memory.read64(callbackResult, actualMessage) &&
             actualMessage == expectedMessage;
     };
     // Drain the deterministic create/show/size/paint messages first.
