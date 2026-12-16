@@ -46,7 +46,7 @@ final class RuntimeController: ObservableObject {
                 }
             }
 
-            guard loadResult == Int32(WC_RUNTIME_OK) else {
+            guard loadResult == WC_RUNTIME_OK.rawValue else {
                 let message = String(cString: wc_runtime_last_error(newRuntime))
                 wc_runtime_destroy(newRuntime)
                 status = "EXE読み込みエラー: " + message
@@ -68,9 +68,9 @@ final class RuntimeController: ObservableObject {
         var exitCode: UInt64 = 0
         let result = wc_runtime_run_quantum(runtime, 10_000, &exitCode)
 
-        if result == Int32(WC_RUNTIME_YIELDED) {
+        if result == WC_RUNTIME_YIELDED.rawValue {
             status = "実行中（次の実行単位を待ってる）"
-        } else if result == Int32(WC_RUNTIME_COMPLETED) {
+        } else if result == WC_RUNTIME_COMPLETED.rawValue {
             canRun = false
             isCompleted = true
             status = "実行完了。終了コード: \(exitCode)"
