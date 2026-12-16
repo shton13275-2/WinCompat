@@ -52,6 +52,7 @@ struct GuestWindowHost: View {
     var onInput: (UInt32, UInt64, Int32, Int32) -> Void
     @State private var cursor = CGPoint(x: 180, y: 150)
     @State private var wheelRemainder: CGFloat = 0
+    @State private var inputTrace = "入力待機中"
 
     var body: some View {
         GeometryReader { geometry in
@@ -86,12 +87,15 @@ struct GuestWindowHost: View {
                         handlePan(point, state: state, size: geometry.size)
                     },
                     onLeftTap: { _ in
+                        inputTrace = "1本指タップ検出"
                         send(type: 4, at: cursor, size: geometry.size)
                     },
                     onRightTap: { _ in
+                        inputTrace = "2本指タップ検出"
                         send(type: 5, at: cursor, size: geometry.size)
                     },
                     onWheel: { _, delta in
+                        inputTrace = "2本指スクロール検出: \(Int(delta))"
                         guard let window = windowAt(cursor, size: geometry.size) else {
                             wheelRemainder = 0
                             return
@@ -112,6 +116,16 @@ struct GuestWindowHost: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Text(inputTrace)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(8)
+                    .allowsHitTesting(false)
             }
             .clipped()
             .onAppear {
@@ -140,7 +154,10 @@ struct GuestWindowHost: View {
                                        height: candidate.height * scale +
                                         GuestWindowLayout.titleBarHeight))
                 .contains(point)
-        }) else { return }
+        }) else {
+            if type != 3 { inputTrace = "type \(type): ウィンドウ外" }
+            return
+        }
 
         let windowOrigin = origin(of: window, size: size)
         let scale = displayScale(for: window, within: size)
@@ -155,12 +172,18 @@ struct GuestWindowHost: View {
         }
         // The simulated title bar belongs to the iOS window host. Only the
         // close affordance sends a guest event; it is not guest client area.
-        if point.y < windowOrigin.y + GuestWindowLayout.titleBarHeight { return }
+        if point.y < windowOrigin.y + GuestWindowLayout.titleBarHeight {
+            if type != 3 { inputTrace = "type \(type): タイトルバー上" }
+            return
+        }
 
         let clientX = Int32((point.x - windowOrigin.x) / scale)
         let clientY = Int32(
             (point.y - windowOrigin.y - GuestWindowLayout.titleBarHeight) / scale
         )
+        if type != 3 {
+            inputTrace = "送信 type=\(type) x=\(clientX) y=\(type == 6 ? Int32(wheelDelta) : clientY)"
+        }
         onInput(type, window.id, clientX, type == 6 ? Int32(wheelDelta) : clientY)
     }
 
