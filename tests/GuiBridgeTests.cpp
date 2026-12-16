@@ -70,6 +70,11 @@ int main() {
 
     const GuiInput tap{GuiInputType::tap, 7U, 12, 34};
     ok &= expect(bridge.postInput(tap), "posts legacy native tap input");
+    ok &= expect(bridge.peekInput(input) &&
+                     input.type == GuiInputType::tap &&
+                     input.windowId == 7U && input.x == 12 && input.y == 34 &&
+                     bridge.peekInput(input) && input.type == GuiInputType::tap,
+                 "peeks native input without consuming or reordering it");
     ok &= expect(bridge.pollInput(input) &&
                      input.type == GuiInputType::tap &&
                      input.windowId == 7U && input.x == 12 && input.y == 34,
