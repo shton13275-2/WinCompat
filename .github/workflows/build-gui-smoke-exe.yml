@@ -1,4 +1,5 @@
 name: Build WinCompat GUI Smoke EXE
+# Rebuilds the interactive text/mouse/wheel input smoke test.
 
 on:
   push:
