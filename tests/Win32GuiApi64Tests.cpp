@@ -190,13 +190,11 @@ int main() {
         const auto dispatched = invoke(7U, {messageBuffer, 0U, 0U, 0U});
         std::uint64_t actualMessage = 0U;
         const bool readCallback = memory.read64(callbackResult, actualMessage);
-        std::uint32_t queuedMessage = 0U;
-        static_cast<void>(read32(memory, messageBuffer + 8U, queuedMessage));
         if (!dispatched.first.success || !readCallback ||
             actualMessage != expectedMessage) {
             std::cerr << "DispatchMessageW diagnostic: success="
                       << dispatched.first.success << " error=" << dispatched.first.error
-                      << " queued=" << queuedMessage << " callback=" << actualMessage
+                      << " callback=" << actualMessage
                       << " expected=" << expectedMessage << '\\n';
         }
         return dispatched.first.success && readCallback &&
