@@ -88,6 +88,8 @@ final class RuntimeController: ObservableObject {
         }
         canRun = false
         isCompleted = false
+        selectedFileName = nil
+        status = "停止してランタイムを解放したよ"
     }
 }
 
