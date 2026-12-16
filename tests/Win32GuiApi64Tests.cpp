@@ -166,5 +166,19 @@ int main() {
                      platform::GuiInput{platform::GuiInputType::leftClick, 1U, 0, 0},
                      0U, translated) && translated.count == 0U,
                  "rejects messages without a valid HWND");
+
+    ok &= expect(bridge.postInput(platform::GuiInput{
+                     platform::GuiInputType::leftClick, 7U, 21, 43}) &&
+                     runtime::pollWin32GuiMessage64(bridge, translated) &&
+                     translated.count == 2U &&
+                     translated.messages[0U].hwnd == 0x5743000000000007ULL &&
+                     translated.messages[0U].message == 0x0201U &&
+                     translated.messages[1U].message == 0x0202U,
+                 "drains native input and resolves its guest HWND into Win32 messages");
+    ok &= expect(bridge.postInput(platform::GuiInput{
+                     platform::GuiInputType::wheel, 0U, 0, -120}) &&
+                     !runtime::pollWin32GuiMessage64(bridge, translated) &&
+                     translated.count == 0U,
+                 "drops native input without a guest window identifier");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
