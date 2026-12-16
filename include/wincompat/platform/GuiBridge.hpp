@@ -63,6 +63,7 @@ public:
     [[nodiscard]] bool publish(GuiCommand command);
     [[nodiscard]] bool poll(GuiCommand& command);
     [[nodiscard]] bool postInput(const GuiInput& input);
+    [[nodiscard]] bool peekInput(GuiInput& input);
     [[nodiscard]] bool pollInput(GuiInput& input);
     void clear() noexcept;
 
