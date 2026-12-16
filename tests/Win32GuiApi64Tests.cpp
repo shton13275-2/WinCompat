@@ -86,6 +86,14 @@ int main() {
                      memory.write64(classStruct + 8U, kReturnAddress) &&
                      memory.write64(classStruct + 64U, className),
                  "writes a minimal WNDCLASSEXW and UTF-16 strings");
+    ok &= expect(memory.write64(classStruct + 8U, 0U),
+                 "clears WndProc to exercise invalid registration");
+    const auto rejectedClass = invoke(0U, {classStruct, 0U, 0U, 0U});
+    ok &= expect(rejectedClass.first.success &&
+                     rejectedClass.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "RegisterClassExW rejects a missing WndProc");
+    ok &= expect(memory.write64(classStruct + 8U, kReturnAddress),
+                 "restores an executable guest WndProc");
     const auto registered = invoke(0U, {classStruct, 0U, 0U, 0U});
     ok &= expect(registered.first.success &&
                      registered.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
