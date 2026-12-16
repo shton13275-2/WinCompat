@@ -351,6 +351,7 @@ ApiRegistry& GuestProcessRuntime64::apiRegistry() noexcept { return registry_; }
 GuestApiDispatcher64& GuestProcessRuntime64::dispatcher() noexcept { return dispatcher_; }
 Win32ApiEnvironment64& GuestProcessRuntime64::environment() noexcept { return environment_; }
 GuestModuleManager64& GuestProcessRuntime64::moduleManager() noexcept { return moduleManager_; }
+platform::GuiBridge& GuestProcessRuntime64::guiBridge() noexcept { return guiBridge_; }
 const GuestProcessBootstrapResult64& GuestProcessRuntime64::bootstrap() const noexcept {
     return bootstrap_;
 }
