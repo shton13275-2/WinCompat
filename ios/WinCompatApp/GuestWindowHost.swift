@@ -33,6 +33,11 @@ struct GuestWindowSnapshot: Identifiable {
 
 enum GuestDrawCommand {
     case text(String, x: CGFloat, y: CGFloat)
+    case fillRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat,
+                  red: Double, green: Double, blue: Double, alpha: Double)
+    case strokeRect(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat,
+                    red: Double, green: Double, blue: Double, alpha: Double,
+                    lineWidth: CGFloat)
 }
 
 struct GuestWindowHost: View {
@@ -152,6 +157,21 @@ private struct GuestWindowCanvas: View {
                             .foregroundColor(.primary),
                         at: CGPoint(x: x, y: y),
                         anchor: .topLeading
+                    )
+                case let .fillRect(x, y, width, height, red, green, blue, alpha):
+                    let rect = CGRect(x: x, y: y, width: width, height: height)
+                    context.fill(
+                        Path(rect),
+                        with: .color(Color(.sRGB, red: red, green: green,
+                                           blue: blue, opacity: alpha))
+                    )
+                case let .strokeRect(x, y, width, height, red, green, blue, alpha, lineWidth):
+                    let rect = CGRect(x: x, y: y, width: width, height: height)
+                    context.stroke(
+                        Path(rect),
+                        with: .color(Color(.sRGB, red: red, green: green,
+                                           blue: blue, opacity: alpha)),
+                        lineWidth: lineWidth
                     )
                 }
             }
