@@ -184,7 +184,7 @@ int main() {
             std::cerr << "GetMessageW diagnostic: success=" << received.first.success
                       << " yielded=" << received.first.yielded
                       << " rax=" << receivedValue
-                      << " error=" << received.first.error << '\\n';
+                      << " error=" << received.first.error << '\n';
             return false;
         }
         const auto dispatched = invoke(7U, {messageBuffer, 0U, 0U, 0U});
@@ -195,7 +195,7 @@ int main() {
             std::cerr << "DispatchMessageW diagnostic: success="
                       << dispatched.first.success << " error=" << dispatched.first.error
                       << " callback=" << actualMessage
-                      << " expected=" << expectedMessage << '\\n';
+                      << " expected=" << expectedMessage << '\n';
         }
         return dispatched.first.success && readCallback &&
             actualMessage == expectedMessage;
