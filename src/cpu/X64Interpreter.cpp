@@ -491,9 +491,8 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                "STOS requires guest memory");
             const auto accumulator =
                 state.registers[registerIndex(Register64::rax)];
-            const auto step = (state.rflags & flags64::direction) != 0U
-                ? -static_cast<std::int64_t>(width)
-                : static_cast<std::int64_t>(width);
+            const bool decrement =
+                (state.rflags & flags64::direction) != 0U;
             auto destination = state.registers[registerIndex(Register64::rdi)];
             std::array<std::uint8_t, 8U> value{};
             for (std::size_t index = 0U; index < width; ++index)
@@ -504,8 +503,9 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                         std::span<const std::uint8_t>(value.data(), width)))
                     return failure(state, StopReason64::memoryFault, executed,
                                    "STOS destination is unmapped or not writable");
-                destination = static_cast<std::uint64_t>(
-                    static_cast<std::int64_t>(destination) + step);
+                destination = decrement
+                    ? destination - static_cast<std::uint64_t>(width)
+                    : destination + static_cast<std::uint64_t>(width);
                 state.registers[registerIndex(Register64::rdi)] = destination;
                 if (repeat)
                     state.registers[registerIndex(Register64::rcx)] =
