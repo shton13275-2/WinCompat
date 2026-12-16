@@ -199,6 +199,33 @@ final class RuntimeController: ObservableObject {
                         .text(text, x: CGFloat(command.x), y: CGFloat(command.y))
                     )
                 }
+            case 6: // fillRect
+                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
+                    guestWindows[index].drawCommands.append(
+                        .fillRect(
+                            x: CGFloat(command.x), y: CGFloat(command.y),
+                            width: CGFloat(command.width), height: CGFloat(command.height),
+                            red: Double(command.red) / 255,
+                            green: Double(command.green) / 255,
+                            blue: Double(command.blue) / 255,
+                            alpha: Double(command.alpha) / 255
+                        )
+                    )
+                }
+            case 7: // strokeRect
+                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
+                    guestWindows[index].drawCommands.append(
+                        .strokeRect(
+                            x: CGFloat(command.x), y: CGFloat(command.y),
+                            width: CGFloat(command.width), height: CGFloat(command.height),
+                            red: Double(command.red) / 255,
+                            green: Double(command.green) / 255,
+                            blue: Double(command.blue) / 255,
+                            alpha: Double(command.alpha) / 255,
+                            lineWidth: CGFloat(max(1, command.line_width))
+                        )
+                    )
+                }
             default:
                 status = "未対応のGUIコマンドを受信したよ: \\(command.type)"
             }
