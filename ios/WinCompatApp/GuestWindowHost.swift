@@ -98,26 +98,34 @@ struct GuestWindowHost: View {
         size: CGSize,
         wheelDelta: CGFloat = 0
     ) {
-        // Hit-test the visible guest window under the virtual cursor.
-        for window in windows.reversed() where window.isVisible {
+        // Resolve the topmost visible guest window without mutating the array
+        // while it is being traversed.
+        guard let window = windows.reversed().first(where: { candidate in
+            guard candidate.isVisible else { return false }
             let origin = CGPoint(
-                x: size.width / 2 + window.offsetX - window.width / 2,
-                y: size.height / 2 + window.offsetY - window.height / 2
+                x: size.width / 2 + candidate.offsetX - candidate.width / 2,
+                y: size.height / 2 + candidate.offsetY - candidate.height / 2
             )
-            let frame = CGRect(origin: origin, size: CGSize(width: window.width, height: window.height))
-            guard frame.contains(point) else { continue }
-            if type == 4 &&
-                point.y >= origin.y && point.y <= origin.y + 36 &&
-                point.x >= origin.x + window.width - 38 {
-                onInput(2, window.id, 0, 0)
-                windows.removeAll { $0.id == window.id }
-                return
-            }
-            let clientX = Int32(point.x - origin.x)
-            let clientY = Int32(point.y - origin.y - 36)
-            onInput(type, window.id, clientX, type == 6 ? Int32(wheelDelta) : clientY)
+            return CGRect(origin: origin,
+                          size: CGSize(width: candidate.width, height: candidate.height))
+                .contains(point)
+        }) else { return }
+
+        let origin = CGPoint(
+            x: size.width / 2 + window.offsetX - window.width / 2,
+            y: size.height / 2 + window.offsetY - window.height / 2
+        )
+        if type == 4 &&
+            point.y >= origin.y && point.y <= origin.y + 36 &&
+            point.x >= origin.x + window.width - 38 {
+            onInput(2, window.id, 0, 0)
+            windows.removeAll { $0.id == window.id }
             return
         }
+
+        let clientX = Int32(point.x - origin.x)
+        let clientY = Int32(point.y - origin.y - 36)
+        onInput(type, window.id, clientX, type == 6 ? Int32(wheelDelta) : clientY)
     }
 }
 
