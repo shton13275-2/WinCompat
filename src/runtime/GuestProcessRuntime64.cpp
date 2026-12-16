@@ -334,7 +334,15 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
                       coreThunksMapped_)) {
         return false;
     }
-    if (!user32RegistryReleased_) {\n        if (registry_.hasModule("user32.dll") &&\n            !registry_.unregisterModule("user32.dll")) {\n            error = "Could not unregister the process user32 API namespace";\n            return false;\n        }\n        user32RegistryReleased_ = true;\n    }\n    if (!kernel32RegistryReleased_) {
+    if (!user32RegistryReleased_) {
+        if (registry_.hasModule("user32.dll") &&
+            !registry_.unregisterModule("user32.dll")) {
+            error = "Could not unregister the process user32 API namespace";
+            return false;
+        }
+        user32RegistryReleased_ = true;
+    }
+    if (!kernel32RegistryReleased_) {
         if (registry_.hasModule("kernel32.dll") &&
             !registry_.unregisterModule("kernel32.dll")) {
             error = "Could not unregister the process kernel32 API namespace";
