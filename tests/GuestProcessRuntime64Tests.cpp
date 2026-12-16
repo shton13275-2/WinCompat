@@ -245,7 +245,8 @@ int main() {
                      }),
                  "registers the dependency DLL notification observer");
     ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count +
-                     runtime::kModuleWin32Api64Count,
+                     runtime::kModuleWin32Api64Count +
+                     runtime::kGuiWin32Api64Count,
                  "reports the installed core and module x64 API counts");
     {
         cpu::Memory64 apiOnlyMemory(0x10000U);
@@ -349,8 +350,8 @@ int main() {
                  "loads the EXE and runs dependency-first DLL process-attach entry points");
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kModuleWin32Api64Count +
-                     runtime::kThreadWin32Api64Count,
-                 "installs thread APIs after scheduler setup while retaining the module API surface");
+                     runtime::kGuiWin32Api64Count + runtime::kThreadWin32Api64Count,
+                 "installs thread APIs after scheduler setup while retaining module and GUI API surfaces");
     pe::ImportedSymbol importedModuleFileName{};
     importedModuleFileName.name = "GetModuleFileNameW";
     const auto moduleFileName = process.apiRegistry().resolve(

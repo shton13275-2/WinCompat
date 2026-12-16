@@ -60,6 +60,17 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += moduleApis.apiCount;
     moduleThunksMapped_ = true;
+    const auto guiApis = registerGuiWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_, guiBridge_,
+        options_.guiThunkBase);
+    if (!guiApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 GUI API installation failed: " + guiApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += guiApis.apiCount;
+    guiThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::initialized;
     return true;
 }
@@ -315,11 +326,21 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
     };
     if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
                       threadThunksMapped_) ||
+        !releaseRange(options_.guiThunkBase, kGuiWin32Api64Count,
+                      guiThunksMapped_) ||
         !releaseRange(options_.moduleThunkBase, kModuleWin32Api64Count,
                       moduleThunksMapped_) ||
         !releaseRange(options_.coreThunkBase, kCoreWin32Api64Count,
                       coreThunksMapped_)) {
         return false;
+    }
+    if (!user32RegistryReleased_) {
+        if (registry_.hasModule("user32.dll") &&
+            !registry_.unregisterModule("user32.dll")) {
+            error = "Could not unregister the process user32 API namespace";
+            return false;
+        }
+        user32RegistryReleased_ = true;
     }
     if (!kernel32RegistryReleased_) {
         if (registry_.hasModule("kernel32.dll") &&

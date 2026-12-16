@@ -35,8 +35,12 @@ struct GuiCommand {
 };
 
 enum class GuiInputType : std::uint32_t {
-    tap = 1,
-    close = 2
+    tap = 1,       // legacy left-click event
+    close = 2,
+    mouseMove = 3,
+    leftClick = 4,
+    rightClick = 5,
+    wheel = 6
 };
 
 struct GuiInput {

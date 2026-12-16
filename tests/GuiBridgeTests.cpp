@@ -69,11 +69,25 @@ int main() {
                  "preserves rectangle outline width");
 
     const GuiInput tap{GuiInputType::tap, 7U, 12, 34};
-    ok &= expect(bridge.postInput(tap), "posts native tap input");
+    ok &= expect(bridge.postInput(tap), "posts legacy native tap input");
     ok &= expect(bridge.pollInput(input) &&
                      input.type == GuiInputType::tap &&
                      input.windowId == 7U && input.x == 12 && input.y == 34,
-                 "returns native input to the guest side");
+                 "returns legacy tap input to the guest side");
+
+    const GuiInput mouseMove{GuiInputType::mouseMove, 7U, 20, 30};
+    const GuiInput leftClick{GuiInputType::leftClick, 7U, 20, 30};
+    const GuiInput rightClick{GuiInputType::rightClick, 7U, 20, 30};
+    const GuiInput wheel{GuiInputType::wheel, 7U, 0, -120};
+    ok &= expect(bridge.postInput(mouseMove) && bridge.postInput(leftClick) &&
+                     bridge.postInput(rightClick) && bridge.postInput(wheel),
+                 "queues cursor movement, left/right click, and wheel events");
+    ok &= expect(bridge.pollInput(input) && input.type == GuiInputType::mouseMove &&
+                     bridge.pollInput(input) && input.type == GuiInputType::leftClick &&
+                     bridge.pollInput(input) && input.type == GuiInputType::rightClick &&
+                     bridge.pollInput(input) && input.type == GuiInputType::wheel &&
+                     input.y == -120,
+                 "preserves mouse event order and wheel direction");
 
     for (std::size_t index = 0U; index < GuiBridge::kMaximumQueuedItems; ++index) {
         ok &= expect(bridge.publish(GuiCommand{}), "accepts commands up to queue capacity");

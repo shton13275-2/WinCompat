@@ -243,10 +243,10 @@ extern "C" int wc_runtime_post_gui_input(
     wc_runtime* runtime,
     const wc_gui_input* input) {
     if (runtime == nullptr || input == nullptr ||
-        (input->type != static_cast<std::uint32_t>(
-            wincompat::platform::GuiInputType::tap) &&
-         input->type != static_cast<std::uint32_t>(
-            wincompat::platform::GuiInputType::close))) {
+        (input->type < static_cast<std::uint32_t>(
+            wincompat::platform::GuiInputType::tap) ||
+         input->type > static_cast<std::uint32_t>(
+            wincompat::platform::GuiInputType::wheel))) {
         return WC_RUNTIME_ERROR;
     }
     const wincompat::platform::GuiInput queued{
