@@ -118,6 +118,50 @@ int main() {
         return 1;
     }
     wc_runtime_destroy(runtime);
+
+    {
+        char importError[256]{};
+        auto* importRuntime = wc_runtime_create(importError, sizeof(importError));
+        if (importRuntime == nullptr) {
+            std::cerr << "FAILED: C API import runtime creation: " << importError << '\\n';
+            return 1;
+        }
+        const auto dll = makeSampleDll();
+        if (wc_runtime_add_file(
+                importRuntime, dll.data(), dll.size(), "C:/app/bin/sample.dll") != WC_RUNTIME_OK) {
+            std::cerr << "FAILED: C API guest DLL registration: "
+                      << wc_runtime_last_error(importRuntime) << '\\n';
+            wc_runtime_destroy(importRuntime);
+            return 1;
+        }
+        const auto importingImage = makeImportingExecutable();
+        if (wc_runtime_load_executable(
+                importRuntime, importingImage.data(), importingImage.size(),
+                "C:/app/bin/importer.exe") != WC_RUNTIME_OK) {
+            std::cerr << "FAILED: C API importing EXE load: "
+                      << wc_runtime_last_error(importRuntime) << '\\n';
+            wc_runtime_destroy(importRuntime);
+            return 1;
+        }
+        std::uint64_t importedExitCode = UINT64_MAX;
+        const int importedRun = wc_runtime_run_quantum(
+            importRuntime, 32U, &importedExitCode);
+        if (importedRun != WC_RUNTIME_COMPLETED || importedExitCode != 0U) {
+            std::cerr << "FAILED: C API imported DLL execution: result="
+                      << importedRun << " exitCode=" << importedExitCode
+                      << " error=" << wc_runtime_last_error(importRuntime) << '\\n';
+            wc_runtime_destroy(importRuntime);
+            return 1;
+        }
+        if (wc_runtime_shutdown(importRuntime) != WC_RUNTIME_OK) {
+            std::cerr << "FAILED: C API imported runtime shutdown: "
+                      << wc_runtime_last_error(importRuntime) << '\\n';
+            wc_runtime_destroy(importRuntime);
+            return 1;
+        }
+        wc_runtime_destroy(importRuntime);
+    }
+
     std::cout << "WinCompat C runtime API end-to-end test passed\\n";
     return 0;
 }
