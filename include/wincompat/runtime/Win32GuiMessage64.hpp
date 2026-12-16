@@ -85,4 +85,17 @@ struct Win32GuiMessageBatch64 {
     return false;
 }
 
+[[nodiscard]] inline bool pollWin32GuiMessage64(
+    platform::GuiBridge& bridge,
+    Win32GuiMessageBatch64& output) noexcept {
+    platform::GuiInput input{};
+    if (!bridge.pollInput(input) || input.windowId == 0U ||
+        input.windowId > 0x0000ffffffffffffULL) {
+        output = {};
+        return false;
+    }
+    constexpr std::uint64_t kHwndTag = 0x5743000000000000ULL;
+    return translateGuiInput64(input, kHwndTag | input.windowId, output);
+}
+
 } // namespace wincompat::runtime
