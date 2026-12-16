@@ -33,9 +33,18 @@ int appendNumber(wchar_t* output, int value) {
     return written;
 }
 
+int appendLiteral(wchar_t* output, int offset, const wchar_t* text) {
+    int index = 0;
+    while (text[index] != L'\\0') {
+        output[offset++] = text[index++];
+    }
+    output[offset] = L'\\0';
+    return offset;
+}
+
 void drawText(HDC dc, int x, int y, const wchar_t* text) {
     int length = 0;
-    while (text[length] != L'\0') ++length;
+    while (text[length] != L'\\0') ++length;
     TextOutW(dc, x, y, text, length);
 }
 
@@ -54,37 +63,22 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
             drawText(dc, 20, 122, L"Left click anywhere: ");
             drawText(dc, 190, 122, g_clicked ? L"received" : L"waiting");
             drawText(dc, 20, 150, L"Two-finger tap = right click");
-            wchar_t rightLine[] = L"Right clicks: 0  Last position: 0, 0";
-            int n = appendNumber(rightLine + 14, static_cast<int>(g_rightClicks));
-            rightLine[14 + n] = L' ';
-            rightLine[15 + n] = L' ';
-            n = appendNumber(rightLine + 31 + n, g_rightX);
-            rightLine[31 + n] = L',';
-            rightLine[32 + n] = L' ';
-            appendNumber(rightLine + 33 + n, g_rightY);
+            wchar_t rightLine[96] = {};
+            int rightLength = appendLiteral(rightLine, 0, L"Right clicks: ");
+            rightLength += appendNumber(rightLine + rightLength,
+                                         static_cast<int>(g_rightClicks));
+            rightLength = appendLiteral(rightLine, rightLength, L"  Last: ");
+            rightLength += appendNumber(rightLine + rightLength, g_rightX);
+            rightLength = appendLiteral(rightLine, rightLength, L", ");
+            appendNumber(rightLine + rightLength, g_rightY);
             drawText(dc, 20, 178, rightLine);
 
             drawText(dc, 20, 208, L"Two-finger vertical swipe = scroll");
-            wchar_t wheelLine[] = L"Wheel delta: 0   Scroll steps: 0";
-            n = appendNumber(wheelLine + 13, g_wheelDelta);
-            wheelLine[13 + n] = L' ';
-            wheelLine[14 + n] = L' ';
-            wheelLine[15 + n] = L' ';
-            wheelLine[16 + n] = L'S';
-            wheelLine[17 + n] = L'c';
-            wheelLine[18 + n] = L'r';
-            wheelLine[19 + n] = L'o';
-            wheelLine[20 + n] = L'l';
-            wheelLine[21 + n] = L'l';
-            wheelLine[22 + n] = L' ';
-            wheelLine[23 + n] = L's';
-            wheelLine[24 + n] = L't';
-            wheelLine[25 + n] = L'e';
-            wheelLine[26 + n] = L'p';
-            wheelLine[27 + n] = L's';
-            wheelLine[28 + n] = L':';
-            wheelLine[29 + n] = L' ';
-            appendNumber(wheelLine + 30 + n, g_scrollSteps);
+            wchar_t wheelLine[96] = {};
+            int wheelLength = appendLiteral(wheelLine, 0, L"Wheel delta: ");
+            wheelLength += appendNumber(wheelLine + wheelLength, g_wheelDelta);
+            wheelLength = appendLiteral(wheelLine, wheelLength, L"  Scroll steps: ");
+            appendNumber(wheelLine + wheelLength, g_scrollSteps);
             drawText(dc, 20, 236, wheelLine);
             drawText(dc, 20, 278, L"Tap the input box to focus. Backspace deletes.");
             EndPaint(window, &paint);
