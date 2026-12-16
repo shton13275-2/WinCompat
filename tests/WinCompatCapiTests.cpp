@@ -89,6 +89,16 @@ int main() {
         return 1;
     }
 
+    // A repeated run after completion must preserve the process exit code.
+    exitCode = UINT64_MAX;
+    const int repeatedRunResult = wc_runtime_run_quantum(runtime, 8U, &exitCode);
+    if (repeatedRunResult != WC_RUNTIME_COMPLETED || exitCode != 0U) {
+        std::cerr << "FAILED: C API repeated completion: result="
+                  << repeatedRunResult << " exitCode=" << exitCode << '\\n';
+        wc_runtime_destroy(runtime);
+        return 1;
+    }
+
     if (wc_runtime_shutdown(runtime) != WC_RUNTIME_OK) {
         std::cerr << "FAILED: C API runtime shutdown: "
                   << wc_runtime_last_error(runtime) << '\\n';
