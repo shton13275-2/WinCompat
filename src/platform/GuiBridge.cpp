@@ -23,6 +23,21 @@ bool GuiBridge::poll(GuiCommand& command) {
 
 bool GuiBridge::postInput(const GuiInput& input) {
     std::lock_guard lock(mutex_);
+
+    // Mouse movement is state, not a sequence that applications need to
+    // process exhaustively. Replace a pending move for the same window with
+    // the newest coordinates so pointer movement cannot crowd out clicks,
+    // wheel events, or character input.
+    if (input.type == GuiInputType::mouseMove) {
+        for (auto it = inputs_.rbegin(); it != inputs_.rend(); ++it) {
+            if (it->windowId == input.windowId &&
+                it->type == GuiInputType::mouseMove) {
+                *it = input;
+                return true;
+            }
+        }
+    }
+
     if (inputs_.size() >= kMaximumQueuedItems) {
         return false;
     }
