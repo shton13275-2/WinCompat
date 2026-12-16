@@ -28,7 +28,8 @@ constexpr std::uint64_t kBrushTag = 0x4243000000000000ULL;
 constexpr std::uint64_t kHwndIdMask = 0x0000ffffffffffffULL;
 constexpr std::uint64_t kInvalidWindowFilter =
     std::numeric_limits<std::uint64_t>::max();
-constexpr std::uint64_t kCallbackStackSize = 64U * 1024U;
+// Keep callback stacks bounded so small guest-memory configurations can run WndProc.
+constexpr std::uint64_t kCallbackStackSize = 16U * 1024U;
 constexpr std::uint32_t kErrorInvalidHandle = 6U;
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kErrorNotSupported = 50U;
