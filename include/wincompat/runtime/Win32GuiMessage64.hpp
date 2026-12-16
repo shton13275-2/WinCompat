@@ -9,8 +9,9 @@
 namespace wincompat::runtime {
 
 // Minimal Win32 MSG-compatible payloads produced from native iOS input.
-// Coordinates are client coordinates; the host is responsible for mapping
-// wheel coordinates to screen space if the guest relies on that distinction.
+// Mouse-move and button coordinates are client coordinates. The current
+// native input payload carries wheel delta in y (not a screen-space point), so
+// wheel lParam is zero until the transport carries both values separately.
 struct Win32GuiMessage64 {
     std::uint64_t hwnd{0U};
     std::uint32_t message{0U};
@@ -73,7 +74,7 @@ struct Win32GuiMessageBatch64 {
             hwnd, kWmMouseWheel,
             static_cast<std::uint64_t>(
                 static_cast<std::uint16_t>(input.y)) << 16U,
-            static_cast<std::int64_t>(coordinates)};
+            0};
         output.count = 1U;
         return true;
     case platform::GuiInputType::close:
