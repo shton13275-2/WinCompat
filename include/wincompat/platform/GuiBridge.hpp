@@ -14,7 +14,9 @@ enum class GuiCommandType : std::uint32_t {
     showWindow = 2,
     destroyWindow = 3,
     setWindowTitle = 4,
-    drawText = 5
+    drawText = 5,
+    fillRect = 6,
+    strokeRect = 7
 };
 
 struct GuiCommand {

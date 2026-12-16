@@ -36,6 +36,38 @@ int main() {
                      command.height == 240 && command.text == "WinCompat test",
                  "preserves command fields and FIFO delivery");
 
+    GuiCommand fill{};
+    fill.type = GuiCommandType::fillRect;
+    fill.windowId = 7U;
+    fill.x = 10;
+    fill.y = 20;
+    fill.width = 80;
+    fill.height = 40;
+    fill.red = 24U;
+    fill.green = 128U;
+    fill.blue = 240U;
+    fill.alpha = 200U;
+    ok &= expect(bridge.publish(fill), "publishes a filled rectangle");
+    ok &= expect(bridge.poll(command) &&
+                     command.type == GuiCommandType::fillRect &&
+                     command.windowId == 7U && command.x == 10 &&
+                     command.y == 20 && command.width == 80 &&
+                     command.height == 40 && command.red == 24U &&
+                     command.green == 128U && command.blue == 240U &&
+                     command.alpha == 200U,
+                 "preserves filled rectangle geometry and color");
+
+    GuiCommand stroke{};
+    stroke.type = GuiCommandType::strokeRect;
+    stroke.windowId = 7U;
+    stroke.width = 64;
+    stroke.height = 32;
+    stroke.lineWidth = 3;
+    ok &= expect(bridge.publish(stroke) && bridge.poll(command) &&
+                     command.type == GuiCommandType::strokeRect &&
+                     command.lineWidth == 3,
+                 "preserves rectangle outline width");
+
     const GuiInput tap{GuiInputType::tap, 7U, 12, 34};
     ok &= expect(bridge.postInput(tap), "posts native tap input");
     ok &= expect(bridge.pollInput(input) &&
