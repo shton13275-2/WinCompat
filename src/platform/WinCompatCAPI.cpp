@@ -120,43 +120,52 @@ extern "C" int wc_runtime_add_file(
         file_size > std::numeric_limits<std::uint32_t>::max()) {
         return WC_RUNTIME_ERROR;
     }
-    std::uint32_t error = 0U;
-    if (!ensureGuestParentDirectories(runtime->fileSystem, guest_path, error)) {
-        runtime->lastError = "Could not create guest file directory (Win32 error " +
-            std::to_string(error) + ")";
+    if (runtime->process.state() != wincompat::runtime::GuestProcessRuntimeState64::initialized) {
+        runtime->lastError = "Guest files must be added before loading the executable";
         return WC_RUNTIME_ERROR;
     }
+    try {
+        std::uint32_t error = 0U;
+        if (!ensureGuestParentDirectories(runtime->fileSystem, guest_path, error)) {
+            runtime->lastError = "Could not create guest file directory (Win32 error " +
+                std::to_string(error) + ")";
+            return WC_RUNTIME_ERROR;
+        }
 
-    std::uint32_t handle = wincompat::runtime::kInvalidFileHandle;
-    if (!runtime->fileSystem.createFile(
-            guest_path,
-            wincompat::runtime::kGenericWrite,
-            wincompat::runtime::kFileShareRead,
-            wincompat::runtime::kCreateNew,
-            handle,
-            error)) {
-        runtime->lastError = "Could not create guest file (Win32 error " +
-            std::to_string(error) + ")";
-        return WC_RUNTIME_ERROR;
-    }
+        std::uint32_t handle = wincompat::runtime::kInvalidFileHandle;
+        if (!runtime->fileSystem.createFile(
+                guest_path,
+                wincompat::runtime::kGenericWrite,
+                wincompat::runtime::kFileShareRead,
+                wincompat::runtime::kCreateNew,
+                handle,
+                error)) {
+            runtime->lastError = "Could not create guest file (Win32 error " +
+                std::to_string(error) + ")";
+            return WC_RUNTIME_ERROR;
+        }
 
-    std::uint32_t bytesWritten = 0U;
-    const auto bytes = std::span<const std::uint8_t>(file_bytes, file_size);
-    const bool writeSucceeded = runtime->fileSystem.writeFile(
-        handle, bytes, bytesWritten, error) &&
-        bytesWritten == file_size;
-    std::uint32_t closeError = 0U;
-    const bool closeSucceeded = runtime->fileSystem.closeHandle(handle, closeError);
-    if (!writeSucceeded || !closeSucceeded) {
-        std::uint32_t ignoredError = 0U;
-        static_cast<void>(runtime->fileSystem.deleteFile(guest_path, ignoredError));
-        const auto failure = !writeSucceeded ? error : closeError;
-        runtime->lastError = "Could not write guest file (Win32 error " +
-            std::to_string(failure) + ")";
+        std::uint32_t bytesWritten = 0U;
+        const auto bytes = std::span<const std::uint8_t>(file_bytes, file_size);
+        const bool writeSucceeded = runtime->fileSystem.writeFile(
+            handle, bytes, bytesWritten, error) &&
+            bytesWritten == file_size;
+        std::uint32_t closeError = 0U;
+        const bool closeSucceeded = runtime->fileSystem.closeHandle(handle, closeError);
+        if (!writeSucceeded || !closeSucceeded) {
+            std::uint32_t ignoredError = 0U;
+            static_cast<void>(runtime->fileSystem.deleteFile(guest_path, ignoredError));
+            const auto failure = !writeSucceeded ? error : closeError;
+            runtime->lastError = "Could not write guest file (Win32 error " +
+                std::to_string(failure) + ")";
+            return WC_RUNTIME_ERROR;
+        }
+        runtime->lastError.clear();
+        return WC_RUNTIME_OK;
+    } catch (...) {
+        runtime->lastError = "Unexpected error while adding a guest file";
         return WC_RUNTIME_ERROR;
     }
-    runtime->lastError.clear();
-    return WC_RUNTIME_OK;
 }
 
 extern "C" int wc_runtime_run_quantum(
