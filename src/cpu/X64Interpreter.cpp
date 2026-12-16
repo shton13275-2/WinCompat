@@ -1250,9 +1250,9 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             }
             diagnostic.append(addressBuffer, sizeof(addressBuffer));
             diagnostic += " (bytes:";
-            const auto diagnosticEnd = std::min(
-                code.size(), instructionStart + static_cast<std::size_t>(8U));
-            for (auto index = instructionStart; index < diagnosticEnd; ++index) {
+            for (auto index = instructionStart;
+                 index < code.size() && index - instructionStart < 8U;
+                 ++index) {
                 diagnostic += " ";
                 const auto value = code[index];
                 diagnostic += hexDigits[(value >> 4U) & 0x0FU];
