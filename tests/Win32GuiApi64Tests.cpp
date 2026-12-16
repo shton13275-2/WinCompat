@@ -177,13 +177,29 @@ int main() {
 
     const auto dispatchNextMessage = [&](std::uint32_t expectedMessage) {
         const auto received = invoke(5U, {messageBuffer, 0U, 0U, 0U});
-        const bool gotMessage = received.first.success &&
-            received.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U;
-        if (!gotMessage) return false;
+        const auto receivedValue = received.second.registers[
+            cpu::registerIndex(cpu::Register64::rax)];
+        const bool gotMessage = received.first.success && receivedValue == 1U;
+        if (!gotMessage) {
+            std::cerr << "GetMessageW diagnostic: success=" << received.first.success
+                      << " yielded=" << received.first.yielded
+                      << " rax=" << receivedValue
+                      << " error=" << received.first.error << '\\n';
+            return false;
+        }
         const auto dispatched = invoke(7U, {messageBuffer, 0U, 0U, 0U});
         std::uint64_t actualMessage = 0U;
-        return dispatched.first.success &&
-            memory.read64(callbackResult, actualMessage) &&
+        const bool readCallback = memory.read64(callbackResult, actualMessage);
+        std::uint32_t queuedMessage = 0U;
+        static_cast<void>(read32(memory, messageBuffer + 8U, queuedMessage));
+        if (!dispatched.first.success || !readCallback ||
+            actualMessage != expectedMessage) {
+            std::cerr << "DispatchMessageW diagnostic: success="
+                      << dispatched.first.success << " error=" << dispatched.first.error
+                      << " queued=" << queuedMessage << " callback=" << actualMessage
+                      << " expected=" << expectedMessage << '\\n';
+        }
+        return dispatched.first.success && readCallback &&
             actualMessage == expectedMessage;
     };
     // Drain the deterministic create/show/size/paint messages first.
