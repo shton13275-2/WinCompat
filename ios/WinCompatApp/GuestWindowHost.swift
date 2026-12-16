@@ -78,6 +78,9 @@ private struct GuestWindowSurface: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onEnded { value in
+                            let movement = value.translation
+                            guard abs(movement.width) <= 8,
+                                  abs(movement.height) <= 8 else { return }
                             onInput(1, window.id,
                                     Int32(value.location.x),
                                     Int32(value.location.y))
@@ -122,7 +125,7 @@ private struct GuestWindowSurface: View {
         .background(Color(uiColor: .tertiarySystemBackground))
         .contentShape(Rectangle())
         .gesture(
-            DragGesture()
+            DragGesture(minimumDistance: 5)
                 .onChanged { value in
                     dragTranslation = value.translation
                 }
