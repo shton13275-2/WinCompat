@@ -250,7 +250,7 @@ extern "C" int wc_runtime_post_gui_input(
         input->x,
         input->y
     };
-    return runtime->guiBridge.postInput(queued)
+    return runtime->process.guiBridge().postInput(queued)
         ? WC_RUNTIME_OK : WC_RUNTIME_ERROR;
 }
 
