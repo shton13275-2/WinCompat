@@ -192,9 +192,30 @@ struct ContentView: View {
     @StateObject private var model = RuntimeController()
     @State private var showingFilePicker = false
     @State private var showingDLLPicker = false
+    @State private var previewWindows: [GuestWindowSnapshot] = [
+        GuestWindowSnapshot(
+            title: "WinCompat GUI preview",
+            width: 300,
+            height: 190,
+            drawCommands: [
+                .fillRect(x: 18, y: 18, width: 264, height: 154,
+                          red: 0.96, green: 0.97, blue: 0.99, alpha: 1),
+                .strokeRect(x: 18, y: 18, width: 264, height: 154,
+                            red: 0.28, green: 0.34, blue: 0.42, alpha: 1,
+                            lineWidth: 1),
+                .text("描画サーフェスは動作中", x: 32, y: 42, size: 14,
+                      red: 0.12, green: 0.16, blue: 0.22, alpha: 1),
+                .fillRect(x: 32, y: 78, width: 112, height: 30,
+                          red: 0.16, green: 0.42, blue: 0.82, alpha: 1),
+                .text("サンプルボタン", x: 42, y: 85, size: 12,
+                      red: 1, green: 1, blue: 1, alpha: 1)
+            ]
+        )
+    ]
 
     var body: some View {
         NavigationView {
+            ScrollView {
             VStack(spacing: 18) {
                 Image(systemName: "app.badge.checkmark")
                     .font(.system(size: 48))
@@ -225,6 +246,17 @@ struct ContentView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+
+                GroupBox("GUI描画プレビュー") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("これはiOS側の描画確認用サンプル。実際のEXEの画面は、次の段階でランタイムと接続するよ。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        GuestWindowHost(windows: $previewWindows)
+                            .frame(height: 260)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                 }
 
@@ -277,6 +309,7 @@ struct ContentView: View {
                     .multilineTextAlignment(.center)
             }
             .padding()
+            }
             .navigationBarTitleDisplayMode(.inline)
         }
         .fileImporter(
