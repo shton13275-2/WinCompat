@@ -170,6 +170,28 @@ int main() {
                  "executes the WndProc instruction sequence directly in the x64 CPU");
     ok &= expect(memory.write64(callbackResult, 0U),
                  "clears the isolated callback result before GUI dispatch");
+
+    runtime::GuestApiDispatcher64 callbackDispatcher;
+    const std::array<runtime::GuestCodeRegion64, 1U> isolatedRegions{{
+        {callbackAddress, callbackSize}}};
+    isolatedCallback.rip = callbackAddress;
+    isolatedCallback.registers[cpu::registerIndex(cpu::Register64::rdx)] =
+        0x23456789U;
+    isolatedCallback.registers[cpu::registerIndex(cpu::Register64::rsp)] =
+        kStack;
+    ok &= expect(memory.write64(kStack, kReturnAddress),
+                 "prepares the API-dispatch callback return address");
+    const auto dispatchedCallback = runtime::run64WithApiDispatch(
+        memory, isolatedRegions, isolatedCallback, callbackDispatcher,
+        kReturnAddress);
+    std::uint64_t dispatchedValue = 0U;
+    const bool dispatchedWrite = memory.read64(callbackResult, dispatchedValue);
+    ok &= expect(dispatchedCallback.completed() &&
+                     dispatchedCallback.state.rip == kReturnAddress &&
+                     dispatchedWrite && dispatchedValue == 0x23456789U,
+                 "executes and returns from the WndProc through API dispatch");
+    ok &= expect(memory.write64(callbackResult, 0U),
+                 "clears the API-dispatch callback result before GUI dispatch");
     std::vector<runtime::GuestCodeRegion64> callbackRegions{
         {callbackAddress, callbackSize}};
     const std::uint64_t callbackExit = kReturnAddress;
