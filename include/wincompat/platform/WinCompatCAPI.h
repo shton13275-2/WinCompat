@@ -28,6 +28,15 @@ int wc_runtime_load_executable(
     size_t image_size,
     const char* guest_path);
 
+// Adds a file to the guest virtual filesystem. Parent directories are created
+// as needed. This is used to provide imported DLL dependencies before loading
+// the executable. The path is guest-visible and never maps to a host path.
+int wc_runtime_add_file(
+    wc_runtime* runtime,
+    const uint8_t* file_bytes,
+    size_t file_size,
+    const char* guest_path);
+
 // Executes at most instruction_budget guest instructions. Returns
 // WC_RUNTIME_YIELDED while more execution is available, COMPLETED on normal
 // process exit, or ERROR. exit_code is written on completion when non-null.
