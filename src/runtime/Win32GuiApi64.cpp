@@ -75,13 +75,14 @@ bool readWideString(const Memory64& memory, std::uint64_t address,
 
 struct Window {
     std::uint64_t id{0U};
+    std::uint64_t windowProcedure{0U};
     bool visible{false};
 };
 class GuiWindowState final {
 public:
     explicit GuiWindowState(platform::GuiBridge& value) : bridge(value) {}
     platform::GuiBridge& bridge;
-    std::map<std::string, bool, std::less<>> classes;
+    std::map<std::string, std::uint64_t, std::less<>> classes;
     std::map<std::uint64_t, Window> windows;
     std::uint64_t nextId{1U};
 };
@@ -138,9 +139,12 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto structure = arg(cpu, Register64::rcx);
             std::uint32_t size = 0U;
+            std::uint64_t windowProcedure = 0U;
             std::uint64_t classNameAddress = 0U;
             if (structure == 0U || !read32(guest, structure, size) ||
-                size < 80U || !guest.read64(structure + 64U, classNameAddress)) {
+                size < 80U || !guest.read64(structure + 8U, windowProcedure) ||
+                windowProcedure == 0U || !guest.canExecute(windowProcedure) ||
+                !guest.read64(structure + 64U, classNameAddress)) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
                 return true;
@@ -151,7 +155,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            state->classes[name] = true;
+            state->classes[name] = windowProcedure;
             ret(cpu, 1U);
             return true;
         },
@@ -194,7 +198,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            state->windows.emplace(id, Window{id, false});
+            state->windows.emplace(id, Window{id, state->classes.at(className), false});
             ret(cpu, 0x5743000000000000ULL | id);
             return true;
         },
