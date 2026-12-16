@@ -1,4 +1,5 @@
 #include "wincompat/platform/WinCompatCAPI.h"
+#include "wincompat/platform/GuiBridge.hpp"
 
 #include "wincompat/cpu/Memory64.hpp"
 #include "wincompat/runtime/GuestProcessRuntime64.hpp"
@@ -206,6 +207,51 @@ extern "C" int wc_runtime_run_quantum(
         runtime->lastError = "Unexpected error while executing the guest process";
         return WC_RUNTIME_ERROR;
     }
+}
+
+extern "C" int wc_runtime_poll_gui_command(
+    wc_runtime* runtime,
+    wc_gui_command* command) {
+    if (runtime == nullptr || command == nullptr) {
+        return WC_RUNTIME_ERROR;
+    }
+    wincompat::platform::GuiCommand queued{};
+    if (!runtime->process.guiBridge().poll(queued)) {
+        return 0;
+    }
+    *command = {};
+    command->type = static_cast<std::uint32_t>(queued.type);
+    command->window_id = queued.windowId;
+    command->x = queued.x;
+    command->y = queued.y;
+    command->width = queued.width;
+    command->height = queued.height;
+    const auto count = std::min(queued.text.size(), sizeof(command->text) - 1U);
+    if (count != 0U) {
+        std::memcpy(command->text, queued.text.data(), count);
+    }
+    command->text[count] = '\0';
+    return 1;
+}
+
+extern "C" int wc_runtime_post_gui_input(
+    wc_runtime* runtime,
+    const wc_gui_input* input) {
+    if (runtime == nullptr || input == nullptr ||
+        (input->type != static_cast<std::uint32_t>(
+            wincompat::platform::GuiInputType::tap) &&
+         input->type != static_cast<std::uint32_t>(
+            wincompat::platform::GuiInputType::close))) {
+        return WC_RUNTIME_ERROR;
+    }
+    const wincompat::platform::GuiInput queued{
+        static_cast<wincompat::platform::GuiInputType>(input->type),
+        input->window_id,
+        input->x,
+        input->y
+    };
+    return runtime->process.guiBridge().postInput(queued)
+        ? WC_RUNTIME_OK : WC_RUNTIME_ERROR;
 }
 
 extern "C" int wc_runtime_shutdown(wc_runtime* runtime) {

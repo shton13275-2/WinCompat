@@ -1,0 +1,61 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <utility>
+
+namespace wincompat::platform {
+
+enum class GuiCommandType : std::uint32_t {
+    createWindow = 1,
+    showWindow = 2,
+    destroyWindow = 3,
+    setWindowTitle = 4,
+    drawText = 5
+};
+
+struct GuiCommand {
+    GuiCommandType type{GuiCommandType::createWindow};
+    std::uint64_t windowId{0U};
+    std::int32_t x{0};
+    std::int32_t y{0};
+    std::int32_t width{0};
+    std::int32_t height{0};
+    std::string text;
+};
+
+enum class GuiInputType : std::uint32_t {
+    tap = 1,
+    close = 2
+};
+
+struct GuiInput {
+    GuiInputType type{GuiInputType::tap};
+    std::uint64_t windowId{0U};
+    std::int32_t x{0};
+    std::int32_t y{0};
+};
+
+// Thread-safe, bounded transport between the guest Win32 implementation and
+// the native UI. Producers never block the guest indefinitely when the UI is
+// not draining commands.
+class GuiBridge final {
+public:
+    static constexpr std::size_t kMaximumQueuedItems = 256U;
+
+    [[nodiscard]] bool publish(GuiCommand command);
+    [[nodiscard]] bool poll(GuiCommand& command);
+    [[nodiscard]] bool postInput(const GuiInput& input);
+    [[nodiscard]] bool pollInput(GuiInput& input);
+    void clear() noexcept;
+
+private:
+    std::mutex mutex_;
+    std::deque<GuiCommand> commands_;
+    std::deque<GuiInput> inputs_;
+};
+
+} // namespace wincompat::platform

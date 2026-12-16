@@ -9,6 +9,23 @@ extern "C" {
 
 typedef struct wc_runtime wc_runtime;
 
+typedef struct wc_gui_command {
+    uint32_t type;
+    uint64_t window_id;
+    int32_t x;
+    int32_t y;
+    int32_t width;
+    int32_t height;
+    char text[512];
+} wc_gui_command;
+
+typedef struct wc_gui_input {
+    uint32_t type;
+    uint64_t window_id;
+    int32_t x;
+    int32_t y;
+} wc_gui_input;
+
 typedef enum wc_runtime_result {
     WC_RUNTIME_ERROR = -1,
     WC_RUNTIME_OK = 0,
@@ -44,6 +61,14 @@ int wc_runtime_run_quantum(
     wc_runtime* runtime,
     uint64_t instruction_budget,
     uint64_t* exit_code);
+
+// Retrieves the next guest-to-native GUI command. Returns 1 when a command
+// was written, 0 when the queue is empty, or WC_RUNTIME_ERROR on invalid input.
+int wc_runtime_poll_gui_command(wc_runtime* runtime, wc_gui_command* command);
+
+// Queues native UI input for the guest-side window/message implementation.
+// Returns WC_RUNTIME_OK when accepted, or WC_RUNTIME_ERROR when invalid/full.
+int wc_runtime_post_gui_input(wc_runtime* runtime, const wc_gui_input* input);
 
 // Explicitly tears down the guest process and releases its mappings.
 int wc_runtime_shutdown(wc_runtime* runtime);
