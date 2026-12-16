@@ -226,6 +226,11 @@ extern "C" int wc_runtime_poll_gui_command(
     command->y = queued.y;
     command->width = queued.width;
     command->height = queued.height;
+    command->red = queued.red;
+    command->green = queued.green;
+    command->blue = queued.blue;
+    command->alpha = queued.alpha;
+    command->line_width = queued.lineWidth;
     const auto count = std::min(queued.text.size(), sizeof(command->text) - 1U);
     if (count != 0U) {
         std::memcpy(command->text, queued.text.data(), count);
