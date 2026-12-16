@@ -139,10 +139,13 @@ std::vector<std::uint8_t> makeImportingExecutable() {
     for (std::size_t i = 0U; i < functionName.size(); ++i)
         bytes[0x392U + i] = static_cast<std::uint8_t>(functionName[i]);
     bytes[0x392U + functionName.size()] = 0U;
-    bytes[0x200U] = 0xFFU;
-    bytes[0x201U] = 0x15U;
-    write32(bytes, 0x202U, 0x157U);
-    bytes[0x206U] = 0xC3U;
+    bytes[0x200U] = 0x0FU;
+    bytes[0x201U] = 0x57U;
+    bytes[0x202U] = 0xC0U;
+    bytes[0x203U] = 0xFFU;
+    bytes[0x204U] = 0x15U;
+    write32(bytes, 0x205U, 0x157U);
+    bytes[0x209U] = 0xC3U;
     return bytes;
 }
 
