@@ -56,7 +56,10 @@ std::vector<std::uint8_t> makeMinimalExecutable() {
     write32(bytes, kSectionOffset + 16U, 0x0200U);
     write32(bytes, kSectionOffset + 20U, 0x0200U);
     write32(bytes, kSectionOffset + 36U, 0x60000020U);
-    bytes[0x200U] = 0xC3U;
+    // mov eax, 42; ret — the process exit thunk captures the guest RAX value.
+    bytes[0x200U] = 0xB8U;
+    bytes[0x201U] = 42U;
+    bytes[0x205U] = 0xC3U;
     return bytes;
 }
 }
@@ -80,8 +83,17 @@ int main() {
     }
 
     std::uint64_t exitCode = UINT64_MAX;
-    const int runResult = wc_runtime_run_quantum(runtime, 8U, &exitCode);
-    if (runResult != WC_RUNTIME_COMPLETED || exitCode != 0U) {
+    const int firstRunResult = wc_runtime_run_quantum(runtime, 1U, &exitCode);
+    if (firstRunResult != WC_RUNTIME_YIELDED) {
+        std::cerr << "FAILED: C API first execution quantum: result="
+                  << firstRunResult << " error="
+                  << wc_runtime_last_error(runtime) << '\\n';
+        wc_runtime_destroy(runtime);
+        return 1;
+    }
+
+    const int runResult = wc_runtime_run_quantum(runtime, 1U, &exitCode);
+    if (runResult != WC_RUNTIME_COMPLETED || exitCode != 42U) {
         std::cerr << "FAILED: C API executable run: result=" << runResult
                   << " exitCode=" << exitCode << " error="
                   << wc_runtime_last_error(runtime) << '\\n';
@@ -89,10 +101,10 @@ int main() {
         return 1;
     }
 
-    // A repeated run after completion must preserve the process exit code.
+    // A repeated run after completion must preserve the guest-selected exit code.
     exitCode = UINT64_MAX;
-    const int repeatedRunResult = wc_runtime_run_quantum(runtime, 8U, &exitCode);
-    if (repeatedRunResult != WC_RUNTIME_COMPLETED || exitCode != 0U) {
+    const int repeatedRunResult = wc_runtime_run_quantum(runtime, 1U, &exitCode);
+    if (repeatedRunResult != WC_RUNTIME_COMPLETED || exitCode != 42U) {
         std::cerr << "FAILED: C API repeated completion: result="
                   << repeatedRunResult << " exitCode=" << exitCode << '\\n';
         wc_runtime_destroy(runtime);
