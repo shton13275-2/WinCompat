@@ -78,14 +78,14 @@ bool ensureGuestParentDirectories(
     wincompat::runtime::VirtualFileSystem& fileSystem,
     std::string_view guestPath,
     std::uint32_t& error) noexcept {
-    const auto lastSeparator = guestPath.find_last_of("/\\\\");
+    const auto lastSeparator = guestPath.find_last_of("/\\");
     if (lastSeparator == std::string_view::npos) {
         error = 0U;
         return true;
     }
     const auto parent = guestPath.substr(0U, lastSeparator);
     for (std::size_t index = 0U; index <= parent.size(); ++index) {
-        if (index != parent.size() && parent[index] != '/' && parent[index] != '\\\\') {
+        if (index != parent.size() && parent[index] != '/' && parent[index] != '\\') {
             continue;
         }
         const auto directory = parent.substr(0U, index);
