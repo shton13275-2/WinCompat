@@ -27,6 +27,7 @@ if(WINCOMPAT_ENABLE_SANITIZERS)
 endif()
 
 add_library(wincompat_core
+    src/platform/GuiBridge.cpp
     src/platform/WinCompatCAPI.cpp
     src/pe/PEParser.cpp
     src/pe/PEImage.cpp
@@ -78,6 +79,9 @@ target_include_directories(wincompat_core PUBLIC include)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(wincompat_gui_bridge_tests tests/GuiBridgeTests.cpp)
+    target_link_libraries(wincompat_gui_bridge_tests PRIVATE wincompat_core)
+
     add_executable(wincompat_c_api_tests tests/WinCompatCapiTests.cpp)
     target_link_libraries(wincompat_c_api_tests PRIVATE wincompat_core)
 
