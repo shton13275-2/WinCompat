@@ -445,6 +445,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             return failure(state, StopReason64::instructionLimit, executed,
                            "Instruction budget exhausted");
         auto cursor = static_cast<std::size_t>(state.rip - codeBase);
+        const auto instructionStart = cursor;
         bool hasRex = false;
         std::uint8_t rex = 0U;
         bool operandSize16 = false;
@@ -1238,8 +1239,28 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                "Guest arithmetic destination is not writable");
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else {
+            std::string diagnostic =
+                "Unsupported x64 opcode or prefix combination at RIP 0x";
+            constexpr char hexDigits[] = "0123456789ABCDEF";
+            auto address = state.rip;
+            char addressBuffer[16]{};
+            for (int index = 15; index >= 0; --index) {
+                addressBuffer[index] = hexDigits[address & 0x0FULL];
+                address >>= 4U;
+            }
+            diagnostic.append(addressBuffer, sizeof(addressBuffer));
+            diagnostic += " (bytes:";
+            const auto diagnosticEnd = std::min(
+                code.size(), instructionStart + static_cast<std::size_t>(8U));
+            for (auto index = instructionStart; index < diagnosticEnd; ++index) {
+                diagnostic += " ";
+                const auto value = code[index];
+                diagnostic += hexDigits[(value >> 4U) & 0x0FU];
+                diagnostic += hexDigits[value & 0x0FU];
+            }
+            diagnostic += ")";
             return failure(state, StopReason64::invalidOpcode, executed,
-                           "Unsupported x64 opcode or prefix combination");
+                           diagnostic);
         }
         ++executed;
     }
