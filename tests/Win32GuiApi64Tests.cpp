@@ -159,7 +159,8 @@ int main() {
                      hwnd, translated) &&
                      translated.count == 1U &&
                      translated.messages[0U].message == 0x020aU &&
-                     translated.messages[0U].wParam == 0xff880000U,
+                     translated.messages[0U].wParam == 0xff880000U &&
+                     translated.messages[0U].lParam == 0,
                  "encodes wheel delta in the high word of wParam");
     ok &= expect(!runtime::translateGuiInput64(
                      platform::GuiInput{platform::GuiInputType::leftClick, 1U, 0, 0},
