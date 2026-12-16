@@ -245,7 +245,8 @@ int main() {
                      }),
                  "registers the dependency DLL notification observer");
     ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count +
-                     runtime::kModuleWin32Api64Count,
+                     runtime::kModuleWin32Api64Count +
+                     runtime::kGuiWin32Api64Count,
                  "reports the installed core and module x64 API counts");
     {
         cpu::Memory64 apiOnlyMemory(0x10000U);
