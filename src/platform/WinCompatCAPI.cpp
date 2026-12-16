@@ -17,7 +17,6 @@ struct wc_runtime {
     wincompat::cpu::Memory64 memory;
     wincompat::runtime::VirtualFileSystem fileSystem;
     wincompat::runtime::GuestProcessRuntime64 process;
-    wincompat::platform::GuiBridge guiBridge;
     std::string lastError;
     std::uint64_t exitCode{0U};
     bool hasExitCode{false};
@@ -217,7 +216,7 @@ extern "C" int wc_runtime_poll_gui_command(
         return WC_RUNTIME_ERROR;
     }
     wincompat::platform::GuiCommand queued{};
-    if (!runtime->guiBridge.poll(queued)) {
+    if (!runtime->process.guiBridge().poll(queued)) {
         return 0;
     }
     *command = {};
