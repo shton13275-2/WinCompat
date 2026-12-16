@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wincompat/platform/GuiBridge.hpp"
 #include "wincompat/runtime/GuestModuleManager64.hpp"
 #include "wincompat/runtime/GuestProcessLifecycle64.hpp"
 #include "wincompat/runtime/GuestProcessStartup64.hpp"
@@ -90,6 +91,7 @@ public:
     [[nodiscard]] GuestApiDispatcher64& dispatcher() noexcept;
     [[nodiscard]] Win32ApiEnvironment64& environment() noexcept;
     [[nodiscard]] GuestModuleManager64& moduleManager() noexcept;
+    [[nodiscard]] platform::GuiBridge& guiBridge() noexcept;
     [[nodiscard]] const GuestProcessBootstrapResult64& bootstrap() const noexcept;
     [[nodiscard]] const GuestProcessStartupResult64& startup() const noexcept;
 
@@ -104,6 +106,7 @@ private:
     GuestApiDispatcher64 dispatcher_;
     Win32ApiEnvironment64 environment_;
     GuestModuleManager64 moduleManager_;
+    platform::GuiBridge guiBridge_;
     GuestProcessStartup64 processStartup_;
     GuestProcessTeardown64 processTeardown_;
     GuestProcessLifecycle64 lifecycle_;
