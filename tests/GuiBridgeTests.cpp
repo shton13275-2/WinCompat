@@ -76,18 +76,24 @@ int main() {
                  "returns legacy tap input to the guest side");
 
     const GuiInput mouseMove{GuiInputType::mouseMove, 7U, 20, 30};
+    const GuiInput latestMouseMove{GuiInputType::mouseMove, 7U, 44, 55};
     const GuiInput leftClick{GuiInputType::leftClick, 7U, 20, 30};
     const GuiInput rightClick{GuiInputType::rightClick, 7U, 20, 30};
     const GuiInput wheel{GuiInputType::wheel, 7U, 0, -120};
-    ok &= expect(bridge.postInput(mouseMove) && bridge.postInput(leftClick) &&
-                     bridge.postInput(rightClick) && bridge.postInput(wheel),
+    ok &= expect(bridge.postInput(mouseMove) &&
+                     bridge.postInput(latestMouseMove) &&
+                     bridge.postInput(leftClick) &&
+                     bridge.postInput(rightClick) &&
+                     bridge.postInput(wheel),
                  "queues cursor movement, left/right click, and wheel events");
-    ok &= expect(bridge.pollInput(input) && input.type == GuiInputType::mouseMove &&
+    ok &= expect(bridge.pollInput(input) &&
+                     input.type == GuiInputType::mouseMove &&
+                     input.x == 44 && input.y == 55 &&
                      bridge.pollInput(input) && input.type == GuiInputType::leftClick &&
                      bridge.pollInput(input) && input.type == GuiInputType::rightClick &&
                      bridge.pollInput(input) && input.type == GuiInputType::wheel &&
                      input.y == -120,
-                 "preserves mouse event order and wheel direction");
+                 "coalesces stale movement while preserving clicks and wheel order");
 
     for (std::size_t index = 0U; index < GuiBridge::kMaximumQueuedItems; ++index) {
         ok &= expect(bridge.publish(GuiCommand{}), "accepts commands up to queue capacity");
