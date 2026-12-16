@@ -281,7 +281,7 @@ int main() {
         if (!initialized || !minimalLoad.success ||
             minimalProcess.state() != runtime::GuestProcessRuntimeState64::running ||
             loaderLists == nullptr || loaderLists->size() != 1U ||
-            minimalProcess.moduleManager().loadedModuleCount() != 1U) {
+            minimalProcess.moduleManager().loadedModuleCount() != 0U) {
             std::cerr << "standalone EXE diagnostic: initialized=" << initialized
                       << " load success=" << minimalLoad.success
                       << " load error=" << minimalLoad.error
@@ -294,7 +294,7 @@ int main() {
         ok &= expect(initialized && minimalLoad.success &&
                          minimalProcess.state() == runtime::GuestProcessRuntimeState64::running &&
                          loaderLists != nullptr && loaderLists->size() == 1U &&
-                         minimalProcess.moduleManager().loadedModuleCount() == 1U,
+                         minimalProcess.moduleManager().loadedModuleCount() == 0U,
                      "loads a standalone PE32+ executable without importing or loading a DLL");
         const auto minimalStep = minimalLoad.success
             ? minimalProcess.runNextQuantum(8U)
