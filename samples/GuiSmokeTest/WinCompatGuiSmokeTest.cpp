@@ -35,16 +35,16 @@ int appendNumber(wchar_t* output, int value) {
 
 int appendLiteral(wchar_t* output, int offset, const wchar_t* text) {
     int index = 0;
-    while (text[index] != L'\\0') {
+    while (text[index] != L'\0') {
         output[offset++] = text[index++];
     }
-    output[offset] = L'\\0';
+    output[offset] = L'\0';
     return offset;
 }
 
 void drawText(HDC dc, int x, int y, const wchar_t* text) {
     int length = 0;
-    while (text[length] != L'\\0') ++length;
+    while (text[length] != L'\0') ++length;
     TextOutW(dc, x, y, text, length);
 }
 
