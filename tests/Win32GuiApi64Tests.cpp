@@ -51,8 +51,10 @@ int main() {
                  "maps guest data and stack");
     ok &= expect(memory.map(kReturnAddress, 0x1000U, {true, false, true}),
                  "maps a valid API return address");
+    runtime::Win32GuiExecutionContext64 executionContext{};
     const auto installed = runtime::registerGuiWin32Apis64(
-        registry, dispatcher, memory, environment, bridge, kThunkBase);
+        registry, dispatcher, memory, environment, bridge, kThunkBase,
+        &executionContext);
     ok &= expect(installed.success && installed.apiCount == runtime::kGuiWin32Api64Count,
                  "registers the bounded user32 GUI API surface");
 
@@ -128,6 +130,85 @@ int main() {
     ok &= expect(destroyed.first.success && bridge.poll(command) &&
                      command.type == platform::GuiCommandType::destroyWindow,
                  "DestroyWindow publishes native window teardown");
+
+    // Exercise the complete native-input -> GetMessageW -> DispatchMessageW
+    // path with an executable guest WndProc that stores the received message.
+    constexpr std::uint64_t callbackAddress = 0x60000000ULL;
+    constexpr std::uint64_t callbackResult = 0x1500U;
+    constexpr std::uint64_t messageBuffer = 0x1600U;
+    constexpr std::uint64_t callbackSize = 13U;
+    std::array<std::uint8_t, callbackSize> callbackCode{
+        0x89U, 0x15U, 0U, 0U, 0U, 0U, // mov [rip+disp32], edx
+        0xb8U, 0x01U, 0U, 0U, 0U,     // mov eax, 1
+        0xc3U};                       // ret
+    const auto displacement = static_cast<std::int32_t>(
+        callbackResult - (callbackAddress + 6U));
+    for (std::size_t byte = 0U; byte < 4U; ++byte) {
+        callbackCode[2U + byte] = static_cast<std::uint8_t>(
+            static_cast<std::uint32_t>(displacement) >> (byte * 8U));
+    }
+    ok &= expect(memory.map(callbackAddress, callbackSize, {true, true, true}) &&
+                     memory.writeBytes(callbackAddress, callbackCode),
+                 "maps an executable test WndProc");
+    std::vector<runtime::GuestCodeRegion64> callbackRegions{
+        {callbackAddress, callbackSize}};
+    const std::uint64_t callbackExit = kReturnAddress;
+    executionContext.codeRegions = &callbackRegions;
+    executionContext.exitAddress = &callbackExit;
+    ok &= expect(write64(memory, classStruct + 8U, callbackAddress),
+                 "points the test class at the executable WndProc");
+    const auto callbackClass = invoke(0U, {classStruct, 0U, 0U, 0U});
+    ok &= expect(callbackClass.first.success &&
+                     callbackClass.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "registers the executable test WndProc");
+    const auto callbackWindow = invoke(1U, {0U, className, title, 0x00CF0000U},
+                                       {10U, 20U, 480U, 320U});
+    const auto callbackHwnd = callbackWindow.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(callbackWindow.first.success && callbackHwnd != 0U &&
+                     bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::createWindow,
+                 "creates a window using the executable test WndProc");
+    const auto callbackShown = invoke(2U, {callbackHwnd, 5U, 0U, 0U});
+    ok &= expect(callbackShown.first.success && bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::showWindow,
+                 "shows the test window");
+
+    const auto dispatchNextMessage = [&](std::uint32_t expectedMessage) {
+        const auto received = invoke(5U, {messageBuffer, 0U, 0U, 0U});
+        const bool gotMessage = received.first.success &&
+            received.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U;
+        if (!gotMessage) return false;
+        const auto dispatched = invoke(7U, {messageBuffer, 0U, 0U, 0U});
+        std::uint32_t actualMessage = 0U;
+        return dispatched.first.success &&
+            memory.read32(callbackResult, actualMessage) &&
+            actualMessage == expectedMessage;
+    };
+    // Drain the deterministic create/show/size/paint messages first.
+    ok &= expect(dispatchNextMessage(0x0001U) &&
+                     dispatchNextMessage(0x0018U) &&
+                     dispatchNextMessage(0x0005U) &&
+                     dispatchNextMessage(0x000fU),
+                 "dispatches initial window lifecycle messages to the guest WndProc");
+    ok &= expect(bridge.postInput(platform::GuiInput{
+                     platform::GuiInputType::leftClick, callbackHwnd & 0x0000ffffffffffffULL,
+                     21, 43}) &&
+                     dispatchNextMessage(0x0201U) &&
+                     dispatchNextMessage(0x0202U),
+                 "delivers native left-click down/up through GetMessageW and DispatchMessageW");
+    ok &= expect(bridge.postInput(platform::GuiInput{
+                     platform::GuiInputType::rightClick, callbackHwnd & 0x0000ffffffffffffULL,
+                     7, 9}) &&
+                     dispatchNextMessage(0x0204U) &&
+                     dispatchNextMessage(0x0205U),
+                 "delivers native right-click down/up through the guest WndProc");
+    ok &= expect(bridge.postInput(platform::GuiInput{
+                     platform::GuiInputType::wheel, callbackHwnd & 0x0000ffffffffffffULL,
+                     0, -120}) &&
+                     dispatchNextMessage(0x020aU),
+                 "delivers native wheel input through the guest WndProc");
+
     runtime::Win32GuiMessageBatch64 translated{};
     ok &= expect(runtime::translateGuiInput64(
                      platform::GuiInput{platform::GuiInputType::leftClick, 1U, 12, 34},
