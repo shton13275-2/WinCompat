@@ -26,6 +26,11 @@ struct GuiCommand {
     std::int32_t y{0};
     std::int32_t width{0};
     std::int32_t height{0};
+    std::uint8_t red{0U};
+    std::uint8_t green{0U};
+    std::uint8_t blue{0U};
+    std::uint8_t alpha{255U};
+    std::int32_t lineWidth{1};
     std::string text;
 };
 
