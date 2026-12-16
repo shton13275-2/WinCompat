@@ -106,6 +106,13 @@ struct GuestWindowHost: View {
             )
             let frame = CGRect(origin: origin, size: CGSize(width: window.width, height: window.height))
             guard frame.contains(point) else { continue }
+            if type == 4 &&
+                point.y >= origin.y && point.y <= origin.y + 36 &&
+                point.x >= origin.x + window.width - 38 {
+                onInput(2, window.id, 0, 0)
+                windows.removeAll { $0.id == window.id }
+                return
+            }
             let clientX = Int32(point.x - origin.x)
             let clientY = Int32(point.y - origin.y - 36)
             onInput(type, window.id, clientX, type == 6 ? Int32(wheelDelta) : clientY)
