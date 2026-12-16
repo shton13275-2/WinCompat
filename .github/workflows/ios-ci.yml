@@ -27,39 +27,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ios-simulator-core:
-    name: iOS Simulator core build (arm64)
-    runs-on: macos-15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-      - name: Configure iOS Simulator target
-        run: >-
-          cmake -S . -B build-ios -G Ninja
-          -DCMAKE_SYSTEM_NAME=iOS
-          -DCMAKE_OSX_SYSROOT=iphonesimulator
-          -DCMAKE_OSX_ARCHITECTURES=arm64
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
-          -DBUILD_TESTING=OFF
-      - name: Build portable WinCompat core for iOS Simulator
-        run: cmake --build build-ios --target wincompat_core --parallel 2
-
-  ios-app-shell:
-    name: Build iOS app shell (Simulator)
-    runs-on: macos-15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-      - name: Build WinCompatApp for iOS Simulator
-        run: >-
-          xcodebuild
-          -project ios/WinCompatApp.xcodeproj
-          -scheme WinCompatApp
-          -sdk iphonesimulator
-          -destination 'generic/platform=iOS Simulator'
-          CODE_SIGNING_ALLOWED=NO
-          build
-
   ios-device-build:
     name: Build iOS app and core (arm64 device)
     runs-on: macos-15
