@@ -475,6 +475,28 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated two-byte x64 opcode");
             const auto secondOpcode = code[cursor++];
+            if (secondOpcode == 0x1FU) {
+                // Multi-byte NOP (0F 1F /0), commonly emitted by x86-64
+                // toolchains for instruction alignment.
+                DecodedModRm decoded{};
+                std::string decodeError;
+                if (!decodeModRm(code, cursor, rex, state, codeBase,
+                                 decoded, decodeError))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, decodeError);
+                if ((decoded.reg & 7U) != 0U)
+                    return failure(state, StopReason64::invalidOpcode, executed,
+                                   "Invalid multi-byte NOP ModRM extension");
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+            } else if (secondOpcode == 0x1EU &&
+                       mandatoryPrefix == 0xF3U &&
+                       hasRange(code, cursor, 1U) &&
+                       code[cursor] == 0xFAU) {
+                // ENDBR64 is a control-flow landing-pad marker; it has no
+                // architectural effect when CET enforcement is not emulated.
+                ++cursor;
+                state.rip = codeBase + static_cast<std::uint64_t>(cursor);
+            } else {
             const bool vectorMoveLoad =
                 secondOpcode == 0x10U || secondOpcode == 0x28U ||
                 secondOpcode == 0x6FU;
@@ -596,6 +618,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             } else {
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "Unsupported two-byte x64 opcode");
+            }
             }
         } else if (opcode == 0x63U) {
             DecodedModRm decoded{};
