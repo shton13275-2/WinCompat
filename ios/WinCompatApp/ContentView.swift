@@ -6,6 +6,7 @@ final class RuntimeController: ObservableObject {
     @Published var status = "EXEファイルを選択してね"
     @Published var selectedFileName: String?
     @Published var importedDLLNames: [String] = []
+    @Published var hasRuntime = false
     @Published var canRun = false
     @Published var isCompleted = false
 
@@ -30,11 +31,16 @@ final class RuntimeController: ObservableObject {
             return false
         }
         runtime = newRuntime
+        hasRuntime = true
         return true
     }
 
     func addDependencies(urls: [URL]) {
         guard !urls.isEmpty else { return }
+        guard urls.allSatisfy({ $0.pathExtension.lowercased() == "dll" }) else {
+            status = "DLLファイル（.dll）を選択してね"
+            return
+        }
         guard selectedFileName == nil else {
             status = "DLLはEXEを読み込む前に追加してね"
             return
@@ -106,7 +112,12 @@ final class RuntimeController: ObservableObject {
             }
 
             guard loadResult == WC_RUNTIME_OK.rawValue else {
-                status = "EXE読み込みエラー: " + String(cString: wc_runtime_last_error(runtime))
+                let message = String(cString: wc_runtime_last_error(runtime))
+                wc_runtime_destroy(runtime)
+                self.runtime = nil
+                hasRuntime = false
+                importedDLLNames = []
+                status = "EXE読み込みエラー: " + message
                 return
             }
 
@@ -142,6 +153,7 @@ final class RuntimeController: ObservableObject {
             wc_runtime_destroy(runtime)
             self.runtime = nil
         }
+        hasRuntime = false
         canRun = false
         isCompleted = false
         selectedFileName = nil
@@ -229,7 +241,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .disabled(model.selectedFileName == nil && model.importedDLLNames.isEmpty)
+                .disabled(!model.hasRuntime)
 
                 Spacer()
 
