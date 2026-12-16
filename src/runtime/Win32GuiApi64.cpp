@@ -1,9 +1,12 @@
 #include "wincompat/runtime/Win32GuiApi64.hpp"
+#include "wincompat/pe/PEImage.hpp"
 
 #include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -121,9 +124,9 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         return result;
     }
 
-    GuiWindowState state(bridge);
+    const auto state = std::make_shared<GuiWindowState>(bridge);
     const std::array<GuestApiHandler64, kGuiWin32Api64Count> handlers{{
-        [&state, &environment](CpuState64& cpu, Memory64& guest) {
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto structure = arg(cpu, Register64::rcx);
             std::uint32_t size = 0U;
             std::uint64_t classNameAddress = 0U;
@@ -139,11 +142,11 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            state.classes[name] = true;
+            state->classes[name] = true;
             ret(cpu, 1U);
             return true;
         },
-        [&state, &environment](CpuState64& cpu, Memory64& guest) {
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto classAddress = arg(cpu, Register64::rdx);
             const auto titleAddress = arg(cpu, Register64::r8);
             std::string className, title;
@@ -163,7 +166,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             const auto signedHeight = static_cast<std::int32_t>(height);
             if (signedWidth <= 0 || signedHeight <= 0 ||
                 signedWidth > 4096 || signedHeight > 4096 ||
-                state.nextId > 0x0000ffffffffffffULL) {
+                state->nextId > 0x0000ffffffffffffULL) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
                 return true;
@@ -177,20 +180,20 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             command.width = signedWidth;
             command.height = signedHeight;
             command.text = title;
-            if (!state.bridge.publish(std::move(command))) {
+            if (!state->bridge.publish(std::move(command))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
             }
-            state.windows.emplace(id, Window{id, false});
-            ret(cpu, 0x100000000ULL | id);
+            state->windows.emplace(id, Window{id, false});
+            ret(cpu, 0x5743000000000000ULL | id);
             return true;
         },
         [&state, &environment](CpuState64& cpu, Memory64&) {
             const auto handle = arg(cpu, Register64::rcx);
             const auto id = handle & 0x0000ffffffffffffULL;
             const auto found = state.windows.find(id);
-            if ((handle >> 48U) != 0x1000U || found == state.windows.end()) {
+            if ((handle >> 48U) != 0x5743U || found == state.windows.end()) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
