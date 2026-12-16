@@ -45,6 +45,15 @@ bool GuiBridge::postInput(const GuiInput& input) {
     return true;
 }
 
+bool GuiBridge::peekInput(GuiInput& input) {
+    std::lock_guard lock(mutex_);
+    if (inputs_.empty()) {
+        return false;
+    }
+    input = inputs_.front();
+    return true;
+}
+
 bool GuiBridge::pollInput(GuiInput& input) {
     std::lock_guard lock(mutex_);
     if (inputs_.empty()) {
