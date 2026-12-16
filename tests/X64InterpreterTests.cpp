@@ -1246,5 +1246,33 @@ int main() {
                      "REX.R selects XMM8 in an SSE register move");
     }
 
+    {
+        constexpr std::uint64_t stosBase = 0x0000000146000000ULL;
+        Memory64 stosMemory(0x1000U);
+        ok &= expect(stosMemory.map(
+                         stosBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps guest memory for REP STOS");
+        CpuState64 stosState{};
+        stosState.registers[registerIndex(Register64::rax)] = 0xAABBCCDDU;
+        stosState.registers[registerIndex(Register64::rcx)] = 3U;
+        stosState.registers[registerIndex(Register64::rdi)] = stosBase + 0x100U;
+        constexpr std::array<std::uint8_t, 2U> repStosd{0xF3U, 0xABU};
+        const auto stosResult = run64(repStosd, stosMemory, stosState);
+        std::array<std::uint8_t, 12U> storedDwords{};
+        constexpr std::array<std::uint8_t, 12U> expectedDwords{
+            0xDDU, 0xCCU, 0xBBU, 0xAAU,
+            0xDDU, 0xCCU, 0xBBU, 0xAAU,
+            0xDDU, 0xCCU, 0xBBU, 0xAAU
+        };
+        ok &= expect(stosResult.completed() &&
+                         stosMemory.readBytes(stosBase + 0x100U, storedDwords) &&
+                         storedDwords == expectedDwords &&
+                         stosResult.state.registers[registerIndex(Register64::rcx)] == 0U &&
+                         stosResult.state.registers[registerIndex(Register64::rdi)] ==
+                             stosBase + 0x10CU,
+                     "REP STOSD fills RCX dwords and advances RDI");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
