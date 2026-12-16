@@ -142,7 +142,8 @@ int main() {
         0xb8U, 0x01U, 0U, 0U, 0U,     // mov eax, 1
         0xc3U};                       // ret
     const auto displacement = static_cast<std::int32_t>(
-        callbackResult - (callbackAddress + 6U));
+        static_cast<std::int64_t>(callbackResult) -
+        static_cast<std::int64_t>(callbackAddress + 6U));
     for (std::size_t byte = 0U; byte < 4U; ++byte) {
         callbackCode[2U + byte] = static_cast<std::uint8_t>(
             static_cast<std::uint32_t>(displacement) >> (byte * 8U));
@@ -155,7 +156,7 @@ int main() {
     const std::uint64_t callbackExit = kReturnAddress;
     executionContext.codeRegions = &callbackRegions;
     executionContext.exitAddress = &callbackExit;
-    ok &= expect(write64(memory, classStruct + 8U, callbackAddress),
+    ok &= expect(memory.write64(classStruct + 8U, callbackAddress),
                  "points the test class at the executable WndProc");
     const auto callbackClass = invoke(0U, {classStruct, 0U, 0U, 0U});
     ok &= expect(callbackClass.first.success &&
