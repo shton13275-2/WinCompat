@@ -153,7 +153,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             std::uint64_t x = 0U, y = 0U, width = 0U, height = 0U;
             if (!readWideString(guest, classAddress, className) ||
                 !readWideString(guest, titleAddress, title) ||
-                state.classes.find(className) == state.classes.end() ||
+                state->classes.find(className) == state->classes.end() ||
                 !stackArg(cpu, guest, 0x28U, x) ||
                 !stackArg(cpu, guest, 0x30U, y) ||
                 !stackArg(cpu, guest, 0x38U, width) ||
@@ -171,7 +171,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            const auto id = state.nextId++;
+            const auto id = state->nextId++;
             platform::GuiCommand command{};
             command.type = platform::GuiCommandType::createWindow;
             command.windowId = id;
@@ -189,11 +189,11 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             ret(cpu, 0x5743000000000000ULL | id);
             return true;
         },
-        [&state, &environment](CpuState64& cpu, Memory64&) {
+        [state, &environment](CpuState64& cpu, Memory64&) {
             const auto handle = arg(cpu, Register64::rcx);
             const auto id = handle & 0x0000ffffffffffffULL;
-            const auto found = state.windows.find(id);
-            if ((handle >> 48U) != 0x5743U || found == state.windows.end()) {
+            const auto found = state->windows.find(id);
+            if ((handle >> 48U) != 0x5743U || found == state->windows.end()) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
@@ -202,7 +202,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             platform::GuiCommand command{};
             command.type = platform::GuiCommandType::showWindow;
             command.windowId = id;
-            if (!state.bridge.publish(std::move(command))) {
+            if (!state->bridge.publish(std::move(command))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
@@ -211,12 +211,12 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             ret(cpu, wasVisible ? 1U : 0U);
             return true;
         },
-        [&state, &environment](CpuState64& cpu, Memory64& guest) {
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto handle = arg(cpu, Register64::rcx);
             const auto id = handle & 0x0000ffffffffffffULL;
-            const auto found = state.windows.find(id);
+            const auto found = state->windows.find(id);
             std::string title;
-            if ((handle >> 48U) != 0x1000U || found == state.windows.end()) {
+            if ((handle >> 48U) != 0x5743U || found == state->windows.end()) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
@@ -230,7 +230,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             command.type = platform::GuiCommandType::setWindowTitle;
             command.windowId = id;
             command.text = std::move(title);
-            if (!state.bridge.publish(std::move(command))) {
+            if (!state->bridge.publish(std::move(command))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
@@ -238,11 +238,11 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             ret(cpu, 1U);
             return true;
         },
-        [&state, &environment](CpuState64& cpu, Memory64&) {
+        [state, &environment](CpuState64& cpu, Memory64&) {
             const auto handle = arg(cpu, Register64::rcx);
             const auto id = handle & 0x0000ffffffffffffULL;
-            const auto found = state.windows.find(id);
-            if ((handle >> 48U) != 0x1000U || found == state.windows.end()) {
+            const auto found = state->windows.find(id);
+            if ((handle >> 48U) != 0x5743U || found == state->windows.end()) {
                 environment.setLastError(kErrorInvalidHandle);
                 ret(cpu, 0U);
                 return true;
@@ -250,12 +250,12 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             platform::GuiCommand command{};
             command.type = platform::GuiCommandType::destroyWindow;
             command.windowId = id;
-            if (!state.bridge.publish(std::move(command))) {
+            if (!state->bridge.publish(std::move(command))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
             }
-            state.windows.erase(found);
+            state->windows.erase(found);
             ret(cpu, 1U);
             return true;
         }
