@@ -9,6 +9,7 @@ final class RuntimeController: ObservableObject {
     @Published var hasRuntime = false
     @Published var canRun = false
     @Published var isCompleted = false
+    @Published var guestWindows: [GuestWindowSnapshot] = []
 
     private var runtime: OpaquePointer?
 
@@ -156,10 +157,71 @@ final class RuntimeController: ObservableObject {
         }
     }
 
+    private func pollGUICommands() {
+        guard let runtime else { return }
+
+        for _ in 0..<256 {
+            var command = wc_gui_command()
+            let result = wc_runtime_poll_gui_command(runtime, &command)
+            if result <= 0 { break }
+
+            let text = withUnsafeBytes(of: command.text) { bytes -> String in
+                guard let baseAddress = bytes.baseAddress else { return "" }
+                return String(cString: baseAddress.assumingMemoryBound(to: CChar.self))
+            }
+
+            switch command.type {
+            case 1: // createWindow
+                guestWindows.removeAll { $0.id == command.window_id }
+                guestWindows.append(
+                    GuestWindowSnapshot(
+                        id: command.window_id,
+                        title: text,
+                        width: CGFloat(command.width),
+                        height: CGFloat(command.height),
+                        offsetX: CGFloat(command.x),
+                        offsetY: CGFloat(command.y)
+                    )
+                )
+            case 2: // showWindow
+                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
+                    guestWindows[index].isVisible = true
+                }
+            case 3: // destroyWindow
+                guestWindows.removeAll { $0.id == command.window_id }
+            case 4: // setWindowTitle
+                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
+                    guestWindows[index].title = text
+                }
+            case 5: // drawText
+                if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
+                    guestWindows[index].drawCommands.append(
+                        .text(text, x: CGFloat(command.x), y: CGFloat(command.y))
+                    )
+                }
+            default:
+                status = "未対応のGUIコマンドを受信したよ: \\(command.type)"
+            }
+        }
+    }
+
+    func postGUIInput(type: UInt32, windowID: UInt64, x: Int32, y: Int32) {
+        guard let runtime else { return }
+        var input = wc_gui_input()
+        input.type = type
+        input.window_id = windowID
+        input.x = x
+        input.y = y
+        if wc_runtime_post_gui_input(runtime, &input) != WC_RUNTIME_OK.rawValue {
+            status = "GUI入力をランタイムに送れなかったよ"
+        }
+    }
+
     func runOneQuantum() {
         guard let runtime, canRun else { return }
         var exitCode: UInt64 = 0
         let result = wc_runtime_run_quantum(runtime, 10_000, &exitCode)
+        pollGUICommands()
 
         if result == WC_RUNTIME_YIELDED.rawValue {
             status = "実行中（次の実行単位を待ってる）"
@@ -184,6 +246,7 @@ final class RuntimeController: ObservableObject {
         isCompleted = false
         selectedFileName = nil
         importedDLLNames = []
+        guestWindows = []
         status = "停止してランタイムを解放したよ"
     }
 }
@@ -195,6 +258,7 @@ struct ContentView: View {
 
     var body: some View {
         NavigationView {
+            ScrollView {
             VStack(spacing: 18) {
                 Image(systemName: "app.badge.checkmark")
                     .font(.system(size: 48))
@@ -225,6 +289,19 @@ struct ContentView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+
+                GroupBox("Windows GUI") {
+                    if model.guestWindows.isEmpty {
+                        Text("EXEがウィンドウを生成すると、ここに表示されるよ")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        GuestWindowHost(windows: $model.guestWindows) { type, id, x, y in
+                            model.postGUIInput(type: type, windowID: id, x: x, y: y)
+                        }
+                        .frame(height: 360)
                     }
                 }
 
@@ -277,6 +354,7 @@ struct ContentView: View {
                     .multilineTextAlignment(.center)
             }
             .padding()
+            }
             .navigationBarTitleDisplayMode(.inline)
         }
         .fileImporter(
