@@ -45,8 +45,19 @@ final class RuntimeController: ObservableObject {
             status = "DLLはEXEを読み込む前に追加してね"
             return
         }
-        guard ensureRuntime(), let runtime else { return }
 
+        // Windows guest paths are case-insensitive and use the DLL filename
+        // directly, so reject collisions before changing the runtime.
+        let requestedNames = urls.map { $0.lastPathComponent.lowercased() }
+        guard Set(requestedNames).count == requestedNames.count,
+              Set(requestedNames).isDisjoint(with: importedDLLNames.map { $0.lowercased() }) else {
+            status = "同じ名前のDLLは重複して登録できないよ"
+            return
+        }
+
+        // Read every selected file first. A file-provider error must not leave
+        // half of the selection registered in the guest filesystem.
+        var dependencies: [(name: String, data: Data)] = []
         for url in urls {
             let didStartAccess = url.startAccessingSecurityScopedResource()
             defer {
@@ -57,29 +68,44 @@ final class RuntimeController: ObservableObject {
 
             do {
                 let data = try Data(contentsOf: url)
-                let result = data.withUnsafeBytes { rawBuffer in
-                    ("C:/WinCompat/" + url.lastPathComponent).withCString { guestPath in
-                        wc_runtime_add_file(
-                            runtime,
-                            rawBuffer.bindMemory(to: UInt8.self).baseAddress,
-                            rawBuffer.count,
-                            guestPath
-                        )
-                    }
-                }
-                guard result == WC_RUNTIME_OK.rawValue else {
-                    status = "DLL追加エラー (\(url.lastPathComponent)): " +
-                        String(cString: wc_runtime_last_error(runtime))
+                guard !data.isEmpty else {
+                    status = "空のDLLは登録できないよ: " + url.lastPathComponent
                     return
                 }
-                if !importedDLLNames.contains(url.lastPathComponent) {
-                    importedDLLNames.append(url.lastPathComponent)
-                }
+                dependencies.append((name: url.lastPathComponent, data: data))
             } catch {
-                status = "DLL読み込みエラー (\(url.lastPathComponent)): " +
+                status = "DLL読み込みエラー (" + url.lastPathComponent + "): " +
                     error.localizedDescription
                 return
             }
+        }
+
+        guard ensureRuntime(), let runtime else { return }
+
+        for dependency in dependencies {
+            let result = dependency.data.withUnsafeBytes { rawBuffer in
+                ("C:/WinCompat/" + dependency.name).withCString { guestPath in
+                    wc_runtime_add_file(
+                        runtime,
+                        rawBuffer.bindMemory(to: UInt8.self).baseAddress,
+                        rawBuffer.count,
+                        guestPath
+                    )
+                }
+            }
+            guard result == WC_RUNTIME_OK.rawValue else {
+                let message = String(cString: wc_runtime_last_error(runtime))
+                // The guest filesystem has no delete operation. Discard the
+                // whole runtime so a retry cannot inherit a partial DLL set.
+                wc_runtime_destroy(runtime)
+                self.runtime = nil
+                hasRuntime = false
+                importedDLLNames = []
+                status = "DLL追加エラー (" + dependency.name + "): " + message +
+                    "。ランタイムを初期化したので、DLLを選び直してね"
+                return
+            }
+            importedDLLNames.append(dependency.name)
         }
 
         status = "DLLを\(importedDLLNames.count)個登録したよ。続けてEXEを選択してね"
