@@ -1,5 +1,6 @@
 #include "wincompat/cpu/X64Interpreter.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -505,10 +506,11 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    "STOS destination is unmapped or not writable");
                 destination = static_cast<std::uint64_t>(
                     static_cast<std::int64_t>(destination) + step);
+                state.registers[registerIndex(Register64::rdi)] = destination;
+                if (repeat)
+                    state.registers[registerIndex(Register64::rcx)] =
+                        count - index - 1U;
             }
-            state.registers[registerIndex(Register64::rdi)] = destination;
-            if (repeat)
-                state.registers[registerIndex(Register64::rcx)] = 0U;
             state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (opcode == 0x0FU) {
             if (!hasRange(code, cursor, 1U))
