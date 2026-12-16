@@ -202,5 +202,22 @@ int main() {
                      queued.message == 0x0202U &&
                      messageQueue.size() == 0U,
                  "removes queued click messages in FIFO order");
+
+    runtime::Win32GuiMessageBatch64 clickBatch{};
+    ok &= expect(runtime::translateGuiInput64(
+                     platform::GuiInput{platform::GuiInputType::leftClick, 7U, 1, 2},
+                     hwnd, clickBatch),
+                 "prepares a valid two-message click batch");
+    bool filledQueue = true;
+    for (std::size_t index = 0U;
+         index < runtime::Win32GuiMessageQueue64::kCapacity / 2U; ++index) {
+        filledQueue = filledQueue && messageQueue.post(clickBatch);
+    }
+    const auto fullQueueSize = messageQueue.size();
+    ok &= expect(filledQueue &&
+                     fullQueueSize == runtime::Win32GuiMessageQueue64::kCapacity &&
+                     !messageQueue.post(clickBatch) &&
+                     messageQueue.size() == fullQueueSize,
+                 "rejects a full-queue batch without partially posting it");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
