@@ -84,6 +84,22 @@ int main() {
                      StopReason64::truncatedInstruction,
                  "detects a truncated SIB displacement");
 
+    constexpr std::array<std::uint8_t, 4> multiByteNop{
+        0x0FU, 0x1FU, 0x40U, 0x00U
+    };
+    const auto multiByteNopResult = run64(multiByteNop);
+    ok &= expect(multiByteNopResult.completed() &&
+                     multiByteNopResult.instructionsExecuted == 1U,
+                 "executes the common four-byte multi-byte NOP");
+
+    constexpr std::array<std::uint8_t, 4> endbr64{
+        0xF3U, 0x0FU, 0x1EU, 0xFAU
+    };
+    const auto endbr64Result = run64(endbr64);
+    ok &= expect(endbr64Result.completed() &&
+                     endbr64Result.instructionsExecuted == 1U,
+                 "treats ENDBR64 as a no-op landing-pad marker");
+
     constexpr std::array<std::uint8_t, 1> nop{0x90U};
     const auto limited = run64(nop, {}, 0U);
     ok &= expect(limited.reason == StopReason64::instructionLimit,
