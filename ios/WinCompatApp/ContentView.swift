@@ -15,6 +15,7 @@ final class RuntimeController: ObservableObject {
     @Published var isCompleted = false
     @Published var guestWindows: [GuestWindowSnapshot] = []
     @Published var guiCommandDiagnostics = "GUI commands: none received"
+    @Published var guestCursorStyle = 0
     @Published private(set) var logFileURL: URL?
 
     private var guiCommandTotals = [Int](repeating: 0, count: 10)
@@ -318,6 +319,8 @@ final class RuntimeController: ObservableObject {
                 if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
                     guestWindows[index].drawCommands.removeAll(keepingCapacity: true)
                 }
+            case 10: // setCursor; x is 0 for arrow and 1 for hand
+                guestCursorStyle = command.x == 1 ? 1 : 0
             default:
                 status = "未対応のGUIコマンドを受信したよ: \(command.type)"
             }
@@ -540,7 +543,7 @@ struct ContentView: View {
                                 Label("全画面で表示", systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.footnote)
                             }
-                            GuestWindowHost(windows: $model.guestWindows) { type, id, x, y in
+                            GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
                                 model.postGUIInput(type: type, windowID: id, x: x, y: y)
                             }
                             .frame(height: 360)
