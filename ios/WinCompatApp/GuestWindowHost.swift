@@ -86,18 +86,15 @@ struct GuestWindowHost: View {
                     onPan: { point, state in
                         handlePan(point, state: state, size: geometry.size)
                     },
-                    onLeftTap: { point in
-                        cursor = clamped(point, to: geometry.size)
+                    onLeftTap: { _ in
                         inputTrace = "1本指タップ検出"
                         send(type: 4, at: cursor, size: geometry.size)
                     },
-                    onRightTap: { point in
-                        cursor = clamped(point, to: geometry.size)
+                    onRightTap: { _ in
                         inputTrace = "2本指タップ検出"
                         send(type: 5, at: cursor, size: geometry.size)
                     },
-                    onWheel: { point, delta in
-                        cursor = clamped(point, to: geometry.size)
+                    onWheel: { _, delta in
                         inputTrace = "2本指スクロール検出: \(Int(delta))"
                         guard let window = windowAt(cursor, size: geometry.size) else {
                             wheelRemainder = 0
