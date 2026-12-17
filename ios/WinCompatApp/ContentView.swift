@@ -43,7 +43,7 @@ final class RuntimeController: ObservableObject {
     private var executionTask: Task<Void, Never>?
     private var executionGeneration: UInt64 = 0
     private var keyboardTargetWindowID: UInt64?
-    private var selectedAppID: UUID?
+    @Published private(set) var selectedAppID: UUID?
 
     init() {
         prepareLogFile()
@@ -759,12 +759,34 @@ struct ContentView: View {
     @State private var showingDLLPicker = false
     @State private var showingGuestDisplay = false
     @State private var guestTextInput = ""
+    @State private var appSearchText = ""
+    @State private var appSortOrder: AppLibrarySortOrder = .newest
     @FocusState private var guestTextInputFocused: Bool
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
         GridItem(.flexible(), spacing: 14)
     ]
+
+    private var filteredAppEntries: [AppLibraryEntry] {
+        let filtered = model.appLibraryEntries.filter {
+            appSearchText.isEmpty ||
+                $0.fileName.localizedCaseInsensitiveContains(appSearchText)
+        }
+        switch appSortOrder {
+        case .newest:
+            return filtered.sorted { $0.addedAt > $1.addedAt }
+        case .name:
+            return filtered.sorted {
+                $0.fileName.localizedCaseInsensitiveCompare($1.fileName) == .orderedAscending
+            }
+        case .mostUsed:
+            return filtered.sorted {
+                if $0.launchCount == $1.launchCount { return $0.addedAt > $1.addedAt }
+                return $0.launchCount > $1.launchCount
+            }
+        }
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -873,7 +895,7 @@ struct ContentView: View {
             switch result {
             case .success(let urls):
                 if let url = urls.first {
-                    model.load(url: url)
+                    model.importExecutable(url: url)
                 }
             case .failure(let error):
                 model.status = "ファイル選択エラー: " + error.localizedDescription
@@ -911,9 +933,35 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
 
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("アプリを検索", text: $appSearchText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !appSearchText.isEmpty {
+                            Button {
+                                appSearchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+
+                    Picker("並べ替え", selection: $appSortOrder) {
+                        ForEach(AppLibrarySortOrder.allCases) { order in
+                            Text(order.rawValue).tag(order)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
                     LazyVGrid(columns: columns, spacing: 14) {
-                        if let fileName = model.selectedFileName {
-                            VStack(alignment: .leading, spacing: 12) {
+                        ForEach(filteredAppEntries) { entry in
+                            VStack(alignment: .leading, spacing: 10) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 19)
                                         .fill(
@@ -923,36 +971,53 @@ struct ContentView: View {
                                                 endPoint: .bottomTrailing
                                             )
                                         )
-                                    Image(systemName: "app.fill")
-                                        .font(.system(size: 38, weight: .medium))
+                                    Text(String(entry.fileName.prefix(2)).uppercased())
+                                        .font(.system(size: 34, weight: .bold, design: .rounded))
                                         .foregroundStyle(.blue)
+                                        .minimumScaleFactor(0.5)
+                                        .lineLimit(1)
                                 }
                                 .frame(height: 112)
 
-                                Text(fileName)
+                                Text(entry.fileName)
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(2)
                                     .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
 
                                 Label(
-                                    model.isExecuting ? "実行中" : (model.isCompleted ? "終了" : "読み込み済み"),
-                                    systemImage: model.isExecuting ? "play.circle.fill" : "checkmark.circle"
+                                    model.selectedAppID == entry.id
+                                        ? (model.isExecuting ? "実行中" : "読み込み済み")
+                                        : "未読み込み",
+                                    systemImage: model.selectedAppID == entry.id
+                                        ? "checkmark.circle.fill" : "app"
                                 )
                                 .font(.caption)
-                                .foregroundStyle(model.isExecuting ? .green : .secondary)
+                                .foregroundStyle(model.selectedAppID == entry.id ? .green : .secondary)
+
+                                Text("実行回数: \\(entry.launchCount)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
 
                                 Button {
-                                    model.toggleExecution()
+                                    if model.selectedAppID == entry.id {
+                                        model.toggleExecution()
+                                    } else {
+                                        model.loadLibraryEntry(entry)
+                                    }
                                 } label: {
                                     Label(
-                                        model.isExecuting ? "一時停止" : "実行",
-                                        systemImage: model.isExecuting ? "pause.fill" : "play.fill"
+                                        model.selectedAppID == entry.id
+                                            ? (model.isExecuting ? "一時停止" : "実行")
+                                            : "読み込む",
+                                        systemImage: model.selectedAppID == entry.id
+                                            ? (model.isExecuting ? "pause.fill" : "play.fill")
+                                            : "arrow.down.circle"
                                     )
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(!model.canRun)
+                                .disabled(model.isExecuting && model.selectedAppID != entry.id)
                             }
                             .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
