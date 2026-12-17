@@ -1,0 +1,56 @@
+name: Build WinCompat x64 Core Smoke EXE
+# Builds a minimal no-import Windows x64 EXE for testing the general
+# PE32+ execution path independently of the GUI compatibility layer.
+
+on:
+  push:
+    branches:
+      - wc-131-Codex
+    paths:
+      - "samples/X64CoreSmokeTest/**"
+      - ".github/workflows/build-x64-core-smoke-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-x64-core-smoke-exe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install x86-64 MinGW toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64
+
+      - name: Build Windows x64 core smoke executable
+        run: |
+          x86_64-w64-mingw32-g++ \
+            -std=c++20 -O1 -fno-exceptions -fno-rtti \
+            -fno-stack-protector -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -nostdlib \
+            samples/X64CoreSmokeTest/X64CoreSmokeTest.cpp \
+            -o X64CoreSmokeTest.exe \
+            -Wl,-e,entry -Wl,--subsystem,console \
+            -Wl,--disable-dynamicbase
+
+      - name: Verify PE32+ format and absence of imports
+        run: |
+          x86_64-w64-mingw32-objdump -f X64CoreSmokeTest.exe
+          x86_64-w64-mingw32-objdump -p X64CoreSmokeTest.exe | tee pe-headers.txt
+          file X64CoreSmokeTest.exe
+          if grep -q "DLL Name:" pe-headers.txt; then
+            echo "The core smoke EXE unexpectedly imports a DLL."
+            exit 1
+          fi
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinCompat-X64-Core-SmokeTest
+          path: X64CoreSmokeTest.exe
+          if-no-files-found: error
+          retention-days: 14
