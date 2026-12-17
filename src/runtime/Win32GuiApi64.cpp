@@ -25,6 +25,9 @@ constexpr std::uint64_t kMaximumAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint64_t kHwndTag = 0x5743000000000000ULL;
 constexpr std::uint64_t kHdcTag = 0x4443000000000000ULL;
 constexpr std::uint64_t kBrushTag = 0x4243000000000000ULL;
+constexpr std::uint64_t kCursorTag = 0x4355000000000000ULL;
+constexpr std::uint64_t kArrowCursor = kCursorTag | 1U;
+constexpr std::uint64_t kHandCursor = kCursorTag | 2U;
 constexpr std::uint64_t kHwndIdMask = 0x0000ffffffffffffULL;
 constexpr std::uint64_t kInvalidWindowFilter =
     std::numeric_limits<std::uint64_t>::max();
@@ -43,6 +46,8 @@ constexpr std::uint32_t kWmClose = 0x0010U;
 constexpr std::uint32_t kWmQuit = 0x0012U;
 constexpr std::uint32_t kWmShowWindow = 0x0018U;
 constexpr std::uint32_t kWmSize = 0x0005U;
+constexpr std::uint32_t kWmMouseMove = 0x0200U;
+constexpr std::uint32_t kWmSetCursor = 0x0020U;
 constexpr std::uint32_t kWmNcCreate = 0x0081U;
 constexpr std::uint32_t kWmNcDestroy = 0x0082U;
 
@@ -282,6 +287,7 @@ struct Window {
     bool visible{false};
     bool invalidated{false};
     bool destroying{false};
+    std::uint64_t cursor{kArrowCursor};
 };
 
 class GuiWindowState final {
@@ -299,6 +305,7 @@ public:
     Win32GuiMessageQueue64 messages;
     std::uint64_t nextId{1U};
     std::uint64_t nextBrushId{1U};
+    std::uint64_t activeWindowId{0U};
 };
 
 bool validRange(std::uint64_t base) noexcept {
@@ -504,13 +511,13 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "PostMessageW", "UpdateWindow", "GetDC", "ReleaseDC",
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
-        "SetTextColor"
+        "SetTextColor", "LoadCursorW", "SetCursor"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
         symbol.name = names[index];
         const auto address = thunkBase + index * kStride;
-        const auto moduleName = index < kUser32GuiWin32Api64Count
+        const auto moduleName = (index < kUser32GuiWin32Api64Count || index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count)
             ? "user32.dll" : "gdi32.dll";
         if (dispatcher.hasHandler(address) ||
             registry.resolve(moduleName, symbol).status == ApiLookupStatus::found) {
@@ -809,10 +816,26 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             std::uint64_t value = 0U;
             std::string callbackDiagnostic;
-            if (!invokeWindowProcedure(
+            const auto previousActiveWindow = state->activeWindowId;
+            state->activeWindowId = window->id;
+            bool callbackSucceeded = true;
+            if (message.message == kWmMouseMove) {
+                std::uint64_t cursorResult = 0U;
+                callbackSucceeded = invokeWindowProcedure(
+                    window->windowProcedure, message.hwnd, kWmSetCursor,
+                    message.hwnd,
+                    static_cast<std::int64_t>((kWmMouseMove << 16U) | 1U),
+                    cpu, guest, dispatcher, state->executionContext,
+                    cursorResult, &callbackDiagnostic);
+            }
+            if (callbackSucceeded) {
+                callbackSucceeded = invokeWindowProcedure(
                     window->windowProcedure, message.hwnd, message.message,
                     message.wParam, message.lParam, cpu, guest, dispatcher,
-                    state->executionContext, value, &callbackDiagnostic)) {
+                    state->executionContext, value, &callbackDiagnostic);
+            }
+            state->activeWindowId = previousActiveWindow;
+            if (!callbackSucceeded) {
                 platform::GuiCommand diagnostic{};
                 diagnostic.type = platform::GuiCommandType::setWindowTitle;
                 diagnostic.windowId = window->id;
@@ -1257,6 +1280,44 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             ret(cpu, previousColor);
             return true;
+        },
+        [](CpuState64& cpu, Memory64&) {
+            const auto resource = arg(cpu, Register64::rdx) & 0xffffU;
+            if (resource == 32512U) ret(cpu, kArrowCursor);
+            else if (resource == 32649U) ret(cpu, kHandCursor);
+            else ret(cpu, 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto cursor = arg(cpu, Register64::rcx);
+            if (cursor != kArrowCursor && cursor != kHandCursor) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            auto found = state->windows.end();
+            if (state->activeWindowId != 0U)
+                found = state->windows.find(state->activeWindowId);
+            if (found == state->windows.end()) {
+                for (auto candidate = state->windows.begin();
+                     candidate != state->windows.end(); ++candidate) {
+                    if (candidate->second.visible) { found = candidate; break; }
+                }
+            }
+            if (found == state->windows.end()) { ret(cpu, 0U); return true; }
+            const auto previous = found->second.cursor;
+            platform::GuiCommand command{};
+            command.type = platform::GuiCommandType::setCursor;
+            command.windowId = found->second.id;
+            command.x = cursor == kHandCursor ? 1 : 0;
+            if (!state->bridge.publish(std::move(command))) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            found->second.cursor = cursor;
+            ret(cpu, previous);
+            return true;
         }
     }};
 
@@ -1271,7 +1332,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 static_cast<void>(dispatcher.unregisterHandler(address));
             }
             if (registryAdded[index]) {
-                const auto moduleName = index < kUser32GuiWin32Api64Count
+                const auto moduleName = (index < kUser32GuiWin32Api64Count || index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count)
                     ? "user32.dll" : "gdi32.dll";
                 static_cast<void>(registry.unregisterFunction(
                     moduleName, names[index], address));
@@ -1294,7 +1355,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ? dispatcher.registerRetryHandler(address, getMessage)
                 : dispatcher.registerHandler(address, handlers[index]);
             if (!dispatcherAdded[index]) throw 0;
-            const auto moduleName = index < kUser32GuiWin32Api64Count
+            const auto moduleName = (index < kUser32GuiWin32Api64Count || index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count)
                 ? "user32.dll" : "gdi32.dll";
             registryAdded[index] = registry.registerFunction(
                 moduleName, names[index], address);
