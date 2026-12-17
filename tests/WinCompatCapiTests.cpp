@@ -159,12 +159,31 @@ int main() {
         return 1;
     }
 
+    wc_memory_stats initialMemory{};
+    if (wc_runtime_get_memory_stats(runtime, &initialMemory) != WC_RUNTIME_OK ||
+        initialMemory.capacity_bytes != 64U * 1024U * 1024U ||
+        initialMemory.mapped_bytes > initialMemory.capacity_bytes ||
+        initialMemory.region_count == 0U) {
+        std::cerr << "FAILED: C API initial guest memory statistics\\n";
+        wc_runtime_destroy(runtime);
+        return 1;
+    }
+
     const auto image = makeMinimalExecutable();
     const int loadResult = wc_runtime_load_executable(
         runtime, image.data(), image.size(), "C:/app/minimal.exe");
     if (loadResult != WC_RUNTIME_OK) {
         std::cerr << "FAILED: C API executable load: "
                   << wc_runtime_last_error(runtime) << '\\n';
+        wc_runtime_destroy(runtime);
+        return 1;
+    }
+
+    wc_memory_stats loadedMemory{};
+    if (wc_runtime_get_memory_stats(runtime, &loadedMemory) != WC_RUNTIME_OK ||
+        loadedMemory.mapped_bytes < initialMemory.mapped_bytes ||
+        loadedMemory.region_count < initialMemory.region_count) {
+        std::cerr << "FAILED: C API loaded guest memory statistics\\n";
         wc_runtime_destroy(runtime);
         return 1;
     }
