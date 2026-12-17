@@ -366,12 +366,14 @@ bool invokeWindowProcedure(
     std::uint64_t wParam, std::int64_t lParam, const CpuState64& caller,
     Memory64& memory, GuestApiDispatcher64& dispatcher,
     Win32GuiExecutionContext64* executionContext,
-    std::uint64_t& returnValue) {
+    std::uint64_t& returnValue, std::string* diagnostic = nullptr) {
     returnValue = 0U;
+    if (diagnostic != nullptr) diagnostic->clear();
     if (executionContext == nullptr || executionContext->codeRegions == nullptr ||
         executionContext->exitAddress == nullptr ||
         executionContext->codeRegions->empty() ||
         *executionContext->exitAddress == 0U) {
+        if (diagnostic != nullptr) *diagnostic = "WndProc callback context is unavailable";
         return false;
     }
 
@@ -379,6 +381,7 @@ bool invokeWindowProcedure(
     if (!memory.mapFirstAvailable(
             kCallbackStackSize, kCallbackStackSize, 0x0000000010000000ULL,
             0x0000800000000000ULL, {true, true, false}, stackBase)) {
+        if (diagnostic != nullptr) *diagnostic = "WndProc callback stack allocation failed";
         return false;
     }
     struct StackMapping final {
@@ -400,6 +403,7 @@ bool invokeWindowProcedure(
     if (!memory.write64(
             callback.registers[cpu::registerIndex(Register64::rsp)],
             *executionContext->exitAddress)) {
+        if (diagnostic != nullptr) *diagnostic = "WndProc callback return address setup failed";
         return false;
     }
 
@@ -407,11 +411,18 @@ bool invokeWindowProcedure(
         const auto execution = run64WithApiDispatch(
             memory, *executionContext->codeRegions, callback, dispatcher,
             *executionContext->exitAddress, 1000000U);
-        if (!execution.completed()) return false;
+        if (!execution.completed()) {
+            if (diagnostic != nullptr) {
+                *diagnostic = "WndProc failed: " + execution.error +
+                    " (RIP=" + std::to_string(execution.state.rip) + ")";
+            }
+            return false;
+        }
         returnValue = execution.state.registers[
             cpu::registerIndex(Register64::rax)];
         return true;
     } catch (...) {
+        if (diagnostic != nullptr) *diagnostic = "WndProc callback raised an exception";
         return false;
     }
 }
@@ -784,13 +795,27 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 return true;
             }
             std::uint64_t value = 0U;
+            std::string callbackDiagnostic;
             if (!invokeWindowProcedure(
                     window->windowProcedure, message.hwnd, message.message,
                     message.wParam, message.lParam, cpu, guest, dispatcher,
-                    state->executionContext, value)) {
+                    state->executionContext, value, &callbackDiagnostic)) {
+                platform::GuiCommand diagnostic{};
+                diagnostic.type = platform::GuiCommandType::setWindowTitle;
+                diagnostic.windowId = window->id;
+                diagnostic.text = callbackDiagnostic.empty()
+                    ? "WndProc callback failed" : callbackDiagnostic;
+                static_cast<void>(state->bridge.publish(std::move(diagnostic)));
                 environment.setLastError(kErrorNotSupported);
                 ret(cpu, 0U);
                 return true;
+            }
+            if (message.message == kWmPaint) {
+                platform::GuiCommand diagnostic{};
+                diagnostic.type = platform::GuiCommandType::setWindowTitle;
+                diagnostic.windowId = window->id;
+                diagnostic.text = "WndProc WM_PAINT completed";
+                static_cast<void>(state->bridge.publish(std::move(diagnostic)));
             }
             ret(cpu, value);
             return true;
