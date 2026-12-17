@@ -783,6 +783,27 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             // the architectural 32-bit write also clears the upper half.
             writeGprWidth(state, decoded.reg, result, destination64);
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode == 0x98U) {
+            // CBW/CWDE/CDQE: sign-extend AL/AX/EAX into AX/EAX/RAX.
+            const auto raxIndex = registerIndex(Register64::rax);
+            if (hasRex && (rex & 0x08U) != 0U) {
+                state.registers[raxIndex] = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(
+                        static_cast<std::int32_t>(state.registers[raxIndex])));
+            } else if (operandSize16) {
+                const auto low = static_cast<std::uint16_t>(
+                    static_cast<std::int16_t>(
+                        static_cast<std::int8_t>(state.registers[raxIndex] & 0xffU)));
+                state.registers[raxIndex] =
+                    (state.registers[raxIndex] & ~0xffffULL) | low;
+            } else {
+                writeGprWidth(state, raxIndex,
+                    static_cast<std::uint32_t>(
+                        static_cast<std::int32_t>(
+                            static_cast<std::int16_t>(state.registers[raxIndex] & 0xffffU))),
+                    false);
+            }
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (opcode == 0x99U) {
             // CWD/CDQ/CQO: sign-extend AX/EAX/RAX into DX:AX/EDX:EAX/RDX:RAX.
             const auto raxIndex = registerIndex(Register64::rax);
