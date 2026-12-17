@@ -1242,7 +1242,8 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 }
             } else {
                 return failure(state, StopReason64::invalidOpcode, executed,
-                               "Unsupported F7 unary group extension");
+                               "Unsupported F7 unary group extension /" +
+                                   std::to_string(operation));
             }
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0xC1U) {
