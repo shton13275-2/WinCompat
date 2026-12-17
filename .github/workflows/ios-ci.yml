@@ -29,7 +29,7 @@ concurrency:
 jobs:
   ios-device-build:
     name: Build iOS app and core (arm64 device)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
           -DCMAKE_SYSTEM_NAME=iOS
           -DCMAKE_OSX_SYSROOT=iphoneos
           -DCMAKE_OSX_ARCHITECTURES=arm64
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0
           -DBUILD_TESTING=OFF
       - name: Build portable WinCompat core for iOS device
         run: cmake --build build-ios-device --target wincompat_core --parallel 2
