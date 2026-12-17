@@ -1116,7 +1116,12 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             const auto result = opcode == 0x05U
                 ? (left + right) & widthMask(width)
                 : (left - right) & widthMask(width);
-            writeGprWidth(state, accumulator, result, width == 4U || width == 8U);
+            if (width == 2U) {
+                state.registers[accumulator] =
+                    (state.registers[accumulator] & ~0xFFFFULL) | result;
+            } else {
+                writeGprWidth(state, accumulator, result, true);
+            }
             if (opcode == 0x05U)
                 updateWidthAddFlags(state, left, right, result, width);
             else
