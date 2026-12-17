@@ -51,6 +51,7 @@ struct GuestWindowHost: View {
     @Binding var windows: [GuestWindowSnapshot]
     var onInput: (UInt32, UInt64, Int32, Int32) -> Void
     @State private var cursor = CGPoint(x: 180, y: 150)
+    @State private var cursorIsClickable = false
     @State private var wheelRemainder: CGFloat = 0
     @State private var inputTrace = "入力待機中"
 
@@ -75,7 +76,7 @@ struct GuestWindowHost: View {
                     }
                 }
 
-                Image(systemName: "cursorarrow")
+                Image(systemName: cursorIsClickable ? "hand.point.up.left.fill" : "cursorarrow")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(.black)
                     .shadow(color: .white, radius: 2)
@@ -130,9 +131,11 @@ struct GuestWindowHost: View {
             .clipped()
             .onAppear {
                 cursor = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                cursorIsClickable = isClickableArea(cursor, size: geometry.size)
             }
             .onChange(of: geometry.size) { newSize in
                 cursor = clamped(cursor, to: newSize)
+                cursorIsClickable = isClickableArea(cursor, size: newSize)
             }
         }
     }
@@ -198,6 +201,7 @@ struct GuestWindowHost: View {
                 CGPoint(x: cursor.x + point.x, y: cursor.y + point.y),
                 to: size
             )
+            cursorIsClickable = isClickableArea(cursor, size: size)
             send(type: 3, at: cursor, size: size)
         case .ended, .cancelled, .failed:
             break
@@ -218,6 +222,22 @@ struct GuestWindowHost: View {
         }
     }
 
+    // The native host currently owns one explicit clickable region: the
+    // simulated title-bar close target. Guest-drawn controls need Win32
+    // WM_SETCURSOR/SetCursor support before they can be identified reliably.
+    private func isClickableArea(_ point: CGPoint, size: CGSize) -> Bool {
+        guard let window = windowAt(point, size: size) else { return false }
+        let windowOrigin = origin(of: window, size: size)
+        let scale = displayScale(for: window, within: size)
+        let displayWidth = window.width * scale.width
+        let closeRect = CGRect(
+            x: windowOrigin.x + displayWidth - GuestWindowLayout.closeTargetWidth,
+            y: windowOrigin.y,
+            width: GuestWindowLayout.closeTargetWidth,
+            height: GuestWindowLayout.titleBarHeight
+        )
+        return closeRect.contains(point)
+    }
     private func bringToFront(_ windowID: UInt64) {
         guard let index = windows.firstIndex(where: { $0.id == windowID }),
               index != windows.count - 1 else { return }
