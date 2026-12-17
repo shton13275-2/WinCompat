@@ -16,6 +16,7 @@ final class RuntimeController: ObservableObject {
     @Published var guestWindows: [GuestWindowSnapshot] = []
     @Published var guiCommandDiagnostics = "GUI commands: none received"
     @Published var preflightReport = "EXE未選択"
+    @Published var memoryStatsReport = "ランタイム未初期化"
     @Published var guestCursorStyle = 0
     @Published private(set) var logFileURL: URL?
 
@@ -544,6 +545,28 @@ final class RuntimeController: ObservableObject {
         return true
     }
 
+    func refreshMemoryStats() {
+        guard let runtime else {
+            memoryStatsReport = "ランタイム未初期化"
+            return
+        }
+        var stats = wc_memory_stats()
+        guard wc_runtime_get_memory_stats(runtime, &stats) == WC_RUNTIME_OK.rawValue else {
+            memoryStatsReport = "メモリ情報を取得できないよ"
+            return
+        }
+        let capacity = ByteCountFormatter.string(fromByteCount: Int64(stats.capacity_bytes), countStyle: .memory)
+        let mapped = ByteCountFormatter.string(fromByteCount: Int64(stats.mapped_bytes), countStyle: .memory)
+        let free = ByteCountFormatter.string(fromByteCount: Int64(stats.free_bytes), countStyle: .memory)
+        memoryStatsReport = """
+        ゲストアドレス空間
+        割り当て済み: \\(mapped)
+        空き容量: \\(free)
+        上限: \\(capacity)
+        メモリ領域数: \\(stats.region_count)
+        """
+    }
+
     func runOneQuantum() {
         guard let runtime, canRun else { return }
         let clockResult = wc_runtime_advance_virtual_time(runtime, 16)
@@ -557,6 +580,7 @@ final class RuntimeController: ObservableObject {
         var exitCode: UInt64 = 0
         let result = wc_runtime_run_quantum(runtime, 10_000, &exitCode)
         pollGUICommands()
+        refreshMemoryStats()
 
         if result == WC_RUNTIME_YIELDED.rawValue {
             status = "実行中（次の実行単位を待ってる）"
@@ -999,6 +1023,18 @@ struct ContentView: View {
                     Text(model.preflightReport)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
+                }
+
+                Section("メモリビューア") {
+                    Text(model.memoryStatsReport)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    Button {
+                        model.refreshMemoryStats()
+                    } label: {
+                        Label("メモリ情報を更新", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(!model.hasRuntime)
                 }
 
                 Section("GUI診断") {
