@@ -962,6 +962,10 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
 
                     LazyVGrid(columns: columns, spacing: 14) {
+                        if filteredAppEntries.isEmpty && !appSearchText.isEmpty {
+                            ContentUnavailableView.search(text: appSearchText)
+                                .gridCellColumns(2)
+                        }
                         ForEach(filteredAppEntries) { entry in
                             VStack(alignment: .leading, spacing: 10) {
                                 ZStack {
@@ -1001,7 +1005,7 @@ struct ContentView: View {
                                     .foregroundStyle(.secondary)
 
                                 Button {
-                                    if model.selectedAppID == entry.id {
+                                    if model.selectedAppID == entry.id && !model.isCompleted {
                                         model.toggleExecution()
                                     } else {
                                         model.loadLibraryEntry(entry)
@@ -1009,10 +1013,10 @@ struct ContentView: View {
                                 } label: {
                                     Label(
                                         model.selectedAppID == entry.id
-                                            ? (model.isExecuting ? "一時停止" : "実行")
+                                            ? (model.isCompleted ? "再読み込み" : (model.isExecuting ? "一時停止" : "実行"))
                                             : "読み込む",
                                         systemImage: model.selectedAppID == entry.id
-                                            ? (model.isExecuting ? "pause.fill" : "play.fill")
+                                            ? (model.isCompleted ? "arrow.clockwise" : (model.isExecuting ? "pause.fill" : "play.fill"))
                                             : "arrow.down.circle"
                                     )
                                     .font(.subheadline.weight(.semibold))
