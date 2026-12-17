@@ -1092,21 +1092,37 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 (((rex & 0x01U) != 0U) ? 8U : 0U);
             state.registers[reg] = readU64(code, cursor);
             state.rip = codeBase + static_cast<std::uint64_t>(cursor + 8U);
-        } else if ((opcode == 0x05U || opcode == 0x2DU) &&
-                   hasRex && (rex & 0x08U) != 0U) {
-            if (!hasRange(code, cursor, 4U))
+        } else if (opcode == 0x05U || opcode == 0x2DU) {
+            // ADD/SUB accumulator, immediate. In 64-bit mode the default
+            // operand width is still 32 bits; only REX.W selects 64 bits.
+            const std::size_t width =
+                hasRex && (rex & 0x08U) != 0U ? 8U
+                : (operandSize16 ? 2U : 4U);
+            const std::size_t immediateWidth = width == 8U ? 4U : width;
+            if (!hasRange(code, cursor, immediateWidth))
                 return failure(state, StopReason64::truncatedInstruction,
-                               executed, "Truncated 64-bit arithmetic immediate");
-            const auto immediate = static_cast<std::uint64_t>(
-                static_cast<std::int64_t>(
-                    static_cast<std::int32_t>(readU32(code, cursor))));
-            const auto left = state.registers[registerIndex(Register64::rax)];
-            const auto result = opcode == 0x05U ? left + immediate
-                                                : left - immediate;
-            state.registers[registerIndex(Register64::rax)] = result;
-            if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
-            else updateSubFlags(state, left, immediate, result);
-            state.rip = codeBase + static_cast<std::uint64_t>(cursor + 4U);
+                               executed, "Truncated arithmetic accumulator immediate");
+            std::uint64_t immediate = immediateWidth == 2U
+                ? static_cast<std::uint64_t>(readU16(code, cursor))
+                : static_cast<std::uint64_t>(readU32(code, cursor));
+            if (width == 8U) {
+                immediate = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(
+                        static_cast<std::int32_t>(immediate)));
+            }
+            const auto accumulator = registerIndex(Register64::rax);
+            const auto left = state.registers[accumulator] & widthMask(width);
+            const auto right = immediate & widthMask(width);
+            const auto result = opcode == 0x05U
+                ? (left + right) & widthMask(width)
+                : (left - right) & widthMask(width);
+            writeGprWidth(state, accumulator, result, width == 4U || width == 8U);
+            if (opcode == 0x05U)
+                updateWidthAddFlags(state, left, right, result, width);
+            else
+                updateWidthSubFlags(state, left, right, result, width);
+            state.rip = codeBase +
+                static_cast<std::uint64_t>(cursor + immediateWidth);
         } else if (opcode == 0x3DU) {
             // CMP accumulator, immediate (AL/AX/EAX/RAX).
             const std::size_t width =
