@@ -1405,6 +1405,37 @@ int main() {
     }
 
     {
+        constexpr std::uint64_t stosByteBase = 0x0000000146100000ULL;
+        Memory64 stosByteMemory(0x1000U);
+        ok &= expect(stosByteMemory.map(
+                         stosByteBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps guest memory for REP STOSB");
+        CpuState64 stosByteState{};
+        stosByteState.registers[registerIndex(Register64::rax)] = 0x5AU;
+        stosByteState.registers[registerIndex(Register64::rcx)] = 4U;
+        stosByteState.registers[registerIndex(Register64::rdi)] =
+            stosByteBase + 0x200U;
+        constexpr std::array<std::uint8_t, 2U> repStosb{0xF3U, 0xAAU};
+        const auto stosByteResult =
+            run64(repStosb, stosByteMemory, stosByteState);
+        constexpr std::array<std::uint8_t, 4U> expectedBytes{
+            0x5AU, 0x5AU, 0x5AU, 0x5AU
+        };
+        std::array<std::uint8_t, 4U> storedBytes{};
+        ok &= expect(stosByteResult.completed() &&
+                         stosByteMemory.readBytes(
+                             stosByteBase + 0x200U, storedBytes) &&
+                         storedBytes == expectedBytes &&
+                         stosByteResult.state.registers[
+                             registerIndex(Register64::rcx)] == 0U &&
+                         stosByteResult.state.registers[
+                             registerIndex(Register64::rdi)] ==
+                             stosByteBase + 0x204U,
+                     "REP STOSB fills RCX bytes and advances RDI");
+    }
+
+    {
         CpuState64 leaState{};
         leaState.registers[registerIndex(Register64::rdx)] = 0x1234567800000300ULL;
         constexpr std::array<std::uint8_t, 6U> leaEax{
