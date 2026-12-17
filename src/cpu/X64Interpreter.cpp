@@ -1095,7 +1095,113 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    "MOV moffs destination is unmapped or not writable");
             }
             state.rip = codeBase + static_cast<std::uint64_t>(cursor);
-        } else if (opcode == 0xC6U || opcode == 0xC7U) {
+        } else if (opcode == 0xF7U) {
+            // Unary 16/32/64-bit group. NEG (/3) is needed by common
+            // compiler-generated prologues and integer expressions.
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, codeBase,
+                             decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            if ((decoded.reg & 7U) != 3U)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported F7 unary group extension");
+            const std::size_t width = hasRex && (rex & 0x08U) != 0U
+                ? 8U : (operandSize16 ? 2U : 4U);
+            std::uint64_t operand = 0U;
+            if (!readOperandWidth(decoded.rm, state, memory, width,
+                                  hasRex, operand))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "NEG source is unmapped or unreadable");
+            const auto mask = widthMask(width);
+            operand &= mask;
+            const auto result = (0U - operand) & mask;
+            updateWidthSubFlags(state, 0U, operand, result, width);
+            if (operand != 0U) state.rflags |= flags64::carry;
+            if (!writeOperandWidth(decoded.rm, state, memory, width,
+                                   hasRex, result))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "NEG destination is unmapped or not writable");
+            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode == 0xC1U) {
+            // Immediate shifts: SHL (/4), SHR (/5), SAR (/7).
+            DecodedModRm decoded{};
+            std::string decodeError;
+            if (!decodeModRm(code, cursor, rex, state, codeBase,
+                             decoded, decodeError))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, decodeError);
+            if (!hasRange(code, decoded.next, 1U))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated immediate shift count");
+            const auto operation = decoded.reg & 7U;
+            if (operation != 4U && operation != 5U && operation != 7U)
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported immediate shift group extension");
+            const std::size_t width = hasRex && (rex & 0x08U) != 0U
+                ? 8U : (operandSize16 ? 2U : 4U);
+            const unsigned int countMask = width == 8U ? 0x3FU : 0x1FU;
+            const unsigned int count = code[decoded.next] & countMask;
+            std::uint64_t value = 0U;
+            if (!readOperandWidth(decoded.rm, state, memory, width,
+                                  hasRex, value))
+                return failure(state, StopReason64::memoryFault, executed,
+                               "Shift destination is unmapped or unreadable");
+            const auto mask = widthMask(width);
+            const auto signBit = 1ULL << (width * 8U - 1U);
+            value &= mask;
+            if (count != 0U) {
+                std::uint64_t result = 0U;
+                const auto oldCarry = (state.rflags & flags64::carry) != 0U;
+                if (operation == 4U) {
+                    if (count <= width * 8U)
+                        state.rflags = (state.rflags & ~flags64::carry) |
+                            (((value >> (width * 8U - count)) & 1U)
+                                ? flags64::carry : 0U);
+                    else state.rflags &= ~flags64::carry;
+                    result = count < width * 8U ? (value << count) & mask : 0U;
+                } else if (operation == 5U) {
+                    if (count <= width * 8U)
+                        state.rflags = (state.rflags & ~flags64::carry) |
+                            (((value >> (count - 1U)) & 1U)
+                                ? flags64::carry : 0U);
+                    else state.rflags &= ~flags64::carry;
+                    result = count < width * 8U ? value >> count : 0U;
+                } else {
+                    const bool negative = (value & signBit) != 0U;
+                    if (count <= width * 8U)
+                        state.rflags = (state.rflags & ~flags64::carry) |
+                            (((value >> (count - 1U)) & 1U)
+                                ? flags64::carry : 0U);
+                    else state.rflags &= ~flags64::carry;
+                    if (count >= width * 8U)
+                        result = negative ? mask : 0U;
+                    else {
+                        result = value >> count;
+                        if (negative)
+                            result |= mask ^ (mask >> count);
+                    }
+                }
+                updateWidthLogicFlags(state, result, width);
+                if (operation == 4U && count == 1U &&
+                    ((result & signBit) != 0U) !=
+                    ((state.rflags & flags64::carry) != 0U))
+                    state.rflags |= flags64::overflow;
+                else if (operation == 5U && count == 1U &&
+                         (value & signBit) != 0U)
+                    state.rflags |= flags64::overflow;
+                else if (operation == 7U)
+                    state.rflags &= ~flags64::overflow;
+                (void)oldCarry;
+                if (!writeOperandWidth(decoded.rm, state, memory, width,
+                                       hasRex, result))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "Shift destination is not writable");
+            }
+            state.rip = codeBase + static_cast<std::uint64_t>(
+                decoded.next + 1U);
+        } else if (opcode == 0xC6U || opcode == 0xC7U) 
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
