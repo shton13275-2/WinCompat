@@ -125,7 +125,6 @@ final class RuntimeController: ObservableObject {
 
             do {
                 let data = try Data(contentsOf: url)
-            preflightReport = inspectExecutable(data)
                 guard !data.isEmpty else {
                     status = "空のDLLは登録できないよ: " + url.lastPathComponent
                     return
@@ -251,6 +250,7 @@ final class RuntimeController: ObservableObject {
 
         do {
             let data = try Data(contentsOf: url)
+            preflightReport = inspectExecutable(data)
             let loadResult = data.withUnsafeBytes { rawBuffer in
                 ("C:/WinCompat/" + url.lastPathComponent).withCString { guestPath in
                     wc_runtime_load_executable(
