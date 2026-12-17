@@ -25,6 +25,7 @@ struct GuestWindowSnapshot: Identifiable {
     var offsetX: CGFloat
     var offsetY: CGFloat
     var isVisible: Bool
+    var isUserResized: Bool
     var drawCommands: [GuestDrawCommand]
     var editControls: [GuestEditControlSnapshot]
 
@@ -36,6 +37,7 @@ struct GuestWindowSnapshot: Identifiable {
         offsetX: CGFloat = 0,
         offsetY: CGFloat = 0,
         isVisible: Bool = true,
+        isUserResized: Bool = false,
         drawCommands: [GuestDrawCommand] = [],
         editControls: [GuestEditControlSnapshot] = []
     ) {
@@ -46,6 +48,7 @@ struct GuestWindowSnapshot: Identifiable {
         self.offsetX = offsetX
         self.offsetY = offsetY
         self.isVisible = isVisible
+        self.isUserResized = isUserResized
         self.drawCommands = drawCommands
         self.editControls = editControls
     }
@@ -124,6 +127,7 @@ struct GuestWindowHost: View {
                                 }
                                 windows[index].width = width
                                 windows[index].height = height
+                                windows[index].isUserResized = true
                             }
                         )
                         .position(
@@ -307,9 +311,8 @@ struct GuestWindowHost: View {
     private func displayScale(for window: GuestWindowSnapshot, within size: CGSize) -> CGSize {
         let availableWidth = max(1, size.width - 16)
         let availableHeight = max(1, size.height - 16 - GuestWindowLayout.titleBarHeight)
-        if size.width > size.height {
-            // In landscape, expand the guest client area to the full available
-            // width while independently fitting its height to the screen.
+        if size.width > size.height && !window.isUserResized {
+            // Unresized windows expand to the available landscape width.
             return CGSize(
                 width: availableWidth / window.width,
                 height: min(1, availableHeight / window.height)
