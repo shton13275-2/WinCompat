@@ -24,7 +24,7 @@ functions from `kernel32.dll`:
 
 ## Expected result
 
-A successful run returns **`0x57460001`** (decimal `1464207361`).
+A successful run returns **`0x57460001`** (decimal `1464205313`).
 
 Failure codes identify the stage:
 
