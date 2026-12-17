@@ -1107,7 +1107,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             else
                 writeGprWidth(state, reg, value, is64Bit);
             state.rip = codeBase + static_cast<std::uint64_t>(cursor + immediateWidth);
-        } else if (opcode == 0x8DU && hasRex && (rex & 0x08U) != 0U) {
+        } else if (opcode == 0x8DU) {
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
@@ -1116,7 +1116,14 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (decoded.rm.isRegister)
                 return failure(state, StopReason64::invalidOpcode, executed,
                                "LEA requires a memory addressing form");
-            state.registers[decoded.reg] = decoded.rm.address;
+            const std::size_t width =
+                hasRex && (rex & 0x08U) != 0U ? 8U
+                : (operandSize16 ? 2U : 4U);
+            if (!writeOperandWidth(Operand{true, decoded.reg, 0U}, state,
+                                   nullptr, width, hasRex,
+                                   decoded.rm.address))
+                return failure(state, StopReason64::invalidState, executed,
+                               "LEA destination register is invalid");
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0x80U || opcode == 0x81U || opcode == 0x83U) {
             DecodedModRm decoded{};
