@@ -155,8 +155,8 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
 } // namespace
 
 extern "C" void entry() {
-    g_arrowCursor = LoadCursorW(nullptr, IDC_ARROW);
-    g_handCursor = LoadCursorW(nullptr, IDC_HAND);
+    g_arrowCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    g_handCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));
 
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
