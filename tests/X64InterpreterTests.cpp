@@ -1436,6 +1436,50 @@ int main() {
     }
 
     {
+        constexpr std::uint64_t sequenceBase = 0x0000000146200000ULL;
+        Memory64 sequenceMemory(0x1000U);
+        ok &= expect(sequenceMemory.map(
+                         sequenceBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps guest memory for REP STOSB followed by stack MOV");
+        CpuState64 sequenceState{};
+        sequenceState.registers[registerIndex(Register64::rax)] = 0x5AU;
+        sequenceState.registers[registerIndex(Register64::rcx)] = 2U;
+        sequenceState.registers[registerIndex(Register64::rdi)] =
+            sequenceBase + 0x100U;
+        sequenceState.registers[registerIndex(Register64::rsp)] =
+            sequenceBase + 0x800U;
+        constexpr std::array<std::uint8_t, 10U> repStosbThenMovStack{
+            0xF3U, 0xAAU,                         // rep stosb
+            0xC7U, 0x44U, 0x24U, 0x48U,           // mov dword ptr [rsp+0x48], 0
+            0x00U, 0x00U, 0x00U, 0x00U
+        };
+        const auto sequenceResult = run64(
+            repStosbThenMovStack, sequenceMemory, sequenceState);
+        constexpr std::array<std::uint8_t, 2U> expectedSequenceBytes{
+            0x5AU, 0x5AU
+        };
+        std::array<std::uint8_t, 2U> storedSequenceBytes{};
+        std::array<std::uint8_t, 4U> storedStackDword{
+            0xFFU, 0xFFU, 0xFFU, 0xFFU
+        };
+        ok &= expect(sequenceResult.completed() &&
+                         sequenceMemory.readBytes(
+                             sequenceBase + 0x100U, storedSequenceBytes) &&
+                         storedSequenceBytes == expectedSequenceBytes &&
+                         sequenceMemory.readBytes(
+                             sequenceBase + 0x848U, storedStackDword) &&
+                         storedStackDword == std::array<std::uint8_t, 4U>{
+                             0U, 0U, 0U, 0U} &&
+                         sequenceResult.state.registers[
+                             registerIndex(Register64::rcx)] == 0U &&
+                         sequenceResult.state.registers[
+                             registerIndex(Register64::rdi)] ==
+                             sequenceBase + 0x102U,
+                     "executes REP STOSB followed by C7 [RSP+disp8], imm32");
+    }
+
+    {
         CpuState64 leaState{};
         leaState.registers[registerIndex(Register64::rdx)] = 0x1234567800000300ULL;
         constexpr std::array<std::uint8_t, 6U> leaEax{
