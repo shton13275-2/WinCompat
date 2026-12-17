@@ -413,8 +413,11 @@ bool invokeWindowProcedure(
             *executionContext->exitAddress, 1000000U);
         if (!execution.completed()) {
             if (diagnostic != nullptr) {
-                *diagnostic = "WndProc failed: " + execution.error +
-                    " (RIP=" + std::to_string(execution.state.rip) + ")";
+                // Keep the title-bar diagnostic short enough to remain visible
+                // on the iOS window chrome while preserving the failure RIP.
+                const auto reason = execution.error.substr(0U, 18U);
+                *diagnostic = "WndProc RIP=" +
+                    std::to_string(execution.state.rip) + " " + reason;
             }
             return false;
         }
