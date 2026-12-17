@@ -61,6 +61,10 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
         g_lastInputMessage = message;
     }
     switch (message) {
+    case WM_SETCURSOR:
+        // WinCompat synthesizes this before WM_MOUSEMOVE. The sample chooses
+        // its cursor in WM_MOUSEMOVE, so consume the notification here.
+        return 1;
     case WM_MOUSEMOVE: {
         const auto x = static_cast<int>(LOWORD(lParam));
         const auto y = static_cast<int>(HIWORD(lParam));
