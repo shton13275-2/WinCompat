@@ -257,11 +257,11 @@ final class RuntimeController: ObservableObject {
 
     private func inspectExecutable(_ data: Data) -> String {
         func u16(_ offset: Int) -> UInt16? {
-            guard offset >= 0, offset + 2 <= data.count else { return nil }
+            guard offset >= 0, offset <= data.count - 2 else { return nil }
             return UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
         }
         func u32(_ offset: Int) -> UInt32? {
-            guard offset >= 0, offset + 4 <= data.count else { return nil }
+            guard offset >= 0, offset <= data.count - 4 else { return nil }
             return UInt32(data[offset]) |
                 (UInt32(data[offset + 1]) << 8) |
                 (UInt32(data[offset + 2]) << 16) |
@@ -270,7 +270,8 @@ final class RuntimeController: ObservableObject {
 
         guard data.count >= 64, u16(0) == 0x5A4D,
               let peOffsetValue = u32(0x3C),
-              peOffsetValue > 0 else {
+              peOffsetValue > 0,
+              peOffsetValue <= UInt32(Int.max) else {
             return "検査結果: MZヘッダーが見つからないか、ファイルが短すぎるよ"
         }
         let peOffset = Int(peOffsetValue)
@@ -292,18 +293,48 @@ final class RuntimeController: ObservableObject {
         let machineName = machine == 0x8664 ? "x64" :
             (machine == 0x14C ? "x86" : String(format: "不明 (0x%04X)", machine))
         let optionalOffset = peOffset + 24
-        let subsystemOffset = optionalOffset + 68
-        let subsystem = u16(subsystemOffset).map { value -> String in
-            switch value {
-            case 2: return "Windows GUI"
-            case 3: return "Windows CUI"
-            case 1: return "Native"
-            default: return "不明 (\(value))"
-            }
-        } ?? "読み取り不可"
         let headerEnd = optionalOffset + Int(optionalSize)
-        guard headerEnd <= data.count else {
+        guard headerEnd >= optionalOffset, headerEnd <= data.count else {
             return "検査結果: Optional Headerのサイズが不正だよ"
+        }
+        guard optionalSize >= 70, let subsystemValue = u16(optionalOffset + 68) else {
+            return "検査結果: Optional Headerが短すぎるよ"
+        }
+        let subsystem: String
+        switch subsystemValue {
+        case 2: subsystem = "Windows GUI"
+        case 3: subsystem = "Windows CUI"
+        case 1: subsystem = "Native"
+        default: subsystem = "不明 (\(subsystemValue))"
+        }
+
+        guard sectionCount > 0, sectionCount <= 96 else {
+            return "検査結果: セクション数が不正だよ (\(sectionCount))"
+        }
+        let sectionTableOffset = headerEnd
+        let sectionTableBytes = Int(sectionCount) * 40
+        guard sectionTableOffset <= data.count,
+              sectionTableBytes <= data.count - sectionTableOffset else {
+            return "検査結果: セクションテーブルがファイル範囲外だよ"
+        }
+
+        var sections: [(virtualAddress: UInt32, virtualSize: UInt32,
+                        rawOffset: UInt32, rawSize: UInt32)] = []
+        for index in 0..<Int(sectionCount) {
+            let offset = sectionTableOffset + index * 40
+            guard let virtualSize = u32(offset + 8),
+                  let virtualAddress = u32(offset + 12),
+                  let rawSize = u32(offset + 16),
+                  let rawOffset = u32(offset + 20) else {
+                return "検査結果: セクション情報を読み取れないよ"
+            }
+            if rawSize > 0 {
+                guard rawOffset <= UInt32(data.count),
+                      rawSize <= UInt32(data.count) - rawOffset else {
+                    return "検査結果: セクション \(index + 1) のデータがファイル範囲外だよ"
+                }
+            }
+            sections.append((virtualAddress, virtualSize, rawOffset, rawSize))
         }
 
         var lines = [
@@ -313,12 +344,70 @@ final class RuntimeController: ObservableObject {
             "セクション数: \(sectionCount)",
             "サブシステム: \(subsystem)"
         ]
-        if machine == 0x8664 && optionalMagic == 0x20B {
-            lines.append("判定: WinCompatのx64対象形式")
-        } else {
+        if machine != 0x8664 || optionalMagic != 0x20B {
             lines.append("判定: 現在のx64実行対象とは形式が異なるよ")
+            return lines.joined(separator: "\n")
         }
-        lines.append("注意: DLL依存関係・命令/APIの対応までは未検査")
+
+        lines.append("判定: WinCompatのx64対象形式")
+        if optionalSize >= 128, u32(optionalOffset + 108).map({ $0 > 1 }) == true,
+           let importRVA = u32(optionalOffset + 120),
+           let importSize = u32(optionalOffset + 124),
+           importRVA != 0, importSize >= 20 {
+            func fileOffset(forRVA rva: UInt32) -> Int? {
+                for section in sections {
+                    let span = max(section.virtualSize, section.rawSize)
+                    guard rva >= section.virtualAddress else { continue }
+                    let delta = rva - section.virtualAddress
+                    guard delta < span, delta < section.rawSize else { continue }
+                    let absolute = UInt64(section.rawOffset) + UInt64(delta)
+                    guard absolute <= UInt64(data.count - 1) else { continue }
+                    return Int(absolute)
+                }
+                return nil
+            }
+
+            if let importOffset = fileOffset(forRVA: importRVA) {
+                var importedNames: [String] = []
+                var foundTerminator = false
+                for descriptorIndex in 0..<64 {
+                    let descriptor = importOffset + descriptorIndex * 20
+                    guard descriptor <= data.count - 20,
+                          let originalThunk = u32(descriptor),
+                          let nameRVA = u32(descriptor + 12),
+                          let firstThunk = u32(descriptor + 16) else { break }
+                    if originalThunk == 0 && nameRVA == 0 && firstThunk == 0 {
+                        foundTerminator = true
+                        break
+                    }
+                    guard let nameOffset = fileOffset(forRVA: nameRVA) else { continue }
+                    var nameBytes: [UInt8] = []
+                    for byteIndex in 0..<260 {
+                        let position = nameOffset + byteIndex
+                        guard position < data.count else { break }
+                        let byte = data[position]
+                        if byte == 0 { break }
+                        nameBytes.append(byte)
+                    }
+                    if !nameBytes.isEmpty,
+                       let name = String(bytes: nameBytes, encoding: .ascii) {
+                        importedNames.append(name)
+                    }
+                }
+                if !importedNames.isEmpty {
+                    lines.append("インポートDLL: \(importedNames.joined(separator: ", "))")
+                } else if foundTerminator {
+                    lines.append("インポートDLL: なし")
+                } else {
+                    lines.append("インポートDLL: 読み取り不能（実行互換性は未判定）")
+                }
+            } else {
+                lines.append("インポートDLL: RVAをファイル位置に変換できないよ")
+            }
+        } else {
+            lines.append("インポートDLL: なし、またはディレクトリ情報なし")
+        }
+        lines.append("注意: DLL内の関数/APIやCPU命令の対応までは未検査")
         return lines.joined(separator: "\n")
     }
 
