@@ -50,6 +50,7 @@ enum GuestDrawCommand {
 struct GuestWindowHost: View {
     @Binding var windows: [GuestWindowSnapshot]
     var onInput: (UInt32, UInt64, Int32, Int32) -> Void
+    var guestCursorStyle: Int = 0
     @State private var cursor = CGPoint(x: 180, y: 150)
     @State private var cursorIsClickable = false
     @State private var wheelRemainder: CGFloat = 0
@@ -76,7 +77,7 @@ struct GuestWindowHost: View {
                     }
                 }
 
-                Image(systemName: cursorIsClickable ? "hand.point.up.left.fill" : "cursorarrow")
+                Image(systemName: (cursorIsClickable || guestCursorStyle == 1) ? "hand.point.up.left.fill" : "cursorarrow")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(.black)
                     .shadow(color: .white, radius: 2)
