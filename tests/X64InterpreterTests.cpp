@@ -135,6 +135,27 @@ int main() {
                      (negResult.state.rflags & flags64::carry) != 0U,
                  "NEG r/m32 computes two's complement and sets CF for nonzero");
 
+    constexpr std::array<std::uint8_t, 3> setbeAl{0x0FU, 0x96U, 0xC0U};
+    CpuState64 setbeState{};
+    setbeState.rflags |= flags64::carry;
+    const auto setbeResult = run64(setbeAl, setbeState);
+    ok &= expect(setbeResult.completed() &&
+                     (setbeResult.state.registers[registerIndex(Register64::rax)] &
+                      0xffU) == 1U,
+                 "SETBE writes one to AL when CF is set");
+
+    constexpr std::array<std::uint8_t, 3> cdqIdivEcx{
+        0x99U, 0xF7U, 0xF9U
+    };
+    CpuState64 divideState{};
+    divideState.registers[registerIndex(Register64::rax)] = 21U;
+    divideState.registers[registerIndex(Register64::rcx)] = 4U;
+    const auto divideResult = run64(cdqIdivEcx, divideState);
+    ok &= expect(divideResult.completed() &&
+                     divideResult.state.registers[registerIndex(Register64::rax)] == 5U &&
+                     divideResult.state.registers[registerIndex(Register64::rdx)] == 1U,
+                 "CDQ and IDIV r/m32 produce the signed quotient and remainder");
+
     constexpr std::array<std::uint8_t, 4> shrR8By16{
         0x49U, 0xC1U, 0xE8U, 0x10U // shr r8, 16
     };
