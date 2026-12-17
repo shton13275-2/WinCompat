@@ -1153,29 +1153,26 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             value &= mask;
             if (count != 0U) {
                 std::uint64_t result = 0U;
-                const auto oldCarry = (state.rflags & flags64::carry) != 0U;
+                bool carryOut = false;
                 if (operation == 4U) {
                     if (count <= width * 8U)
                         state.rflags = (state.rflags & ~flags64::carry) |
                             (((value >> (width * 8U - count)) & 1U)
                                 ? flags64::carry : 0U);
-                    else state.rflags &= ~flags64::carry;
-                    result = count < width * 8U ? (value << count) & mask : 0U;
+                                        result = count < width * 8U ? (value << count) & mask : 0U;
                 } else if (operation == 5U) {
                     if (count <= width * 8U)
                         state.rflags = (state.rflags & ~flags64::carry) |
                             (((value >> (count - 1U)) & 1U)
                                 ? flags64::carry : 0U);
-                    else state.rflags &= ~flags64::carry;
-                    result = count < width * 8U ? value >> count : 0U;
+                                        result = count < width * 8U ? value >> count : 0U;
                 } else {
                     const bool negative = (value & signBit) != 0U;
                     if (count <= width * 8U)
                         state.rflags = (state.rflags & ~flags64::carry) |
                             (((value >> (count - 1U)) & 1U)
                                 ? flags64::carry : 0U);
-                    else state.rflags &= ~flags64::carry;
-                    if (count >= width * 8U)
+                                        if (count >= width * 8U)
                         result = negative ? mask : 0U;
                     else {
                         result = value >> count;
@@ -1184,6 +1181,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                     }
                 }
                 updateWidthLogicFlags(state, result, width);
+                if (carryOut) state.rflags |= flags64::carry;
                 if (operation == 4U && count == 1U &&
                     ((result & signBit) != 0U) !=
                     ((state.rflags & flags64::carry) != 0U))
@@ -1193,7 +1191,6 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                     state.rflags |= flags64::overflow;
                 else if (operation == 7U)
                     state.rflags &= ~flags64::overflow;
-                (void)oldCarry;
                 if (!writeOperandWidth(decoded.rm, state, memory, width,
                                        hasRex, result))
                     return failure(state, StopReason64::memoryFault, executed,
@@ -1201,7 +1198,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             }
             state.rip = codeBase + static_cast<std::uint64_t>(
                 decoded.next + 1U);
-        } else if (opcode == 0xC6U || opcode == 0xC7U) 
+        } else if (opcode == 0xC6U || opcode == 0xC7U) {
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, codeBase, decoded, decodeError))
