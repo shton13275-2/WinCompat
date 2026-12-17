@@ -270,8 +270,7 @@ final class RuntimeController: ObservableObject {
 
         guard data.count >= 64, u16(0) == 0x5A4D,
               let peOffsetValue = u32(0x3C),
-              peOffsetValue > 0,
-              peOffsetValue <= UInt32(Int.max) else {
+              peOffsetValue > 0 else {
             return "検査結果: MZヘッダーが見つからないか、ファイルが短すぎるよ"
         }
         let peOffset = Int(peOffsetValue)
@@ -329,8 +328,8 @@ final class RuntimeController: ObservableObject {
                 return "検査結果: セクション情報を読み取れないよ"
             }
             if rawSize > 0 {
-                guard rawOffset <= UInt32(data.count),
-                      rawSize <= UInt32(data.count) - rawOffset else {
+                guard UInt64(rawOffset) <= UInt64(data.count),
+                      UInt64(rawSize) <= UInt64(data.count) - UInt64(rawOffset) else {
                     return "検査結果: セクション \(index + 1) のデータがファイル範囲外だよ"
                 }
             }
