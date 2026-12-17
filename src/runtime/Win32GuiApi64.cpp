@@ -426,7 +426,7 @@ bool invokeWindowProcedure(
                 }
                 *diagnostic = "WndProc +" + std::to_string(imageOffset) +
                     " " + (instructionBytes.empty()
-                        ? execution.error.substr(0U, 18U)
+                        ? execution.error.substr(0U, 40U)
                         : instructionBytes);
             }
             return false;
