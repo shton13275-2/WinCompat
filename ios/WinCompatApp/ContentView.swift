@@ -641,7 +641,7 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showingGuestDisplay) {
             NavigationView {
                 VStack(spacing: 0) {
-                    GuestWindowHost(windows: $model.guestWindows) { type, id, x, y in
+                    GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
                         model.postGUIInput(type: type, windowID: id, x: x, y: y)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
