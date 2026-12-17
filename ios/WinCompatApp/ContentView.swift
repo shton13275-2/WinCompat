@@ -1,6 +1,22 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct AppLibraryEntry: Identifiable, Codable, Equatable {
+    let id: UUID
+    let fileName: String
+    let relativePath: String
+    let addedAt: Date
+    var launchCount: Int
+    var lastLaunchedAt: Date?
+}
+
+private enum AppLibrarySortOrder: String, CaseIterable, Identifiable {
+    case newest = "追加順"
+    case name = "名前順"
+    case mostUsed = "実行回数順"
+    var id: String { rawValue }
+}
+
 @MainActor
 final class RuntimeController: ObservableObject {
     private static let maximumGuestWindows = 16
@@ -17,6 +33,7 @@ final class RuntimeController: ObservableObject {
     @Published var guiCommandDiagnostics = "GUI commands: none received"
     @Published var preflightReport = "EXE未選択"
     @Published var memoryStatsReport = "ランタイム未初期化"
+    @Published private(set) var appLibraryEntries: [AppLibraryEntry] = []
     @Published var guestCursorStyle = 0
     @Published private(set) var logFileURL: URL?
 
@@ -26,9 +43,11 @@ final class RuntimeController: ObservableObject {
     private var executionTask: Task<Void, Never>?
     private var executionGeneration: UInt64 = 0
     private var keyboardTargetWindowID: UInt64?
+    private var selectedAppID: UUID?
 
     init() {
         prepareLogFile()
+        loadAppLibraryIndex()
         log("WinCompat session started")
     }
 
@@ -72,6 +91,72 @@ final class RuntimeController: ObservableObject {
         if let runtime {
             wc_runtime_destroy(runtime)
         }
+    }
+
+    private var appLibraryDirectory: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return documents.appendingPathComponent("Applications", isDirectory: true)
+    }
+
+    private func loadAppLibraryIndex() {
+        guard let data = UserDefaults.standard.data(forKey: "WinCompat.AppLibrary.v1"),
+              let entries = try? JSONDecoder().decode([AppLibraryEntry].self, from: data) else {
+            appLibraryEntries = []
+            return
+        }
+        appLibraryEntries = entries.filter {
+            FileManager.default.fileExists(
+                atPath: appLibraryDirectory.appendingPathComponent($0.relativePath).path
+            )
+        }
+    }
+
+    private func saveAppLibraryIndex() {
+        guard let data = try? JSONEncoder().encode(appLibraryEntries) else { return }
+        UserDefaults.standard.set(data, forKey: "WinCompat.AppLibrary.v1")
+    }
+
+    func importExecutable(url: URL) {
+        guard url.pathExtension.lowercased() == "exe" else {
+            status = "EXEファイル（.exe）を選択してね"
+            return
+        }
+        let didStartAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartAccess { url.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            guard !data.isEmpty else {
+                status = "空のEXEは追加できないよ"
+                return
+            }
+            try FileManager.default.createDirectory(
+                at: appLibraryDirectory, withIntermediateDirectories: true
+            )
+            let id = UUID()
+            let storedName = id.uuidString + "-" + url.lastPathComponent
+            let destination = appLibraryDirectory.appendingPathComponent(storedName)
+            try data.write(to: destination, options: .atomic)
+            let entry = AppLibraryEntry(
+                id: id,
+                fileName: url.lastPathComponent,
+                relativePath: storedName,
+                addedAt: Date(),
+                launchCount: 0,
+                lastLaunchedAt: nil
+            )
+            appLibraryEntries.append(entry)
+            saveAppLibraryIndex()
+            load(url: destination, appID: id)
+        } catch {
+            status = "EXEの保存に失敗したよ: " + error.localizedDescription
+        }
+    }
+
+    func loadLibraryEntry(_ entry: AppLibraryEntry) {
+        let url = appLibraryDirectory.appendingPathComponent(entry.relativePath)
+        load(url: url, appID: entry.id)
     }
 
     private func ensureRuntime() -> Bool {
@@ -236,7 +321,7 @@ final class RuntimeController: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    func load(url: URL) {
+    private func load(url: URL, appID: UUID? = nil) {
         if selectedFileName != nil {
             stop()
         }
@@ -274,7 +359,8 @@ final class RuntimeController: ObservableObject {
                 return
             }
 
-            selectedFileName = url.lastPathComponent
+            selectedFileName = appID.flatMap { id in appLibraryEntries.first(where: { $0.id == id })?.fileName } ?? url.lastPathComponent
+            selectedAppID = appID
             log("Loaded EXE: \(url.lastPathComponent), bytes=\(data.count)")
             canRun = true
             isCompleted = false
@@ -603,6 +689,12 @@ final class RuntimeController: ObservableObject {
             return
         }
         guard canRun else { return }
+        if let selectedAppID,
+           let index = appLibraryEntries.firstIndex(where: { $0.id == selectedAppID }) {
+            appLibraryEntries[index].launchCount += 1
+            appLibraryEntries[index].lastLaunchedAt = Date()
+            saveAppLibraryIndex()
+        }
 
         executionGeneration &+= 1
         let generation = executionGeneration
@@ -651,6 +743,7 @@ final class RuntimeController: ObservableObject {
         canRun = false
         isCompleted = false
         selectedFileName = nil
+        selectedAppID = nil
         importedDLLNames = []
         guestWindows = []
         keyboardTargetWindowID = nil
