@@ -14,6 +14,9 @@ final class RuntimeController: ObservableObject {
     @Published var isExecuting = false
     @Published var isCompleted = false
     @Published var guestWindows: [GuestWindowSnapshot] = []
+    @Published var guiCommandDiagnostics = "GUI commands: none received"
+
+    private var guiCommandTotals = [Int](repeating: 0, count: 10)
 
     private var runtime: OpaquePointer?
     private var executionTask: Task<Void, Never>?
@@ -168,10 +171,16 @@ final class RuntimeController: ObservableObject {
     private func pollGUICommands() {
         guard let runtime else { return }
 
+        var receivedCommands = 0
         for _ in 0..<256 {
             var command = wc_gui_command()
             let result = wc_runtime_poll_gui_command(runtime, &command)
             if result <= 0 { break }
+            receivedCommands += 1
+            let commandIndex = Int(command.type)
+            if guiCommandTotals.indices.contains(commandIndex) {
+                guiCommandTotals[commandIndex] += 1
+            }
 
             let text = withUnsafeBytes(of: command.text) { bytes -> String in
                 guard let baseAddress = bytes.baseAddress else { return "" }
@@ -266,6 +275,9 @@ final class RuntimeController: ObservableObject {
             default:
                 status = "未対応のGUIコマンドを受信したよ: \(command.type)"
             }
+        }
+        if receivedCommands > 0 {
+            guiCommandDiagnostics = "GUI cmd total=\(guiCommandTotals.reduce(0, +)) create=\(guiCommandTotals[1]) show=\(guiCommandTotals[2]) text=\(guiCommandTotals[5]) fill=\(guiCommandTotals[6]) stroke=\(guiCommandTotals[7]) clear=\(guiCommandTotals[9])"
         }
     }
 
@@ -548,12 +560,17 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    Text(model.status)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(model.guiCommandDiagnostics)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
 
                     HStack(spacing: 10) {
                         TextField("ゲストへ文字を入力", text: $guestTextInput)
