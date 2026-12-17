@@ -100,6 +100,31 @@ int main() {
                      endbr64Result.instructionsExecuted == 1U,
                  "treats ENDBR64 as a no-op landing-pad marker");
 
+    constexpr std::array<std::uint8_t, 4> bitTestRaxRcx{
+        0x48U, 0x0FU, 0xA3U, 0xC1U // bt rcx, rax
+    };
+    CpuState64 bitTestState{};
+    bitTestState.registers[registerIndex(Register64::rax)] = 1ULL << 5U;
+    bitTestState.registers[registerIndex(Register64::rcx)] = 5U;
+    const auto bitTestResult = run64(bitTestRaxRcx, bitTestState);
+    ok &= expect(bitTestResult.completed() &&
+                     (bitTestResult.state.rflags & flags64::carry) != 0U,
+                 "BT sets CF to the selected register bit");
+
+    constexpr std::array<std::uint8_t, 4> cmovzR9Rax{
+        0x4CU, 0x0FU, 0x44U, 0xC8U // cmovz r9, rax
+    };
+    CpuState64 cmovState{};
+    cmovState.rflags |= flags64::zero;
+    cmovState.registers[registerIndex(Register64::rax)] =
+        0x1122334455667788ULL;
+    cmovState.registers[registerIndex(Register64::r9)] = 0xAABBCCDDU;
+    const auto cmovResult = run64(cmovzR9Rax, cmovState);
+    ok &= expect(cmovResult.completed() &&
+                     cmovResult.state.registers[registerIndex(Register64::r9)] ==
+                         0x1122334455667788ULL,
+                 "CMOVZ writes the REX.R-selected R9 destination when ZF is set");
+
     constexpr std::array<std::uint8_t, 1> nop{0x90U};
     const auto limited = run64(nop, {}, 0U);
     ok &= expect(limited.reason == StopReason64::instructionLimit,
