@@ -267,6 +267,39 @@ int main() {
                      dispatchNextMessage(0x020aU),
                  "delivers native wheel input through the guest WndProc");
 
+    ok &= expect(bridge.postInput(platform::GuiInput{
+                     platform::GuiInputType::mouseMove, callbackHwnd & 0x0000ffffffffffffULL,
+                     30, 40}) && dispatchNextMessage(0x0200U),
+                 "sends WM_SETCURSOR before delivering mouse movement");
+
+    const auto loadedArrow = invoke(27U, {0U, 32512U, 0U, 0U});
+    const auto loadedHand = invoke(27U, {0U, 32649U, 0U, 0U});
+    const auto arrowHandle = loadedArrow.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    const auto handHandle = loadedHand.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(loadedArrow.first.success && arrowHandle != 0U &&
+                     loadedHand.first.success && handHandle != 0U &&
+                     arrowHandle != handHandle,
+                 "LoadCursorW resolves IDC_ARROW and IDC_HAND");
+    const auto setHand = invoke(28U, {handHandle, 0U, 0U, 0U});
+    const auto previousArrow = setHand.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(setHand.first.success && previousArrow == arrowHandle &&
+                     bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::setCursor &&
+                     command.windowId == (callbackHwnd & 0x0000ffffffffffffULL) &&
+                     command.x == 1,
+                 "SetCursor publishes the hand cursor for the active guest window");
+    const auto setArrow = invoke(28U, {arrowHandle, 0U, 0U, 0U});
+    ok &= expect(setArrow.first.success &&
+                     setArrow.second.registers[cpu::registerIndex(cpu::Register64::rax)] ==
+                         handHandle &&
+                     bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::setCursor &&
+                     command.x == 0,
+                 "SetCursor restores the standard arrow cursor");
+
     runtime::Win32GuiMessageBatch64 translated{};
     ok &= expect(runtime::translateGuiInput64(
                      platform::GuiInput{platform::GuiInputType::leftClick, 1U, 12, 34},
