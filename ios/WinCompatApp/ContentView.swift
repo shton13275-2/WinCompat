@@ -482,12 +482,14 @@ struct ContentView: View {
     @State private var guestTextInput = ""
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ScrollView {
             VStack(spacing: 18) {
                 Image(systemName: "app.badge.checkmark")
                     .font(.system(size: 48))
                     .foregroundStyle(.blue)
+                    .padding(18)
+                    .glassEffect(.regular, in: Circle())
 
                 Text("WinCompat")
                     .font(.largeTitle.bold())
@@ -500,6 +502,7 @@ struct ContentView: View {
                     Text(model.selectedFileName ?? "未選択")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
 
                 GroupBox("登録済みDLL") {
                     if model.importedDLLNames.isEmpty {
@@ -516,6 +519,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
 
                 GroupBox("Windows GUI") {
                     if model.guestWindows.isEmpty {
@@ -537,6 +541,7 @@ struct ContentView: View {
                         }
                     }
                 }
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
 
                 GroupBox("診断ログ") {
                     VStack(alignment: .leading, spacing: 8) {
@@ -548,7 +553,7 @@ struct ContentView: View {
                                 Label("ログファイルを共有", systemImage: "square.and.arrow.up")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.glass)
                         } else {
                             Text("ログファイルを作成できなかったよ")
                                 .font(.footnote)
@@ -557,12 +562,14 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
 
                 GroupBox("実行状態") {
                     Text(model.status)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
 
                 Button {
                     showingDLLPicker = true
@@ -570,7 +577,7 @@ struct ContentView: View {
                     Label("依存DLLを追加", systemImage: "doc.badge.plus")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .disabled(model.selectedFileName != nil)
 
                 Button {
@@ -579,7 +586,7 @@ struct ContentView: View {
                     Label("EXEを選択", systemImage: "doc")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
 
                 Button {
                     model.toggleExecution()
@@ -590,7 +597,7 @@ struct ContentView: View {
                     )
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .disabled(!model.canRun)
 
                 Button {
@@ -599,7 +606,7 @@ struct ContentView: View {
                     Label("1クォンタム進める", systemImage: "forward.end.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .disabled(!model.canRun || model.isExecuting)
 
                 Button(role: .destructive) {
@@ -608,7 +615,7 @@ struct ContentView: View {
                     Label("停止・解放", systemImage: "stop.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .disabled(!model.hasRuntime)
 
                 Spacer()
@@ -701,6 +708,19 @@ struct ContentView: View {
             case .failure(let error):
                 model.status = "ファイル選択エラー: " + error.localizedDescription
             }
+            .background {
+                LinearGradient(
+                    colors: [
+                        Color.blue.opacity(0.08),
+                        Color.cyan.opacity(0.04),
+                        Color.clear
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .ignoresSafeArea()
+            }
         }
+        .tint(.blue)
     }
 }
