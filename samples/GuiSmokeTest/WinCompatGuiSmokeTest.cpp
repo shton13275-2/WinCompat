@@ -15,6 +15,8 @@ int g_rightX = 0;
 int g_rightY = 0;
 int g_wheelDelta = 0;
 int g_scrollSteps = 0;
+unsigned int g_inputMessageCount = 0U;
+unsigned int g_lastInputMessage = 0U;
 
 int appendNumber(wchar_t* output, int value) {
     wchar_t reversed[16]{};
@@ -50,7 +52,16 @@ void drawText(HDC dc, int x, int y, const wchar_t* text) {
 
 LRESULT CALLBACK windowProcedure(HWND window, UINT message,
                                  WPARAM wParam, LPARAM lParam) {
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN ||
+        message == WM_RBUTTONDOWN || message == WM_MOUSEWHEEL ||
+        message == WM_CHAR) {
+        ++g_inputMessageCount;
+        g_lastInputMessage = message;
+    }
     switch (message) {
+    case WM_MOUSEMOVE:
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
@@ -80,7 +91,15 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
             wheelLength = appendLiteral(wheelLine, wheelLength, L"  Scroll steps: ");
             appendNumber(wheelLine + wheelLength, g_scrollSteps);
             drawText(dc, 20, 236, wheelLine);
-            drawText(dc, 20, 278, L"Tap the input box to focus. Backspace deletes.");
+            wchar_t messageLine[96] = {};
+            int messageLength = appendLiteral(messageLine, 0, L"WndProc input messages: ");
+            messageLength += appendNumber(messageLine + messageLength,
+                                           static_cast<int>(g_inputMessageCount));
+            messageLength = appendLiteral(messageLine, messageLength, L"  Last: 0x");
+            appendNumber(messageLine + messageLength,
+                         static_cast<int>(g_lastInputMessage));
+            drawText(dc, 20, 270, messageLine);
+            drawText(dc, 20, 300, L"Tap the input box to focus. Backspace deletes.");
             EndPaint(window, &paint);
         }
         return 0;
