@@ -538,6 +538,73 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 // architectural effect when CET enforcement is not emulated.
                 ++cursor;
                 state.rip = codeBase + static_cast<std::uint64_t>(cursor);
+            } else if (secondOpcode == 0xA3U) {
+                // BT r/m64, r64. The bit index is signed for memory bit
+                // strings; register operands use the low six index bits.
+                DecodedModRm decoded{};
+                std::string decodeError;
+                if (!decodeModRm(code, cursor, rex, state, codeBase,
+                                 decoded, decodeError))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, decodeError);
+                const auto bitIndex = static_cast<std::int64_t>(
+                    state.registers[decoded.reg]);
+                std::uint64_t value = 0U;
+                if (decoded.rm.isRegister) {
+                    value = state.registers[decoded.rm.registerNumber];
+                } else {
+                    auto address = decoded.rm.address;
+                    auto wordOffset = bitIndex / 64;
+                    if (bitIndex < 0 && (bitIndex % 64) != 0) --wordOffset;
+                    if (wordOffset > 0) {
+                        const auto delta = static_cast<std::uint64_t>(wordOffset) * 8U;
+                        if (delta > std::numeric_limits<std::uint64_t>::max() - address)
+                            return failure(state, StopReason64::memoryFault,
+                                           executed, "BT memory bit address overflows");
+                        address += delta;
+                    } else if (wordOffset < 0) {
+                        const auto delta = static_cast<std::uint64_t>(-(wordOffset + 1)) * 8U + 8U;
+                        if (delta > address)
+                            return failure(state, StopReason64::memoryFault,
+                                           executed, "BT memory bit address underflows");
+                        address -= delta;
+                    }
+                    if (memory == nullptr || !memory->read64(address, value))
+                        return failure(state, StopReason64::memoryFault, executed,
+                                       "BT memory operand is unmapped or unreadable");
+                }
+                const auto bit = static_cast<unsigned int>(
+                    static_cast<std::uint64_t>(bitIndex) & 63U);
+                state.rflags &= ~flags64::carry;
+                if (((value >> bit) & 1U) != 0U)
+                    state.rflags |= flags64::carry;
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+            } else if (secondOpcode >= 0x40U && secondOpcode <= 0x4FU) {
+                // CMOVcc r16/r32/r64, r/m16/r/m32/r/m64.
+                DecodedModRm decoded{};
+                std::string decodeError;
+                if (!decodeModRm(code, cursor, rex, state, codeBase,
+                                 decoded, decodeError))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, decodeError);
+                const std::size_t width = hasRex && (rex & 0x08U) != 0U
+                    ? 8U : (operandSize16 ? 2U : 4U);
+                std::uint64_t source = 0U;
+                if (!readOperandWidth(decoded.rm, state, memory, width,
+                                      hasRex, source))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "CMOVcc source is unmapped or unreadable");
+                if (conditionMet(static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                                 state.rflags))
+                    writeGprWidth(state, decoded.reg, source, width == 8U || width == 4U);
+                if (width == 2U && conditionMet(
+                        static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                        state.rflags)) {
+                    state.registers[decoded.reg] =
+                        (state.registers[decoded.reg] & ~0xFFFFULL) |
+                        (source & 0xFFFFU);
+                }
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
             } else {
             const bool vectorMoveLoad =
                 secondOpcode == 0x10U || secondOpcode == 0x28U ||
