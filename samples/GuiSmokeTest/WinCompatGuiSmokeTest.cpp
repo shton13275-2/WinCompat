@@ -60,7 +60,8 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
     }
     switch (message) {
     case WM_MOUSEMOVE:
-        InvalidateRect(window, nullptr, FALSE);
+        // Cursor motion does not change this smoke test's content. Avoid
+        // scheduling a full repaint for every movement event.
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT paint{};
