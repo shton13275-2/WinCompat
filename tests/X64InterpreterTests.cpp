@@ -125,6 +125,27 @@ int main() {
                          0x1122334455667788ULL,
                  "CMOVZ writes the REX.R-selected R9 destination when ZF is set");
 
+    constexpr std::array<std::uint8_t, 2> negEcx{0xF7U, 0xD9U};
+    CpuState64 negState{};
+    negState.registers[registerIndex(Register64::rcx)] = 5U;
+    const auto negResult = run64(negEcx, negState);
+    ok &= expect(negResult.completed() &&
+                     negResult.state.registers[registerIndex(Register64::rcx)] ==
+                         0xFFFFFFFBU &&
+                     (negResult.state.rflags & flags64::carry) != 0U,
+                 "NEG r/m32 computes two's complement and sets CF for nonzero");
+
+    constexpr std::array<std::uint8_t, 4> shrR8By16{
+        0x49U, 0xC1U, 0xE8U, 0x10U // shr r8, 16
+    };
+    CpuState64 shrState{};
+    shrState.registers[registerIndex(Register64::r8)] = 0x123456789ABCDEF0ULL;
+    const auto shrResult = run64(shrR8By16, shrState);
+    ok &= expect(shrResult.completed() &&
+                     shrResult.state.registers[registerIndex(Register64::r8)] ==
+                         0x0000123456789ABCULL,
+                 "SHR r64, imm8 shifts the extended register by the requested count");
+
     constexpr std::array<std::uint8_t, 1> nop{0x90U};
     const auto limited = run64(nop, {}, 0U);
     ok &= expect(limited.reason == StopReason64::instructionLimit,
