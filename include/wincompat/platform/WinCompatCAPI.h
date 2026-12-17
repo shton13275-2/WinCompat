@@ -43,7 +43,7 @@ typedef struct wc_gui_command {
     uint8_t blue;
     uint8_t alpha;
     int32_t line_width;
-    char text[512]; /* UTF-8, null-terminated; may be truncated to fit. */
+    char text[8192]; /* UTF-8, null-terminated; may be truncated to fit. */
 } wc_gui_command;
 
 // For WC_GUI_INPUT_CHARACTER, x is one UTF-16 code unit and y is ignored.
