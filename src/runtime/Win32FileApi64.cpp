@@ -28,9 +28,7 @@ constexpr std::uint32_t kFileFlagOverlapped = 0x40000000U;
 constexpr std::uint32_t kMaximumTransferBytes = 16U * 1024U * 1024U;
 constexpr std::size_t kMaximumPathCharacters = 32768U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
-constexpr std::uint32_t kErrorInvalidHandle = 6U;
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
-constexpr std::uint32_t kErrorNoAccess = 998U;
 constexpr std::uint32_t kErrorNotSupported = 50U;
 
 std::uint64_t argument(const CpuState64& state, std::size_t index) noexcept {
