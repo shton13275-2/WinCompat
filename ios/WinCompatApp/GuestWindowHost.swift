@@ -150,8 +150,8 @@ struct GuestWindowHost: View {
             let candidateOrigin = origin(of: candidate, size: size)
             let scale = displayScale(for: candidate, within: size)
             return CGRect(origin: candidateOrigin,
-                          size: CGSize(width: candidate.width * scale,
-                                       height: candidate.height * scale +
+                          size: CGSize(width: candidate.width * scale.width,
+                                       height: candidate.height * scale.height +
                                         GuestWindowLayout.titleBarHeight))
                 .contains(point)
         }) else {
@@ -398,7 +398,7 @@ private struct GuestWindowSurface: View {
 
 private struct GuestWindowCanvas: View {
     let commands: [GuestDrawCommand]
-    let scale: CGFloat
+    let scale: CGSize
     var body: some View {
         Canvas { context, _ in
             var drawingContext = context
