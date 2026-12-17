@@ -247,6 +247,19 @@ extern "C" int wc_runtime_advance_virtual_time(
     }
 }
 
+extern "C" int wc_runtime_get_memory_stats(
+    const wc_runtime* runtime,
+    wc_memory_stats* stats) {
+    if (runtime == nullptr || stats == nullptr) return WC_RUNTIME_ERROR;
+    const auto capacity = runtime->memory.capacityBytes();
+    const auto mapped = runtime->memory.mappedBytes();
+    stats->capacity_bytes = static_cast<std::uint64_t>(capacity);
+    stats->mapped_bytes = static_cast<std::uint64_t>(mapped);
+    stats->free_bytes = static_cast<std::uint64_t>(capacity - mapped);
+    stats->region_count = static_cast<std::uint64_t>(runtime->memory.regionCount());
+    return WC_RUNTIME_OK;
+}
+
 extern "C" int wc_runtime_poll_gui_command(
     wc_runtime* runtime,
     wc_gui_command* command) {
