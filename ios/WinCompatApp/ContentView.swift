@@ -995,7 +995,13 @@ struct ContentView: View {
                         .textSelection(.enabled)
                 }
 
-                Section("起動前互換性チェック") {\n                    Text(model.preflightReport)\n                        .font(.system(.footnote, design: .monospaced))\n                        .textSelection(.enabled)\n                }\n\n                Section("GUI診断") {
+                Section("起動前互換性チェック") {
+                    Text(model.preflightReport)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+
+                Section("GUI診断") {
                     Text(model.guiCommandDiagnostics)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
