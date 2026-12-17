@@ -823,13 +823,6 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            if (message.message == kWmPaint) {
-                platform::GuiCommand diagnostic{};
-                diagnostic.type = platform::GuiCommandType::setWindowTitle;
-                diagnostic.windowId = window->id;
-                diagnostic.text = "WndProc WM_PAINT completed";
-                static_cast<void>(state->bridge.publish(std::move(diagnostic)));
-            }
             ret(cpu, value);
             return true;
         },
@@ -1138,20 +1131,20 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             const auto dc = arg(cpu, Register64::rcx);
             const auto x = static_cast<std::int32_t>(arg(cpu, Register64::rdx));
             const auto y = static_cast<std::int32_t>(arg(cpu, Register64::r8));
-            const auto characterCount = static_cast<std::uint32_t>(arg(cpu, Register64::r9));
-            std::uint64_t textAddress = 0U;
+            const auto textAddress = arg(cpu, Register64::r9);
+            std::uint64_t characterCountValue = 0U;
             Window* window = nullptr;
             std::string text;
             if (!windowFromDc(*state, dc, window) ||
-                characterCount > kMaximumGuiTextCharacters ||
-                !stackArg(cpu, guest, 0x28U, textAddress) ||
-                (characterCount != 0U && !readWideText(
-                    guest, textAddress, characterCount, text))) {
+                !stackArg(cpu, guest, 0x28U, characterCountValue) ||
+                characterCountValue > kMaximumGuiTextCharacters ||
+                (characterCountValue != 0U && !readWideText(
+                    guest, textAddress, static_cast<std::uint32_t>(characterCountValue), text))) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
                 return true;
             }
-            if (characterCount == 0U) {
+            if (characterCountValue == 0U) {
                 ret(cpu, 1U);
                 return true;
             }
