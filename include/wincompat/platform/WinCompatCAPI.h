@@ -9,6 +9,13 @@ extern "C" {
 
 typedef struct wc_runtime wc_runtime;
 
+typedef struct wc_memory_stats {
+    uint64_t capacity_bytes;
+    uint64_t mapped_bytes;
+    uint64_t free_bytes;
+    uint64_t region_count;
+} wc_memory_stats;
+
 typedef enum wc_gui_command_type {
     WC_GUI_CREATE_WINDOW = 1,
     WC_GUI_SHOW_WINDOW = 2,
@@ -103,6 +110,9 @@ int wc_runtime_run_quantum(
 int wc_runtime_advance_virtual_time(
     wc_runtime* runtime,
     uint64_t elapsed_milliseconds);
+
+// Returns a snapshot of the guest address-space allocation counters.
+int wc_runtime_get_memory_stats(const wc_runtime* runtime, wc_memory_stats* stats);
 
 // Retrieves the next guest-to-native GUI command. Returns 1 when a command
 // was written, 0 when the queue is empty, or WC_RUNTIME_ERROR on invalid input.
