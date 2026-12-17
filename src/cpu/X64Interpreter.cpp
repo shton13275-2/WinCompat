@@ -1112,11 +1112,13 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             const std::size_t width =
                 hasRex && (rex & 0x08U) != 0U ? 8U
                 : (operandSize16 ? 2U : 4U);
-            constexpr std::size_t immediateWidth = 4U;
+            const std::size_t immediateWidth = width == 8U ? 4U : width;
             if (!hasRange(code, cursor, immediateWidth))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, "Truncated CMP accumulator immediate");
-            std::uint64_t immediate = readU32(code, cursor);
+            std::uint64_t immediate = immediateWidth == 2U
+                ? static_cast<std::uint64_t>(readU16(code, cursor))
+                : static_cast<std::uint64_t>(readU32(code, cursor));
             if (width == 8U) {
                 immediate = static_cast<std::uint64_t>(
                     static_cast<std::int64_t>(
