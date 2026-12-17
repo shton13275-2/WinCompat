@@ -266,6 +266,7 @@ final class RuntimeController: ObservableObject {
                     keyboardTargetWindowID = guestWindows.last(where: { $0.isVisible })?.id
                 }
             case 4: // setWindowTitle
+                log("GUI window title update: window=\(command.window_id), text=\(text)")
                 if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
                     guestWindows[index].title = text
                 }
