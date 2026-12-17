@@ -658,8 +658,23 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             writeGprWidth(state, decoded.reg, result, destination64);
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
             } else {
-                return failure(state, StopReason64::invalidOpcode, executed,
-                               "Unsupported two-byte x64 opcode");
+                {
+                    // Preserve the exact unsupported encoding so GUI callback
+                    // diagnostics can identify the missing instruction.
+                    std::string diagnostic = "Unsupported two-byte x64 opcode (bytes:";
+                    constexpr char hexDigits[] = "0123456789ABCDEF";
+                    for (auto index = instructionStart;
+                         index < code.size() && index - instructionStart < 8U;
+                         ++index) {
+                        const auto value = code[index];
+                        diagnostic += " ";
+                        diagnostic += hexDigits[(value >> 4U) & 0x0FU];
+                        diagnostic += hexDigits[value & 0x0FU];
+                    }
+                    diagnostic += ")";
+                    return failure(state, StopReason64::invalidOpcode,
+                                   executed, diagnostic);
+                }
             }
             }
         } else if (opcode == 0x63U) {
