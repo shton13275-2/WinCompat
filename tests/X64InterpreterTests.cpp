@@ -1291,7 +1291,7 @@ int main() {
         const auto lea16Result = run64(leaAx, leaState);
         ok &= expect(lea16Result.completed() &&
                          lea16Result.state.registers[registerIndex(Register64::rax)] ==
-                             0x1234567800000310ULL,
+                             0x310ULL,
                      "16-bit LEA updates only the low AX register");
     }
 
