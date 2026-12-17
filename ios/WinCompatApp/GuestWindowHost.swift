@@ -82,7 +82,14 @@ struct GuestWindowHost: View {
                         GuestWindowSurface(
                             window: window,
                             scale: scale,
-                            editControls: window.editControls
+                            editControls: window.editControls,
+                            onResize: { width, height in
+                                guard let index = windows.firstIndex(where: { $0.id == window.id }) else {
+                                    return
+                                }
+                                windows[index].width = width
+                                windows[index].height = height
+                            }
                         )
                         .position(
                             x: windowOrigin.x + window.width * scale.width / 2,
@@ -415,6 +422,8 @@ private struct GuestWindowSurface: View {
     let window: GuestWindowSnapshot
     let scale: CGSize
     let editControls: [GuestEditControlSnapshot]
+    var onResize: (CGFloat, CGFloat) -> Void
+    @State private var resizeStart: CGSize?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -439,6 +448,29 @@ private struct GuestWindowSurface: View {
                 .stroke(Color.primary.opacity(0.18), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+        .overlay(alignment: .bottomTrailing) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { value in
+                            if resizeStart == nil {
+                                resizeStart = CGSize(width: window.width, height: window.height)
+                            }
+                            guard let start = resizeStart else { return }
+                            let newWidth = min(1600, max(240, start.width + value.translation.width / max(0.1, scale.width)))
+                            let newHeight = min(1200, max(120, start.height + value.translation.height / max(0.1, scale.height)))
+                            onResize(newWidth, newHeight)
+                        }
+                        .onEnded { _ in resizeStart = nil }
+                )
+                .accessibilityLabel("ウィンドウサイズを変更")
+                .padding(3)
+        }
     }
 
     private var titleBar: some View {
