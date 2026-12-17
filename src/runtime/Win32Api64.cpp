@@ -95,7 +95,7 @@ bool writeMemoryBasicInformation64(
             bytes[offset + byte] = static_cast<std::uint8_t>(value >> (byte * 8U));
         }
     };
-    const auto protection = mapped ? guestPageProtection(region.permissions) : 0x01U;
+    const auto protection = mapped ? guestPageProtection(region.permissions) : 0U;
     store64(0U, region.base);
     store64(8U, mapped ? region.base : 0U);
     store32(16U, mapped ? protection : 0U);

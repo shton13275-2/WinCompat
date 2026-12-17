@@ -19,12 +19,16 @@ enum class GuiCommandType : std::uint32_t {
     strokeRect = 7,
     hideWindow = 8,
     clearWindow = 9,
-    setCursor = 10
+    setCursor = 10,
+    createEditControl = 11,
+    updateEditControl = 12
 };
 
 struct GuiCommand {
     GuiCommandType type{GuiCommandType::createWindow};
     std::uint64_t windowId{0U};
+    std::uint64_t parentWindowId{0U};
+    std::uint32_t style{0U};
     std::int32_t x{0};
     std::int32_t y{0};
     std::int32_t width{0};

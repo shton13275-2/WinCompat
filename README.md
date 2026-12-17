@@ -2,7 +2,7 @@
 
 An experimental iOS-oriented Windows compatibility layer.
 
-**Current status:** WinCompat can inspect PE32 (x86) and PE32+ (x64) executable metadata, map images into bounded guest memory, apply base relocations, bind imports, and resolve forwarded PE exports. The PE32 runtime executes bounded x86 EXE/DLL code, routes control flow across executable regions, dispatches registered Win32 APIs, and includes a growing set of process, thread, memory, file, and synchronization APIs. The x64 foundation provides 64-bit CPU state, sparse guest memory, a growing instruction subset, PE32+ loading/import binding, and recursive DLL dependency loading. WC-066 adds absolute-RIP execution from guest memory; WC-067 adds multi-region CALL/JMP/RET routing and explicit x64 API-thunk dispatch through the Windows x64 caller-cleanup convention. WC-068 adds an initial PE32+ EXE process bootstrap: it maps a main image, collects executable sections, creates a bounded writable stack, sets the x64 entry RIP/RSP, and places an exit sentinel at the initial return slot. WC-069 integrates the recursive PE32+ DLL module manager and its export/import binding tests. WC-070 adds a DLL-aware bootstrap overload that resolves the EXE's imported dependencies from the virtual filesystem, binds its IAT, and adds dependency executable sections to the runtime code-region list. The x64 core API set includes `GetSystemInfo`, `GetNativeSystemInfo`, and `VirtualQuery`. `VirtualQuery` reports explicitly mapped guest regions through an x64 `MEMORY_BASIC_INFORMATION` structure; it does not yet enumerate unallocated ranges. The runtime remains a foundation rather than a complete Windows process environment; broad Win32 API and instruction coverage remain incomplete. WinCompat does not yet run arbitrary Windows applications.
+**Current status:** WinCompat parses and maps PE32/PE32+ images and runs bounded x86 and x64 guest code. The x64 process runtime supports recursive import dependency loading, process startup/shutdown, GUI, memory, thread, and an initial file API subset. `VirtualQuery` reports mapped and free ranges. API and instruction coverage remain incomplete, and WinCompat does not yet run arbitrary Windows applications.
 
 ## Goals
 
@@ -17,13 +17,15 @@ The PE inspection layer identifies executable architecture and reads structural 
 
 ## iOS GUI preview
 
-The iOS app can display the current x64 guest window bridge: it renders text and
-rectangle commands, scales guest windows into the preview, and maps touch
-gestures to basic mouse input. Open the guest display full screen and start or
-pause bounded execution from the app. The full-screen display can send text to
-the last clicked guest window. Virtual-key input and broad Windows desktop
-compatibility are still absent; see [the x64 GUI event-loop notes](docs/WC-087-x64-gui-event-loop.md)
-for the supported API surface and limits.
+The iOS app can display the current x64 guest window bridge: it renders text,
+rectangle commands, and basic child `EDIT` controls, scales guest windows into
+the preview, and maps touch gestures to basic mouse input. Tapping a visible
+`EDIT` control opens the iOS keyboard; submitted text is delivered as `WM_CHAR`,
+updates the displayed value, and sends `EN_CHANGE` to its parent. `GetWindowTextW`
+reads the modeled value. Caret and selection behavior, multiline editing,
+standard buttons, and general virtual-key input remain incomplete. See
+[the x64 GUI event-loop notes](docs/WC-087-x64-gui-event-loop.md) for the
+supported API surface and limits.
 
 ## x64 memory and process heap
 
@@ -34,7 +36,18 @@ page-backed and bounded by the guest memory capacity; partial-range operations
 and the full Windows heap are not modeled. See [the x64 memory API notes](docs/WC-088-x64-memory-heap-apis.md)
 for the supported flags and behavior.
 
-The PE metadata layer can parse the normal import directory for PE32 and PE32+. It reads imported DLL names, import-by-name entries and hints, and import-by-ordinal entries. It supports the OriginalFirstThunk-to-FirstThunk fallback, validates file-backed RVA ranges and string termination, and rejects malformed descriptor/thunk tables. It parses both PE32 `IMAGE_TLS_DIRECTORY32` and PE32+ `IMAGE_TLS_DIRECTORY64`, converts their VA fields to image-relative RVAs, validates file-backed initialization templates and index storage, and walks bounded null-terminated callback tables while requiring callback targets to lie in file-backed executable image sections. WC-074 adds a bounded static TLS block initializer: it allocates a caller-selected per-thread block, copies the module template, relies on zero-initialized backing for the zero-fill tail, and publishes a caller-assigned module index to AddressOfIndex. TEB TLS-vector publication, automatic TLS index assignment across modules, per-thread scheduler integration, and callback execution are not implemented yet. Runtime DLL loading, import binding, and API execution are currently limited to PE32 x86.
+## x64 file API subset
+
+The PE32+ runtime exposes synchronous file APIs backed by its bounded,
+in-memory virtual filesystem: `CreateFileA/W`, `ReadFile`, `WriteFile`,
+`GetFileSize`, `GetFileSizeEx`, `SetFilePointer`, `SetEndOfFile`,
+`FlushFileBuffers`, `GetFileType`, file attributes, directory creation/removal,
+file deletion, copy, and move. `CloseHandle` dispatches to the x64 file or
+thread handle manager. File access stays inside the guest virtual filesystem;
+host file access, overlapped I/O, directory enumeration, and file-time APIs
+are not part of this x64 subset yet.
+
+The PE metadata layer can parse the normal import directory for PE32 and PE32+. It reads imported DLL names, import-by-name entries and hints, and import-by-ordinal entries. It supports the OriginalFirstThunk-to-FirstThunk fallback, validates file-backed RVA ranges and string termination, and rejects malformed descriptor/thunk tables. It parses both PE32 `IMAGE_TLS_DIRECTORY32` and PE32+ `IMAGE_TLS_DIRECTORY64`, converts their VA fields to image-relative RVAs, validates file-backed initialization templates and index storage, and walks bounded null-terminated callback tables while requiring callback targets to lie in file-backed executable image sections. WC-074 adds a bounded static TLS block initializer: it allocates a caller-selected per-thread block, copies the module template, relies on zero-initialized backing for the zero-fill tail, and publishes a caller-assigned module index to AddressOfIndex. The x64 process runtime integrates per-thread TEB/TLS state and DLL TLS callbacks; broader PE32 TLS integration remains incomplete. PE32+ dependency loading, import binding, and bounded API dispatch are available through the x64 process runtime, while dynamic DLL loading and broad API/instruction coverage remain incomplete.
 
 The runtime API registry stores explicit guest thunk addresses or resolved guest addresses for DLL exports by name or ordinal. Module lookup is case-insensitive, while exported function names retain exact matching. The PE32 import binder resolves every import before changing memory, reports missing DLLs separately from missing functions, verifies that registered thunk addresses are executable guest memory, and writes resolved addresses into the image's IAT. It temporarily enables writes to the relevant IAT section and restores the section's original permissions.
 

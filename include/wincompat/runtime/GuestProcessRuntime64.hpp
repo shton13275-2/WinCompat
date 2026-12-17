@@ -4,6 +4,7 @@
 #include "wincompat/runtime/GuestModuleManager64.hpp"
 #include "wincompat/runtime/GuestProcessLifecycle64.hpp"
 #include "wincompat/runtime/GuestProcessStartup64.hpp"
+#include "wincompat/runtime/Win32FileApi64.hpp"
 #include "wincompat/runtime/Win32ThreadApi64.hpp"
 #include "wincompat/runtime/Win32ModuleApi64.hpp"
 #include "wincompat/runtime/Win32GuiApi64.hpp"
@@ -29,6 +30,8 @@ inline constexpr std::uint64_t kGuestProcessRuntime64GuiThunkBase =
     0x0000000050001800ULL;
 inline constexpr std::uint64_t kGuestProcessRuntime64MemoryThunkBase =
     0x0000000050002000ULL;
+inline constexpr std::uint64_t kGuestProcessRuntime64FileThunkBase =
+    0x0000000050002800ULL;
 
 enum class GuestProcessRuntimeState64 {
     uninitialized,
@@ -48,6 +51,7 @@ struct GuestProcessRuntimeOptions64 {
     std::uint64_t threadThunkBase{kGuestProcessRuntime64ThreadThunkBase};
     std::uint64_t guiThunkBase{kGuestProcessRuntime64GuiThunkBase};
     std::uint64_t memoryThunkBase{kGuestProcessRuntime64MemoryThunkBase};
+    std::uint64_t fileThunkBase{kGuestProcessRuntime64FileThunkBase};
     GuestProcessBootstrapOptions64 bootstrap{};
     std::uint64_t workerStackSize{64U * 1024U};
     std::uint64_t firstWorkerStackBase{0x0000000074000000ULL};
@@ -141,6 +145,7 @@ private:
     bool threadThunksMapped_{false};
     bool guiThunksMapped_{false};
     bool memoryThunksMapped_{false};
+    bool fileThunksMapped_{false};
     bool user32RegistryReleased_{false};
     bool gdi32RegistryReleased_{false};
     bool kernel32RegistryReleased_{false};

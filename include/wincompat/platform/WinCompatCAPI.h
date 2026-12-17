@@ -19,7 +19,9 @@ typedef enum wc_gui_command_type {
     WC_GUI_STROKE_RECT = 7,
     WC_GUI_HIDE_WINDOW = 8,
     WC_GUI_CLEAR_WINDOW = 9,
-    WC_GUI_SET_CURSOR = 10
+    WC_GUI_SET_CURSOR = 10,
+    WC_GUI_CREATE_EDIT_CONTROL = 11,
+    WC_GUI_UPDATE_EDIT_CONTROL = 12
 } wc_gui_command_type;
 
 typedef enum wc_gui_input_type {
@@ -35,6 +37,8 @@ typedef enum wc_gui_input_type {
 typedef struct wc_gui_command {
     uint32_t type;
     uint64_t window_id;
+    uint64_t parent_window_id;
+    uint32_t style;
     int32_t x;
     int32_t y;
     int32_t width;
@@ -93,6 +97,12 @@ int wc_runtime_run_quantum(
     wc_runtime* runtime,
     uint64_t instruction_budget,
     uint64_t* exit_code);
+
+// Advances the guest scheduler's virtual clock so finite thread waits can
+// expire while the host is yielding execution between quanta.
+int wc_runtime_advance_virtual_time(
+    wc_runtime* runtime,
+    uint64_t elapsed_milliseconds);
 
 // Retrieves the next guest-to-native GUI command. Returns 1 when a command
 // was written, 0 when the queue is empty, or WC_RUNTIME_ERROR on invalid input.

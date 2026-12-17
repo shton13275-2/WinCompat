@@ -20,6 +20,9 @@ constexpr std::uint16_t kImageFileDll = 0x2000U;
 constexpr std::uint32_t kSectionMemExecute = 0x20000000U;
 constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint64_t kEnvironmentPageSize = 0x1000ULL;
+// One header page followed by three independent 64 KiB UTF-16 string buffers.
+constexpr std::uint64_t kProcessParametersAllocatedLength = 0x31000ULL;
+constexpr std::size_t kProcessParameterStringCapacity = 0x10000U;
 constexpr std::uint64_t kPebBeingDebuggedOffset = 0x02ULL;
 constexpr std::uint64_t kPebImageBaseOffset = 0x10ULL;
 constexpr std::uint64_t kTebStackBaseOffset = 0x08ULL;
@@ -91,11 +94,14 @@ bool appendUtf16(std::string_view input, std::vector<std::uint8_t>& output) {
 }
 
 bool writeUnicodeString64(cpu::Memory64& memory, std::uint64_t structure,
-                          std::uint64_t buffer, std::string_view value) {
+                          std::uint64_t buffer, std::string_view value,
+                          std::size_t bufferCapacity) {
     std::vector<std::uint8_t> encoded;
     try {
         if (!appendUtf16(value, encoded) ||
-            encoded.size() > 0xFFFCU) return false;
+            encoded.size() > 0xFFFCU ||
+            encoded.size() > bufferCapacity ||
+            bufferCapacity - encoded.size() < 2U) return false;
     } catch (...) { return false; }
     const auto length = static_cast<std::uint16_t>(encoded.size());
     const auto maximum = static_cast<std::uint16_t>(encoded.size() + 2U);
@@ -166,7 +172,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         options.tebBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
         options.processParametersBase == 0U ||
         (options.processParametersBase % kEnvironmentPageSize) != 0U ||
-        options.processParametersBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
+        options.processParametersBase >
+            kMaximumUserAddress - kProcessParametersAllocatedLength + 1U ||
         options.loaderDataBase == 0U ||
         (options.loaderDataBase % kEnvironmentPageSize) != 0U ||
         options.loaderDataBase > kMaximumUserAddress - kEnvironmentPageSize + 1U ||
@@ -249,11 +256,11 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                  options.stackBase, options.stackSize) ||
         overlaps(options.tebBase, kEnvironmentPageSize,
                  options.stackBase, options.stackSize) ||
-        overlaps(options.processParametersBase, kEnvironmentPageSize,
+        overlaps(options.processParametersBase, kProcessParametersAllocatedLength,
                  options.stackBase, options.stackSize) ||
-        overlaps(options.processParametersBase, kEnvironmentPageSize,
+        overlaps(options.processParametersBase, kProcessParametersAllocatedLength,
                  options.pebBase, kEnvironmentPageSize) ||
-        overlaps(options.processParametersBase, kEnvironmentPageSize,
+        overlaps(options.processParametersBase, kProcessParametersAllocatedLength,
                  options.tebBase, kEnvironmentPageSize) ||
         overlaps(options.loaderDataBase, kEnvironmentPageSize,
                  options.stackBase, options.stackSize) ||
@@ -262,8 +269,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         overlaps(options.loaderDataBase, kEnvironmentPageSize,
                  options.tebBase, kEnvironmentPageSize) ||
         overlaps(options.loaderDataBase, kEnvironmentPageSize,
-                 options.processParametersBase, kEnvironmentPageSize) ||
-        overlaps(options.processParametersBase, kEnvironmentPageSize,
+                 options.processParametersBase, kProcessParametersAllocatedLength) ||
+        overlaps(options.processParametersBase, kProcessParametersAllocatedLength,
                  options.exitAddress, 1U) ||
         overlaps(options.pebBase, kEnvironmentPageSize,
                  options.exitAddress, 1U) ||
@@ -275,7 +282,7 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                                 region.base, region.size) ||
                     overlaps(options.tebBase, kEnvironmentPageSize,
                              region.base, region.size) ||
-                    overlaps(options.processParametersBase, kEnvironmentPageSize,
+                    overlaps(options.processParametersBase, kProcessParametersAllocatedLength,
                              region.base, region.size) ||
                     overlaps(options.loaderDataBase, kEnvironmentPageSize,
                              region.base, region.size);
@@ -300,7 +307,8 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         return failure("Could not reserve the x64 process TEB");
     }
 
-    if (!memory.map(options.processParametersBase, kEnvironmentPageSize,
+    if (!memory.map(options.processParametersBase,
+                    static_cast<std::size_t>(kProcessParametersAllocatedLength),
                     environmentPermissions)) {
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
@@ -312,34 +320,39 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
     const std::string effectiveImagePath = imagePath.empty()
         ? std::string("C:\\program.exe") : std::string(imagePath);
     const std::string commandLine = effectiveImagePath;
-    const auto imagePathBuffer = options.processParametersBase + 0x200U;
-    const auto commandLineBuffer = options.processParametersBase + 0x400U;
-    const auto currentDirectoryBuffer = options.processParametersBase + 0x600U;
+    const auto imagePathBuffer = options.processParametersBase + 0x1000U;
+    const auto commandLineBuffer = options.processParametersBase + 0x11000U;
+    const auto currentDirectoryBuffer = options.processParametersBase + 0x21000U;
     const auto separator = effectiveImagePath.find_last_of("/\\");
     const std::string currentDirectory = separator == std::string::npos
         ? std::string("C:\\") : effectiveImagePath.substr(0U, separator + 1U);
     const bool parametersInitialized =
         writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64MaximumLengthOffset,
-                       static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
+                       static_cast<std::uint32_t>(kProcessParametersAllocatedLength)) &&
         writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64LengthOffset,
-                       static_cast<std::uint32_t>(kGuestProcessParameters64MinimumSize)) &&
+                       static_cast<std::uint32_t>(kProcessParametersAllocatedLength)) &&
         writeMemory32(memory, options.processParametersBase +
                            kGuestProcessParameters64FlagsOffset, 1U) &&
         writeUnicodeString64(memory, options.processParametersBase +
                                  kGuestProcessParameters64CurrentDirectoryOffset,
-                             currentDirectoryBuffer, currentDirectory) &&
+                             currentDirectoryBuffer, currentDirectory,
+                             kProcessParameterStringCapacity) &&
         writeUnicodeString64(memory, options.processParametersBase +
                                  kGuestProcessParameters64ImagePathOffset,
-                             imagePathBuffer, effectiveImagePath) &&
+                             imagePathBuffer, effectiveImagePath,
+                             kProcessParameterStringCapacity) &&
         writeUnicodeString64(memory, options.processParametersBase +
                                  kGuestProcessParameters64CommandLineOffset,
-                             commandLineBuffer, commandLine) &&
+                             commandLineBuffer, commandLine,
+                             kProcessParameterStringCapacity) &&
         memory.write64(options.pebBase + kGuestPeb64ProcessParametersOffset,
                        options.processParametersBase);
     if (!parametersInitialized) {
-        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(
+            options.processParametersBase,
+            static_cast<std::size_t>(kProcessParametersAllocatedLength)));
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -365,7 +378,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         memory.write64(options.tebBase + kTebPebOffset, options.pebBase) &&
         memory.write64(options.tebBase + kTebLastErrorOffset, 0U);
     if (!pebInitialized || !tebInitialized) {
-        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(
+            options.processParametersBase,
+            static_cast<std::size_t>(kProcessParametersAllocatedLength)));
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -377,7 +392,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         std::string dependencyError;
         if (!moduleManager->loadDependenciesForImage(
                 imagePath, file, loaded, dependencyError)) {
-            static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+            static_cast<void>(memory.unmap(
+                options.processParametersBase,
+                static_cast<std::size_t>(kProcessParametersAllocatedLength)));
             static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
             static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
             static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -392,7 +409,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
 
     if (!memory.map(options.loaderDataBase, kEnvironmentPageSize,
                     environmentPermissions)) {
-        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(
+            options.processParametersBase,
+            static_cast<std::size_t>(kProcessParametersAllocatedLength)));
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -457,7 +476,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
         pebLoaderLists = std::make_shared<GuestPebLoaderLists64>();
     } catch (...) {
         static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
-        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(
+            options.processParametersBase,
+            static_cast<std::size_t>(kProcessParametersAllocatedLength)));
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -473,7 +494,9 @@ static GuestProcessBootstrapResult64 bootstrapPE32PlusProcessImpl(
                        options.loaderDataBase);
     if (!loaderInitialized) {
         static_cast<void>(memory.unmap(options.loaderDataBase, kEnvironmentPageSize));
-        static_cast<void>(memory.unmap(options.processParametersBase, kEnvironmentPageSize));
+        static_cast<void>(memory.unmap(
+            options.processParametersBase,
+            static_cast<std::size_t>(kProcessParametersAllocatedLength)));
         static_cast<void>(memory.unmap(options.tebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.pebBase, kEnvironmentPageSize));
         static_cast<void>(memory.unmap(options.stackBase, options.stackSize));
@@ -558,7 +581,9 @@ bool releaseGuestProcessBootstrap64(
         bootstrap.pebLoaderLists.reset();
     }
     if (bootstrap.processParametersBase != 0U) {
-        if (!memory.unmap(bootstrap.processParametersBase, environmentPageSize)) {
+        if (!memory.unmap(
+                bootstrap.processParametersBase,
+                static_cast<std::size_t>(kProcessParametersAllocatedLength))) {
             return false;
         }
         bootstrap.processParametersBase = 0U;

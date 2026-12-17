@@ -59,6 +59,7 @@ add_library(wincompat_core
     src/runtime/GuestThreadTlsSchedulerAdapter64.cpp
     src/runtime/Win32ThreadApi.cpp
     src/runtime/Win32ThreadApi64.cpp
+    src/runtime/Win32FileApi64.cpp
     src/runtime/Win32SyncObjects.cpp
     src/runtime/Win32Api.cpp
     src/runtime/Win32Api64.cpp

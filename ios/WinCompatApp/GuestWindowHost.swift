@@ -6,6 +6,17 @@ private enum GuestWindowLayout {
     static let closeTargetWidth: CGFloat = 44
 }
 
+struct GuestEditControlSnapshot: Identifiable {
+    let id: UInt64
+    var x: CGFloat
+    var y: CGFloat
+    var width: CGFloat
+    var height: CGFloat
+    var text: String
+    var isVisible: Bool
+    var isEditable: Bool
+}
+
 struct GuestWindowSnapshot: Identifiable {
     let id: UInt64
     var title: String
@@ -15,6 +26,7 @@ struct GuestWindowSnapshot: Identifiable {
     var offsetY: CGFloat
     var isVisible: Bool
     var drawCommands: [GuestDrawCommand]
+    var editControls: [GuestEditControlSnapshot]
 
     init(
         id: UInt64,
@@ -24,7 +36,8 @@ struct GuestWindowSnapshot: Identifiable {
         offsetX: CGFloat = 0,
         offsetY: CGFloat = 0,
         isVisible: Bool = true,
-        drawCommands: [GuestDrawCommand] = []
+        drawCommands: [GuestDrawCommand] = [],
+        editControls: [GuestEditControlSnapshot] = []
     ) {
         self.id = id
         self.title = title
@@ -34,6 +47,7 @@ struct GuestWindowSnapshot: Identifiable {
         self.offsetY = offsetY
         self.isVisible = isVisible
         self.drawCommands = drawCommands
+        self.editControls = editControls
     }
 }
 
@@ -67,7 +81,8 @@ struct GuestWindowHost: View {
                         let windowOrigin = origin(of: window, size: geometry.size)
                         GuestWindowSurface(
                             window: window,
-                            scale: scale
+                            scale: scale,
+                            editControls: window.editControls
                         )
                         .position(
                             x: windowOrigin.x + window.width * scale.width / 2,
@@ -181,14 +196,27 @@ struct GuestWindowHost: View {
             return
         }
 
-        let clientX = Int32((point.x - windowOrigin.x) / scale.width)
-        let clientY = Int32(
+        var clientX = Int32((point.x - windowOrigin.x) / scale.width)
+        var clientY = Int32(
             (point.y - windowOrigin.y - GuestWindowLayout.titleBarHeight) / scale.height
         )
+        var targetWindowID = window.id
+        if type == 3 || type == 4 || type == 5,
+           let editControl = window.editControls.reversed().first(where: { control in
+               guard control.isVisible else { return false }
+               return CGRect(x: control.x, y: control.y,
+                             width: control.width, height: control.height)
+                   .contains(CGPoint(x: CGFloat(clientX), y: CGFloat(clientY)))
+           }) {
+            targetWindowID = editControl.id
+            clientX -= Int32(editControl.x)
+            clientY -= Int32(editControl.y)
+        }
         if type != 3 {
             inputTrace = "送信 type=\(type) x=\(clientX) y=\(type == 6 ? Int32(wheelDelta) : clientY)"
         }
-        onInput(type, window.id, clientX, type == 6 ? Int32(wheelDelta) : clientY)
+        onInput(type, targetWindowID, clientX,
+                type == 6 ? Int32(wheelDelta) : clientY)
     }
 
     private func handlePan(
@@ -223,9 +251,8 @@ struct GuestWindowHost: View {
         }
     }
 
-    // The native host currently owns one explicit clickable region: the
-    // simulated title-bar close target. Guest-drawn controls need Win32
-    // WM_SETCURSOR/SetCursor support before they can be identified reliably.
+    // The host owns the title-bar close target and the modeled EDIT regions.
+    // Other guest-drawn controls do not have semantic hit-testing yet.
     private func isClickableArea(_ point: CGPoint, size: CGSize) -> Bool {
         guard let window = windowAt(point, size: size) else { return false }
         let windowOrigin = origin(of: window, size: size)
@@ -237,7 +264,20 @@ struct GuestWindowHost: View {
             width: GuestWindowLayout.closeTargetWidth,
             height: GuestWindowLayout.titleBarHeight
         )
-        return closeRect.contains(point)
+        if closeRect.contains(point) { return true }
+        guard point.y >= windowOrigin.y + GuestWindowLayout.titleBarHeight else {
+            return false
+        }
+        let clientPoint = CGPoint(
+            x: (point.x - windowOrigin.x) / scale.width,
+            y: (point.y - windowOrigin.y - GuestWindowLayout.titleBarHeight) / scale.height
+        )
+        return window.editControls.contains { control in
+            control.isVisible && CGRect(
+                x: control.x, y: control.y,
+                width: control.width, height: control.height
+            ).contains(clientPoint)
+        }
     }
     private func bringToFront(_ windowID: UInt64) {
         guard let index = windows.firstIndex(where: { $0.id == windowID }),
@@ -374,11 +414,16 @@ private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
 private struct GuestWindowSurface: View {
     let window: GuestWindowSnapshot
     let scale: CGSize
+    let editControls: [GuestEditControlSnapshot]
 
     var body: some View {
         VStack(spacing: 0) {
             titleBar
-            GuestWindowCanvas(commands: window.drawCommands, scale: scale)
+            GuestWindowCanvas(
+                commands: window.drawCommands,
+                editControls: editControls,
+                scale: scale
+            )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.white)
                 .clipped()
@@ -419,6 +464,7 @@ private struct GuestWindowSurface: View {
 
 private struct GuestWindowCanvas: View {
     let commands: [GuestDrawCommand]
+    let editControls: [GuestEditControlSnapshot]
     let scale: CGSize
     var body: some View {
         Canvas { context, _ in
@@ -450,6 +496,27 @@ private struct GuestWindowCanvas: View {
                             .sRGB, red: red, green: green, blue: blue, opacity: alpha
                         )),
                         lineWidth: lineWidth
+                    )
+                }
+            }
+            for control in editControls where control.isVisible {
+                let rect = CGRect(
+                    x: control.x, y: control.y,
+                    width: control.width, height: control.height
+                )
+                drawingContext.fill(Path(rect), with: .color(.white))
+                drawingContext.stroke(
+                    Path(rect),
+                    with: .color(Color(.sRGB, red: 0.42, green: 0.44, blue: 0.47)),
+                    lineWidth: 1
+                )
+                if !control.text.isEmpty {
+                    drawingContext.draw(
+                        Text(control.text)
+                            .font(.system(size: 14))
+                            .foregroundColor(.black),
+                        at: CGPoint(x: control.x + 4, y: control.y + 3),
+                        anchor: .topLeading
                     )
                 }
             }

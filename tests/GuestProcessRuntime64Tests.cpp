@@ -247,8 +247,10 @@ int main() {
     ok &= expect(process.registeredApiCount() == runtime::kCoreWin32Api64Count +
                      runtime::kModuleWin32Api64Count +
                      runtime::kGuiWin32Api64Count +
-                     runtime::kMemoryWin32Api64Count,
-                 "reports the installed x64 core, module, GUI, and memory API counts");
+                     runtime::kMemoryWin32Api64Count +
+                     runtime::kThreadWin32Api64Count +
+                     runtime::kFileWin32Api64Count,
+                 "reports the installed x64 core, module, GUI, memory, thread, and file API counts");
     {
         cpu::Memory64 apiOnlyMemory(0x10000U);
         runtime::VirtualFileSystem apiOnlyFs(1024U);
@@ -352,8 +354,8 @@ int main() {
     ok &= expect(process.registeredApiCount() ==
                      runtime::kCoreWin32Api64Count + runtime::kModuleWin32Api64Count +
                      runtime::kGuiWin32Api64Count + runtime::kThreadWin32Api64Count +
-                     runtime::kMemoryWin32Api64Count,
-                 "installs thread APIs after scheduler setup while retaining the module, GUI, and memory API surfaces");
+                     runtime::kMemoryWin32Api64Count + runtime::kFileWin32Api64Count,
+                 "keeps the complete x64 API surface registered after process startup");
     pe::ImportedSymbol importedModuleFileName{};
     importedModuleFileName.name = "GetModuleFileNameW";
     const auto moduleFileName = process.apiRegistry().resolve(

@@ -3,6 +3,7 @@
 #include "wincompat/pe/PEImage.hpp"
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 #include "wincompat/runtime/GuestTlsStorage64.hpp"
+#include "wincompat/runtime/Win32FileApi64.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -86,6 +87,30 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += guiApis.apiCount;
     guiThunksMapped_ = true;
+    const auto threadApis = registerThreadWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_,
+        GuestThreadSchedulerProvider64{
+            [this]() { return scheduler_.get(); }},
+        options_.threadThunkBase, static_cast<std::size_t>(-1), fileSystem_);
+    if (!threadApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 thread API installation failed: " + threadApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += threadApis.apiCount;
+    threadThunksMapped_ = true;
+    const auto fileApis = registerFileWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_, *fileSystem_,
+        options_.fileThunkBase);
+    if (!fileApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 file API installation failed: " + fileApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += fileApis.apiCount;
+    fileThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::initialized;
     return true;
 }
@@ -129,19 +154,6 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
         return result;
     }
     environment_.setThreadId(options_.primaryThreadId);
-
-    auto startup = processStartup_.initializeFromImage(
-        *memory_, bootstrap_, executableFile, executablePath, moduleManager_,
-        options_.tlsMinimumAddress, options_.tlsMaximumAddressExclusive,
-        dispatcher_, bootstrap_.stackBase, bootstrap_.stackSize,
-        bootstrap_.exitAddress, options_.guestInitializationInstructionLimit);
-    if (!startup.success) {
-        result.error = startup.error.empty()
-            ? "Could not initialize x64 DLL and TLS process state" : startup.error;
-        fail(result.error);
-        return result;
-    }
-    startup_ = std::move(startup);
 
     const auto metadata = pe::loadMetadata(executableFile);
     if (!metadata.valid) {
@@ -204,6 +216,12 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
             fail(result.error);
             return result;
         }
+        scheduler_->setCurrentThreadContextChangedCallback(
+            [this](std::uint32_t id, std::uint64_t gsBase) {
+                environment_.setThreadId(id);
+                static_cast<void>(environment_.bindThreadTebLastErrorSlot(
+                    id, *memory_, gsBase));
+            });
 
         threadTls_ = std::make_unique<GuestThreadTlsSchedulerAdapter64>(
             *memory_, moduleTlsLayout_, dependencyFirstDlls_, executable_,
@@ -212,6 +230,19 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
             options_.tebMinimumAddress, options_.tebMaximumAddressExclusive,
             options_.tlsMinimumAddress, options_.tlsMaximumAddressExclusive);
         threadTls_->bind(*scheduler_);
+
+        auto startup = processStartup_.initializeFromImage(
+            *memory_, bootstrap_, executableFile, executablePath, moduleManager_,
+            options_.tlsMinimumAddress, options_.tlsMaximumAddressExclusive,
+            dispatcher_, bootstrap_.stackBase, bootstrap_.stackSize,
+            bootstrap_.exitAddress, options_.guestInitializationInstructionLimit);
+        if (!startup.success) {
+            result.error = startup.error.empty()
+                ? "Could not initialize x64 DLL and TLS process state" : startup.error;
+            fail(result.error);
+            return result;
+        }
+        startup_ = std::move(startup);
 
         execution_ = std::make_unique<GuestProcessExecutionSession64>(startup_);
         if (!execution_->valid()) {
@@ -228,20 +259,6 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
         return result;
     }
 
-    const auto threadApis = registerThreadWin32Apis64(
-        registry_, dispatcher_, *memory_, environment_, *scheduler_,
-        options_.threadThunkBase);
-    if (!threadApis.success) {
-        result.error = "x64 thread API installation failed: " + threadApis.error;
-        const auto cleanup = shutdown(true);
-        if (!cleanup.success) {
-            result.error += "; cleanup also failed: " + cleanup.error;
-        }
-        fail(result.error);
-        return result;
-    }
-    registeredApiCount_ += threadApis.apiCount;
-    threadThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::running;
     result.success = true;
     result.bootstrap = bootstrap_;
@@ -282,9 +299,72 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
         result.state = GuestProcessLifecycleState64::released;
         return result;
     }
-    // API-only runtimes and failed image loads have no guest startup callbacks
-    // to execute. Their process-owned thunk mappings can be safely released.
-    if (!bootstrap_.valid && !startup_.success && coordinator_ == nullptr) {
+    // A failed load can leave a partially prepared image or dependency set,
+    // but no process callbacks need to run unless startup completed.
+    if (coordinator_ == nullptr) {
+        std::string shutdownError;
+        if (scheduler_ != nullptr && !scheduler_->shutdown(shutdownError)) {
+            result.error = shutdownError.empty()
+                ? "Could not stop the partially initialized x64 scheduler"
+                : shutdownError;
+            result.state = GuestProcessLifecycleState64::failed;
+            error_ = result.error;
+            state_ = GuestProcessRuntimeState64::failed;
+            return result;
+        }
+        if (threadTls_ != nullptr && !threadTls_->shutdown(shutdownError)) {
+            result.error = shutdownError.empty()
+                ? "Could not release partially initialized x64 thread TLS state"
+                : shutdownError;
+            result.state = GuestProcessLifecycleState64::failed;
+            error_ = result.error;
+            state_ = GuestProcessRuntimeState64::failed;
+            return result;
+        }
+
+        if (startup_.success &&
+            processTeardown_.state() != GuestProcessTeardownState64::released) {
+            if (dependencyFirstDlls_.empty()) {
+                dependencyFirstDlls_ = moduleManager_.snapshotInitializationOrder();
+            }
+            if (codeRegions_.empty()) {
+                codeRegions_ = bootstrap_.codeRegions;
+                const auto moduleRegions = moduleManager_.snapshotExecutableRegions();
+                codeRegions_.insert(codeRegions_.end(),
+                                    moduleRegions.begin(), moduleRegions.end());
+            }
+            const auto detached = processTeardown_.teardown(
+                *memory_, startup_, dependencyFirstDlls_, executable_,
+                codeRegions_, dispatcher_, bootstrap_.stackBase,
+                bootstrap_.stackSize, bootstrap_.exitAddress, processTerminating);
+            if (!detached.success) {
+                result.error = detached.error.empty()
+                    ? "Could not detach the partially initialized x64 process"
+                    : detached.error;
+                result.state = GuestProcessLifecycleState64::failed;
+                error_ = result.error;
+                state_ = GuestProcessRuntimeState64::failed;
+                return result;
+            }
+        }
+
+        std::string moduleError;
+        if (!moduleManager_.unloadAllModules(moduleError)) {
+            result.error = moduleError.empty()
+                ? "Could not unload partially initialized PE32+ modules"
+                : moduleError;
+            result.state = GuestProcessLifecycleState64::failed;
+            error_ = result.error;
+            state_ = GuestProcessRuntimeState64::shuttingDown;
+            return result;
+        }
+        if (bootstrap_.valid && !releaseGuestProcessBootstrap64(*memory_, bootstrap_)) {
+            result.error = "Could not release partially initialized x64 process mappings";
+            result.state = GuestProcessLifecycleState64::failed;
+            error_ = result.error;
+            state_ = GuestProcessRuntimeState64::shuttingDown;
+            return result;
+        }
         std::string apiError;
         if (!releaseApiSurface(apiError)) {
             result.error = apiError;
@@ -294,13 +374,13 @@ GuestProcessLifecycleResult64 GuestProcessRuntime64::shutdown(
             return result;
         }
         moduleManager_.clearMainExecutable();
+        bootstrap_ = {};
         result.success = true;
         result.state = GuestProcessLifecycleState64::released;
         state_ = GuestProcessRuntimeState64::released;
         return result;
     }
-    if (coordinator_ == nullptr || threadTls_ == nullptr ||
-        !startup_.success || !bootstrap_.valid) {
+    if (threadTls_ == nullptr || !startup_.success || !bootstrap_.valid) {
         result.error = "The x64 process has not reached a safely detachable state";
         result.state = GuestProcessLifecycleState64::failed;
         return result;
@@ -349,6 +429,8 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
     };
     if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
                       threadThunksMapped_) ||
+        !releaseRange(options_.fileThunkBase, kFileWin32Api64Count,
+                      fileThunksMapped_) ||
         !releaseRange(options_.guiThunkBase, kGuiWin32Api64Count,
                       guiThunksMapped_) ||
         !releaseRange(options_.memoryThunkBase, kMemoryWin32Api64Count,

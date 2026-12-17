@@ -3,7 +3,9 @@
 #include "wincompat/pe/PEImage.hpp"
 #include "wincompat/runtime/Win32GuiMessage64.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -44,12 +46,23 @@ constexpr std::uint32_t kWmDestroy = 0x0002U;
 constexpr std::uint32_t kWmPaint = 0x000fU;
 constexpr std::uint32_t kWmClose = 0x0010U;
 constexpr std::uint32_t kWmQuit = 0x0012U;
+constexpr std::uint32_t kWmSetFocus = 0x0007U;
+constexpr std::uint32_t kWmKillFocus = 0x0008U;
 constexpr std::uint32_t kWmShowWindow = 0x0018U;
 constexpr std::uint32_t kWmSize = 0x0005U;
 constexpr std::uint32_t kWmMouseMove = 0x0200U;
 constexpr std::uint32_t kWmSetCursor = 0x0020U;
+constexpr std::uint32_t kWmCommand = 0x0111U;
+constexpr std::uint32_t kWmChar = 0x0102U;
 constexpr std::uint32_t kWmNcCreate = 0x0081U;
 constexpr std::uint32_t kWmNcDestroy = 0x0082U;
+constexpr std::uint32_t kWsVisible = 0x10000000U;
+constexpr std::uint32_t kWsChild = 0x40000000U;
+constexpr std::uint32_t kEsMultiline = 0x00000004U;
+constexpr std::uint32_t kEsReadOnly = 0x00000800U;
+constexpr std::uint32_t kEnSetFocus = 0x0100U;
+constexpr std::uint32_t kEnKillFocus = 0x0200U;
+constexpr std::uint32_t kEnChange = 0x0300U;
 
 std::uint64_t arg(const CpuState64& state, Register64 reg) noexcept {
     return state.registers[cpu::registerIndex(reg)];
@@ -184,6 +197,94 @@ bool readWideString(const Memory64& memory, std::uint64_t address,
     return false;
 }
 
+bool equalAsciiIgnoreCase(std::string_view left,
+                          std::string_view right) noexcept {
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0U; index < left.size(); ++index) {
+        const auto leftChar = static_cast<unsigned char>(left[index]);
+        const auto rightChar = static_cast<unsigned char>(right[index]);
+        if (std::tolower(leftChar) != std::tolower(rightChar)) return false;
+    }
+    return true;
+}
+
+std::u16string utf8ToUtf16(std::string_view input) {
+    std::u16string output;
+    for (std::size_t index = 0U; index < input.size();) {
+        const auto first = static_cast<unsigned char>(input[index]);
+        std::uint32_t codePoint = 0xfffdU;
+        std::size_t count = 1U;
+        if (first < 0x80U) {
+            codePoint = first;
+        } else if ((first & 0xe0U) == 0xc0U && index + 1U < input.size()) {
+            const auto next = static_cast<unsigned char>(input[index + 1U]);
+            if ((next & 0xc0U) == 0x80U) {
+                codePoint = ((first & 0x1fU) << 6U) | (next & 0x3fU);
+                count = 2U;
+            }
+        } else if ((first & 0xf0U) == 0xe0U && index + 2U < input.size()) {
+            const auto second = static_cast<unsigned char>(input[index + 1U]);
+            const auto third = static_cast<unsigned char>(input[index + 2U]);
+            if ((second & 0xc0U) == 0x80U && (third & 0xc0U) == 0x80U) {
+                codePoint = ((first & 0x0fU) << 12U) |
+                    ((second & 0x3fU) << 6U) | (third & 0x3fU);
+                count = 3U;
+            }
+        } else if ((first & 0xf8U) == 0xf0U && index + 3U < input.size()) {
+            const auto second = static_cast<unsigned char>(input[index + 1U]);
+            const auto third = static_cast<unsigned char>(input[index + 2U]);
+            const auto fourth = static_cast<unsigned char>(input[index + 3U]);
+            if ((second & 0xc0U) == 0x80U && (third & 0xc0U) == 0x80U &&
+                (fourth & 0xc0U) == 0x80U) {
+                codePoint = ((first & 0x07U) << 18U) |
+                    ((second & 0x3fU) << 12U) |
+                    ((third & 0x3fU) << 6U) | (fourth & 0x3fU);
+                count = 4U;
+            }
+        }
+        index += count;
+        if (codePoint > 0x10ffffU ||
+            (codePoint >= 0xd800U && codePoint <= 0xdfffU)) {
+            codePoint = 0xfffdU;
+        }
+        if (codePoint <= 0xffffU) {
+            output.push_back(static_cast<char16_t>(codePoint));
+        } else {
+            codePoint -= 0x10000U;
+            output.push_back(static_cast<char16_t>(0xd800U + (codePoint >> 10U)));
+            output.push_back(static_cast<char16_t>(0xdc00U + (codePoint & 0x3ffU)));
+        }
+    }
+    return output;
+}
+
+std::string utf16ToUtf8(std::u16string_view input) {
+    std::string output;
+    for (std::size_t index = 0U; index < input.size(); ++index) {
+        const auto value = static_cast<std::uint16_t>(input[index]);
+        std::uint32_t codePoint = value;
+        if (value >= 0xd800U && value <= 0xdbffU) {
+            if (index + 1U < input.size()) {
+                const auto low = static_cast<std::uint16_t>(input[index + 1U]);
+                if (low >= 0xdc00U && low <= 0xdfffU) {
+                    codePoint = 0x10000U +
+                        ((static_cast<std::uint32_t>(value) - 0xd800U) << 10U) +
+                        (static_cast<std::uint32_t>(low) - 0xdc00U);
+                    ++index;
+                } else {
+                    codePoint = 0xfffdU;
+                }
+            } else {
+                codePoint = 0xfffdU;
+            }
+        } else if (value >= 0xdc00U && value <= 0xdfffU) {
+            codePoint = 0xfffdU;
+        }
+        appendUtf8(output, codePoint);
+    }
+    return output;
+}
+
 bool writeGuestMessage(Memory64& memory, std::uint64_t address,
                        const Win32GuiMessage64& message) noexcept {
     if (address == 0U || !memory.canWrite(address, 48U)) return false;
@@ -279,12 +380,18 @@ bool readGuestMessage(const Memory64& memory, std::uint64_t address,
 struct Window {
     std::uint64_t id{0U};
     std::uint64_t windowProcedure{0U};
+    std::uint64_t parentWindowId{0U};
+    std::uint32_t controlId{0U};
+    std::uint32_t style{0U};
     std::int32_t x{0};
     std::int32_t y{0};
     std::int32_t width{0};
     std::int32_t height{0};
     std::string title;
+    std::u16string editText;
+    char16_t pendingHighSurrogate{0U};
     bool visible{false};
+    bool editControl{false};
     bool invalidated{false};
     bool destroying{false};
     std::uint64_t cursor{kArrowCursor};
@@ -306,6 +413,7 @@ public:
     std::uint64_t nextId{1U};
     std::uint64_t nextBrushId{1U};
     std::uint64_t activeWindowId{0U};
+    std::uint64_t focusedEditControlId{0U};
 };
 
 bool validRange(std::uint64_t base) noexcept {
@@ -339,19 +447,50 @@ void importNativeInput(GuiWindowState& state) noexcept {
         input.windowId > kHwndIdMask) {
         return;
     }
+    const auto found = state.windows.find(input.windowId);
     const auto requiredSlots =
         input.type == platform::GuiInputType::tap ||
         input.type == platform::GuiInputType::leftClick ||
         input.type == platform::GuiInputType::rightClick ? 2U : 1U;
-    if (state.messages.available() < requiredSlots) return;
+    const bool leftClick = input.type == platform::GuiInputType::tap ||
+        input.type == platform::GuiInputType::leftClick;
+    const auto nextFocusId = leftClick && found != state.windows.end() &&
+        found->second.editControl ? input.windowId : 0U;
+    std::array<Win32GuiMessage64, 2U> focusMessages{};
+    std::size_t focusMessageCount = 0U;
+    if (leftClick && nextFocusId != state.focusedEditControlId) {
+        const auto oldFocus = state.windows.find(state.focusedEditControlId);
+        if (oldFocus != state.windows.end() && oldFocus->second.editControl) {
+            focusMessages[focusMessageCount++] = {
+                kHwndTag | oldFocus->second.id, kWmKillFocus,
+                nextFocusId != 0U ? (kHwndTag | nextFocusId) :
+                    (found != state.windows.end() ?
+                        (kHwndTag | input.windowId) : 0U),
+                0};
+        }
+        if (nextFocusId != 0U) {
+            focusMessages[focusMessageCount++] = {
+                kHwndTag | nextFocusId, kWmSetFocus,
+                state.focusedEditControlId == 0U
+                    ? 0U : (kHwndTag | state.focusedEditControlId), 0};
+        }
+    }
+    if (state.messages.available() < requiredSlots + focusMessageCount) return;
     if (!state.bridge.pollInput(input)) return;
-    const auto found = state.windows.find(input.windowId);
     if (found == state.windows.end()) return;
     Win32GuiMessageBatch64 batch{};
     const auto handle = kHwndTag | input.windowId;
-    if (translateGuiInput64(input, handle, batch)) {
-        static_cast<void>(state.messages.post(batch));
+    if (!translateGuiInput64(input, handle, batch)) return;
+    if (leftClick && batch.count == 2U) {
+        if (!state.messages.post(batch.messages[0U])) return;
+        for (std::size_t index = 0U; index < focusMessageCount; ++index) {
+            if (!state.messages.post(focusMessages[index])) return;
+        }
+        if (!state.messages.post(batch.messages[1U])) return;
+        state.focusedEditControlId = nextFocusId;
+        return;
     }
+    static_cast<void>(state.messages.post(batch));
 }
 
 bool retrieveMessage(GuiWindowState& state, std::uint64_t messageAddress,
@@ -455,6 +594,28 @@ bool destroyWindow(GuiWindowState& state, Window& window,
         environment.setLastError(kErrorInvalidWindowHandle);
         return false;
     }
+    if (window.editControl) {
+        platform::GuiCommand command{};
+        command.type = platform::GuiCommandType::destroyWindow;
+        command.windowId = window.id;
+        if (!state.bridge.publish(std::move(command))) {
+            environment.setLastError(kErrorNoAccess);
+            return false;
+        }
+        const auto handle = kHwndTag | window.id;
+        if (state.focusedEditControlId == window.id) {
+            state.focusedEditControlId = 0U;
+        }
+        state.messages.eraseForWindow(handle);
+        state.windows.erase(window.id);
+        return true;
+    }
+    std::vector<std::uint64_t> childIds;
+    for (const auto& [id, candidate] : state.windows) {
+        if (candidate.editControl && candidate.parentWindowId == window.id) {
+            childIds.push_back(id);
+        }
+    }
     window.destroying = true;
     const auto id = window.id;
     const auto handle = kHwndTag | id;
@@ -475,6 +636,24 @@ bool destroyWindow(GuiWindowState& state, Window& window,
             environment.setLastError(kErrorInvalidParameter);
             return false;
         }
+    }
+    for (const auto id : childIds) {
+        platform::GuiCommand childCommand{};
+        childCommand.type = platform::GuiCommandType::destroyWindow;
+        childCommand.windowId = id;
+        if (!state.bridge.publish(std::move(childCommand))) {
+            window.destroying = false;
+            environment.setLastError(kErrorNoAccess);
+            return false;
+        }
+    }
+    for (const auto id : childIds) {
+        state.messages.eraseForWindow(kHwndTag | id);
+        state.windows.erase(id);
+    }
+    if (std::find(childIds.begin(), childIds.end(),
+                  state.focusedEditControlId) != childIds.end()) {
+        state.focusedEditControlId = 0U;
     }
     platform::GuiCommand command{};
     command.type = platform::GuiCommandType::destroyWindow;
@@ -511,7 +690,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "PostMessageW", "UpdateWindow", "GetDC", "ReleaseDC",
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
-        "SetTextColor", "LoadCursorW", "SetCursor"
+        "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -622,17 +801,35 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         [state, &environment](CpuState64& cpu, Memory64& guest) {
             const auto classAddress = arg(cpu, Register64::rdx);
             const auto titleAddress = arg(cpu, Register64::r8);
+            const auto style = static_cast<std::uint32_t>(arg(cpu, Register64::r9));
             std::string className, title;
             std::uint64_t x = 0U, y = 0U, width = 0U, height = 0U;
+            std::uint64_t parentHandle = 0U, childId = 0U;
             const bool titleValid = titleAddress == 0U
                 ? true : readWideString(guest, titleAddress, title);
             if (!readWideString(guest, classAddress, className) ||
                 !titleValid ||
-                state->classes.find(className) == state->classes.end() ||
                 !stackArg(cpu, guest, 0x28U, x) ||
                 !stackArg(cpu, guest, 0x30U, y) ||
                 !stackArg(cpu, guest, 0x38U, width) ||
-                !stackArg(cpu, guest, 0x40U, height)) {
+                !stackArg(cpu, guest, 0x40U, height) ||
+                !stackArg(cpu, guest, 0x48U, parentHandle) ||
+                !stackArg(cpu, guest, 0x50U, childId)) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const bool isEditControl = equalAsciiIgnoreCase(className, "EDIT");
+            Window* parentWindow = nullptr;
+            if (isEditControl) {
+                if ((style & kWsChild) == 0U || parentHandle == 0U ||
+                    !windowFromHandle(*state, parentHandle, parentWindow) ||
+                    parentWindow->editControl) {
+                    environment.setLastError(kErrorInvalidParameter);
+                    ret(cpu, 0U);
+                    return true;
+                }
+            } else if (state->classes.find(className) == state->classes.end()) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
                 return true;
@@ -654,8 +851,12 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             const auto id = state->nextId;
             platform::GuiCommand command{};
-            command.type = platform::GuiCommandType::createWindow;
+            command.type = isEditControl
+                ? platform::GuiCommandType::createEditControl
+                : platform::GuiCommandType::createWindow;
             command.windowId = id;
+            command.parentWindowId = isEditControl ? parentWindow->id : 0U;
+            command.style = style;
             command.x = static_cast<std::int32_t>(x);
             command.y = static_cast<std::int32_t>(y);
             command.width = signedWidth;
@@ -667,13 +868,27 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 return true;
             }
             try {
-                state->windows.emplace(id, Window{
-                    id, state->classes.at(className),
-                    static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
-                    signedWidth, signedHeight, std::move(title), false});
+                Window window{};
+                window.id = id;
+                window.windowProcedure = isEditControl
+                    ? 0U : state->classes.at(className);
+                window.parentWindowId = isEditControl ? parentWindow->id : 0U;
+                window.controlId = static_cast<std::uint32_t>(childId);
+                window.style = style;
+                window.x = static_cast<std::int32_t>(x);
+                window.y = static_cast<std::int32_t>(y);
+                window.width = signedWidth;
+                window.height = signedHeight;
+                window.title = title;
+                window.visible = isEditControl && (style & kWsVisible) != 0U;
+                window.editControl = isEditControl;
+                if (isEditControl) window.editText = utf8ToUtf16(title);
+                state->windows.emplace(id, std::move(window));
                 ++state->nextId;
-                static_cast<void>(state->messages.post(
-                    Win32GuiMessage64{kHwndTag | id, kWmCreate, 0U, 0}));
+                if (!isEditControl) {
+                    static_cast<void>(state->messages.post(
+                        Win32GuiMessage64{kHwndTag | id, kWmCreate, 0U, 0}));
+                }
             } catch (...) {
                 platform::GuiCommand rollback{};
                 rollback.type = platform::GuiCommandType::destroyWindow;
@@ -706,7 +921,11 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 return true;
             }
             window->visible = show;
-            if (show && !wasVisible) {
+            if (!show && window->editControl &&
+                state->focusedEditControlId == window->id) {
+                state->focusedEditControlId = 0U;
+            }
+            if (show && !wasVisible && !window->editControl) {
                 const auto packedSize =
                     (static_cast<std::uint32_t>(window->height) << 16U) |
                     (static_cast<std::uint32_t>(window->width) & 0xffffU);
@@ -736,15 +955,22 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 return true;
             }
             platform::GuiCommand command{};
-            command.type = platform::GuiCommandType::setWindowTitle;
+            command.type = window->editControl
+                ? platform::GuiCommandType::updateEditControl
+                : platform::GuiCommandType::setWindowTitle;
             command.windowId = window->id;
+            command.parentWindowId = window->parentWindowId;
             command.text = title;
             if (!state->bridge.publish(std::move(command))) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
                 return true;
             }
-            window->title = std::move(title);
+            window->title = title;
+            if (window->editControl) {
+                window->editText = utf8ToUtf16(title);
+                window->pendingHighSurrogate = 0U;
+            }
             ret(cpu, 1U);
             return true;
         },
@@ -811,6 +1037,101 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             Window* window = nullptr;
             if (!windowFromHandle(*state, message.hwnd, window)) {
                 environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (window->editControl) {
+                std::uint32_t focusNotification = 0U;
+                if (message.message == kWmSetFocus) {
+                    focusNotification = kEnSetFocus;
+                } else if (message.message == kWmKillFocus) {
+                    focusNotification = kEnKillFocus;
+                }
+                if (focusNotification != 0U) {
+                    const auto notification =
+                        (static_cast<std::uint64_t>(focusNotification) << 16U) |
+                        (window->controlId & 0xffffU);
+                    static_cast<void>(state->messages.post(Win32GuiMessage64{
+                        kHwndTag | window->parentWindowId, kWmCommand,
+                        notification, static_cast<std::int64_t>(message.hwnd)}));
+                }
+                bool changed = false;
+                if (message.message == kWmChar &&
+                    (window->style & kEsReadOnly) == 0U) {
+                    const auto character = static_cast<std::uint16_t>(
+                        message.wParam & 0xffffU);
+                    if (character == 0x0008U) {
+                        if (window->pendingHighSurrogate != 0U) {
+                            window->pendingHighSurrogate = 0U;
+                        } else if (!window->editText.empty()) {
+                            const auto last = static_cast<std::uint16_t>(
+                                window->editText.back());
+                            window->editText.pop_back();
+                            if (last >= 0xdc00U && last <= 0xdfffU &&
+                                !window->editText.empty()) {
+                                const auto previous = static_cast<std::uint16_t>(
+                                    window->editText.back());
+                                if (previous >= 0xd800U && previous <= 0xdbffU) {
+                                    window->editText.pop_back();
+                                }
+                            }
+                            changed = true;
+                        }
+                    } else if (character == 0x000dU &&
+                               (window->style & kEsMultiline) == 0U) {
+                        // Enter submits the native proxy field; a single-line
+                        // EDIT does not include the newline in its value.
+                    } else if (window->editText.size() < 32767U) {
+                        bool appendCurrentCharacter = true;
+                        if (window->pendingHighSurrogate != 0U) {
+                            if (character >= 0xdc00U && character <= 0xdfffU) {
+                                window->editText.push_back(
+                                    window->pendingHighSurrogate);
+                                window->editText.push_back(
+                                    static_cast<char16_t>(character));
+                                window->pendingHighSurrogate = 0U;
+                                changed = true;
+                                appendCurrentCharacter = false;
+                            } else {
+                                window->editText.push_back(u'\ufffd');
+                                window->pendingHighSurrogate = 0U;
+                                changed = true;
+                            }
+                        }
+                        if (appendCurrentCharacter && character >= 0xd800U &&
+                            character <= 0xdbffU) {
+                            window->pendingHighSurrogate =
+                                static_cast<char16_t>(character);
+                        } else if (appendCurrentCharacter) {
+                            window->editText.push_back(
+                                character >= 0xdc00U && character <= 0xdfffU
+                                    ? u'\ufffd'
+                                    : static_cast<char16_t>(character));
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed) {
+                    platform::GuiCommand update{};
+                    update.type = platform::GuiCommandType::updateEditControl;
+                    update.windowId = window->id;
+                    update.parentWindowId = window->parentWindowId;
+                    update.text = utf16ToUtf8(window->editText);
+                    if (!state->bridge.publish(std::move(update))) {
+                        environment.setLastError(kErrorNoAccess);
+                        ret(cpu, 0U);
+                        return true;
+                    }
+                    const auto notification =
+                        (static_cast<std::uint64_t>(kEnChange) << 16U) |
+                        (window->controlId & 0xffffU);
+                    const auto parentHandle = kHwndTag | window->parentWindowId;
+                    if (!state->messages.post(Win32GuiMessage64{
+                            parentHandle, kWmCommand, notification,
+                            static_cast<std::int64_t>(message.hwnd)})) {
+                        environment.setLastError(kErrorNoAccess);
+                    }
+                }
                 ret(cpu, 0U);
                 return true;
             }
@@ -1317,6 +1638,57 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             found->second.cursor = cursor;
             ret(cpu, previous);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto output = arg(cpu, Register64::rdx);
+            const auto maximum = static_cast<std::int32_t>(
+                arg(cpu, Register64::r8));
+            if (maximum <= 0) {
+                ret(cpu, 0U);
+                return true;
+            }
+            if (output == 0U) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto text = window->editControl
+                ? window->editText : utf8ToUtf16(window->title);
+            auto copied = std::min<std::size_t>(
+                text.size(), static_cast<std::size_t>(maximum - 1));
+            if (copied > 0U && copied < text.size()) {
+                const auto last = static_cast<std::uint16_t>(text[copied - 1U]);
+                const auto next = static_cast<std::uint16_t>(text[copied]);
+                if (last >= 0xd800U && last <= 0xdbffU &&
+                    next >= 0xdc00U && next <= 0xdfffU) {
+                    --copied;
+                }
+            }
+            if (copied >= kMaximumGuiTextCharacters ||
+                !guest.canWrite(output, (copied + 1U) * 2U)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            std::vector<std::uint8_t> bytes((copied + 1U) * 2U, 0U);
+            for (std::size_t index = 0U; index < copied; ++index) {
+                const auto value = static_cast<std::uint16_t>(text[index]);
+                bytes[index * 2U] = static_cast<std::uint8_t>(value);
+                bytes[index * 2U + 1U] = static_cast<std::uint8_t>(value >> 8U);
+            }
+            if (!guest.writeBytes(output, bytes)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, copied);
             return true;
         }
     }};

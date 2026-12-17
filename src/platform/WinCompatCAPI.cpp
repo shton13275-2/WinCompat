@@ -228,6 +228,25 @@ extern "C" int wc_runtime_run_quantum(
     }
 }
 
+extern "C" int wc_runtime_advance_virtual_time(
+    wc_runtime* runtime,
+    uint64_t elapsed_milliseconds) {
+    if (runtime == nullptr) return WC_RUNTIME_ERROR;
+    try {
+        if (!runtime->process.advanceVirtualTime(elapsed_milliseconds)) {
+            runtime->lastError = "The WinCompat process has no active virtual clock";
+            return WC_RUNTIME_ERROR;
+        }
+        runtime->lastError.clear();
+        return WC_RUNTIME_OK;
+    } catch (...) {
+        try {
+            runtime->lastError = "Unexpected error while advancing guest virtual time";
+        } catch (...) {}
+        return WC_RUNTIME_ERROR;
+    }
+}
+
 extern "C" int wc_runtime_poll_gui_command(
     wc_runtime* runtime,
     wc_gui_command* command) {
@@ -241,6 +260,8 @@ extern "C" int wc_runtime_poll_gui_command(
     *command = {};
     command->type = static_cast<std::uint32_t>(queued.type);
     command->window_id = queued.windowId;
+    command->parent_window_id = queued.parentWindowId;
+    command->style = queued.style;
     command->x = queued.x;
     command->y = queued.y;
     command->width = queued.width;
@@ -278,8 +299,17 @@ extern "C" int wc_runtime_post_gui_input(
         input->x,
         input->y
     };
-    return runtime->process.guiBridge().postInput(queued)
-        ? WC_RUNTIME_OK : WC_RUNTIME_ERROR;
+    try {
+        const auto posted = runtime->process.guiBridge().postInput(queued);
+        if (posted) runtime->lastError.clear();
+        else runtime->lastError = "The guest GUI input queue is full";
+        return posted ? WC_RUNTIME_OK : WC_RUNTIME_ERROR;
+    } catch (...) {
+        try {
+            runtime->lastError = "Could not queue guest GUI input";
+        } catch (...) {}
+        return WC_RUNTIME_ERROR;
+    }
 }
 
 extern "C" int wc_runtime_shutdown(wc_runtime* runtime) {

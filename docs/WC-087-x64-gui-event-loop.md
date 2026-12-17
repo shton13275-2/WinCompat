@@ -13,7 +13,7 @@ general Windows desktop compatibility.
   `DispatchMessageW`, `TranslateMessage`, `PostQuitMessage`,
   `DefWindowProcW`, `IsWindow`, `GetClientRect`, `GetWindowRect`,
   `PostMessageW`, `UpdateWindow`, `GetDC`, `ReleaseDC`, `BeginPaint`,
-  `EndPaint`, `FillRect`, and `InvalidateRect`.
+  `EndPaint`, `FillRect`, `InvalidateRect`, and `GetWindowTextW`.
 - `gdi32.dll`: `TextOutW`, `Rectangle`, `CreateSolidBrush`, `DeleteObject`,
   and `SetTextColor`.
 - The iOS SwiftUI host polls GUI commands while the guest runs, draws text and
@@ -26,9 +26,11 @@ general Windows desktop compatibility.
   clicks; two-finger vertical swipes become wheel input. The close affordance
   posts `WM_CLOSE`. Execution can run continuously in bounded
   10,000-instruction quanta or advance one quantum at a time.
-- The full-screen display includes an iOS text field. Its send button posts
-  UTF-16 `WM_CHAR` messages to the last clicked guest window; submitting from
-  the keyboard also sends Enter.
+- `CreateWindowExW` models built-in child `EDIT` windows. The iOS host draws
+  their bounds and current text, routes taps to the child HWND, and opens the
+  native keyboard only for a visible edit control. Submitted UTF-16 characters
+  arrive as `WM_CHAR`; edits update the displayed value and post `EN_CHANGE` to
+  the parent. `SetWindowTextW` and `GetWindowTextW` access the modeled value.
 - Native pointer, wheel, and close events enter a bounded guest message queue.
   `GetMessageW` preserves its call frame when the queue is empty and resumes
   the same API call on a later host quantum. `PeekMessageW` remains
@@ -47,10 +49,11 @@ general Windows desktop compatibility.
   `TranslateMessage` still returns false.
 - `MSG` point/time fields are zero. Mouse coordinates are client coordinates;
   wheel coordinates are not carried by the current C API input payload.
-- The iOS text field sends characters only to the selected top-level window;
-  the runtime does not provide native Edit controls or child-window focus.
-- Window parent/child relationships, menus, focus, capture, dialogs, keyboard
-  accelerators, and most window styles are not modeled.
+- Only basic single-line `EDIT` child controls are modeled. Text is appended at
+  the end; caret placement, selection, replacement editing, multiline behavior,
+  other built-in controls, and general child-window behavior are not modeled.
+- Menus, capture, dialogs, keyboard accelerators, and most window styles are
+  not modeled.
 - Paint invalidation is a single per-window dirty flag. `PAINTSTRUCT` and the
   drawing calls are only the subset needed for initial text and rectangle
   rendering; GDI clipping, fonts, pens, regions, and device-independent
@@ -76,6 +79,6 @@ general Windows desktop compatibility.
 
 All GUI APIs occupy the process-owned range beginning at
 `GuestProcessRuntimeOptions64::guiThunkBase`. The first 22 slots are registered
-under `user32.dll`; the final 5 are registered under `gdi32.dll`. The range is
-installed and rolled back as one transaction, then removed during process
-shutdown.
+under `user32.dll`, the next 5 under `gdi32.dll`, and the final 3 under
+`user32.dll`. The range is installed and rolled back as one transaction, then
+removed during process shutdown.

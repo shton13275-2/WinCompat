@@ -18,7 +18,7 @@ final class RuntimeController: ObservableObject {
     @Published var guestCursorStyle = 0
     @Published private(set) var logFileURL: URL?
 
-    private var guiCommandTotals = [Int](repeating: 0, count: 10)
+    private var guiCommandTotals = [Int](repeating: 0, count: 13)
 
     private var runtime: OpaquePointer?
     private var executionTask: Task<Void, Never>?
@@ -260,9 +260,25 @@ final class RuntimeController: ObservableObject {
                     if keyboardTargetWindowID == nil {
                         keyboardTargetWindowID = command.window_id
                     }
+                } else {
+                    for index in guestWindows.indices {
+                        if let controlIndex = guestWindows[index].editControls.firstIndex(
+                            where: { $0.id == command.window_id }
+                        ) {
+                            guestWindows[index].editControls[controlIndex].isVisible = true
+                        }
+                    }
                 }
             case 3: // destroyWindow
-                guestWindows.removeAll { $0.id == command.window_id }
+                if guestWindows.contains(where: { $0.id == command.window_id }) {
+                    guestWindows.removeAll { $0.id == command.window_id }
+                } else {
+                    for index in guestWindows.indices {
+                        guestWindows[index].editControls.removeAll {
+                            $0.id == command.window_id
+                        }
+                    }
+                }
                 if keyboardTargetWindowID == command.window_id {
                     keyboardTargetWindowID = guestWindows.last(where: { $0.isVisible })?.id
                 }
@@ -314,6 +330,17 @@ final class RuntimeController: ObservableObject {
                     if keyboardTargetWindowID == command.window_id {
                         keyboardTargetWindowID = guestWindows.last(where: { $0.isVisible })?.id
                     }
+                } else {
+                    for index in guestWindows.indices {
+                        if let controlIndex = guestWindows[index].editControls.firstIndex(
+                            where: { $0.id == command.window_id }
+                        ) {
+                            guestWindows[index].editControls[controlIndex].isVisible = false
+                            if keyboardTargetWindowID == command.window_id {
+                                keyboardTargetWindowID = guestWindows[index].id
+                            }
+                        }
+                    }
                 }
             case 9: // clearWindow, sent at BeginPaint before the new frame
                 if let index = guestWindows.firstIndex(where: { $0.id == command.window_id }) {
@@ -321,13 +348,44 @@ final class RuntimeController: ObservableObject {
                 }
             case 10: // setCursor; x is 0 for arrow and 1 for hand
                 guestCursorStyle = command.x == 1 ? 1 : 0
+            case 11: // createEditControl
+                guard let parentIndex = guestWindows.firstIndex(
+                    where: { $0.id == command.parent_window_id }
+                ) else { continue }
+                guard guestWindows[parentIndex].editControls.count < 64 else {
+                    status = "入力欄の表示数の上限（64個）に達したよ"
+                    continue
+                }
+                guestWindows[parentIndex].editControls.removeAll {
+                    $0.id == command.window_id
+                }
+                guestWindows[parentIndex].editControls.append(
+                    GuestEditControlSnapshot(
+                        id: command.window_id,
+                        x: CGFloat(command.x),
+                        y: CGFloat(command.y),
+                        width: CGFloat(max(1, command.width)),
+                        height: CGFloat(max(1, command.height)),
+                        text: text,
+                        isVisible: (command.style & 0x10000000) != 0,
+                        isEditable: (command.style & 0x00000800) == 0
+                    )
+                )
+            case 12: // updateEditControl
+                for index in guestWindows.indices {
+                    if let controlIndex = guestWindows[index].editControls.firstIndex(
+                        where: { $0.id == command.window_id }
+                    ) {
+                        guestWindows[index].editControls[controlIndex].text = text
+                    }
+                }
             default:
                 status = "未対応のGUIコマンドを受信したよ: \(command.type)"
             }
         }
         if receivedCommands > 0 {
             log("GUI commands received: count=\(receivedCommands), totals=\(guiCommandTotals)")
-            guiCommandDiagnostics = "GUI cmd total=\(guiCommandTotals.reduce(0, +)) create=\(guiCommandTotals[1]) show=\(guiCommandTotals[2]) text=\(guiCommandTotals[5]) fill=\(guiCommandTotals[6]) stroke=\(guiCommandTotals[7]) clear=\(guiCommandTotals[9])"
+            guiCommandDiagnostics = "GUI cmd total=\(guiCommandTotals.reduce(0, +)) create=\(guiCommandTotals[1]) show=\(guiCommandTotals[2]) text=\(guiCommandTotals[5]) fill=\(guiCommandTotals[6]) stroke=\(guiCommandTotals[7]) clear=\(guiCommandTotals[9]) edit=\(guiCommandTotals[11])/\(guiCommandTotals[12])"
         }
     }
 
@@ -359,10 +417,27 @@ final class RuntimeController: ObservableObject {
         }
     }
 
+    func isTextInputControl(_ windowID: UInt64) -> Bool {
+        guestWindows.contains { window in
+            window.isVisible && window.editControls.contains { control in
+                control.id == windowID && control.isVisible && control.isEditable
+            }
+        }
+    }
+
+    private func isVisibleTextTarget(_ windowID: UInt64) -> Bool {
+        guestWindows.contains { window in
+            if window.id == windowID { return window.isVisible }
+            return window.isVisible && window.editControls.contains { control in
+                control.id == windowID && control.isVisible && control.isEditable
+            }
+        }
+    }
+
     @discardableResult
     func sendTextToGuest(_ text: String, includeEnter: Bool = false) -> Bool {
         guard let windowID = keyboardTargetWindowID,
-              guestWindows.contains(where: { $0.id == windowID && $0.isVisible }) else {
+              isVisibleTextTarget(windowID) else {
             status = "先に入力したいウィンドウをタップしてね"
             return false
         }
@@ -402,6 +477,14 @@ final class RuntimeController: ObservableObject {
 
     func runOneQuantum() {
         guard let runtime, canRun else { return }
+        let clockResult = wc_runtime_advance_virtual_time(runtime, 16)
+        guard clockResult == WC_RUNTIME_OK.rawValue else {
+            status = "仮想時間を進められなかったよ: " +
+                String(cString: wc_runtime_last_error(runtime))
+            log("Execution failed: " + status)
+            canRun = false
+            return
+        }
         var exitCode: UInt64 = 0
         let result = wc_runtime_run_quantum(runtime, 10_000, &exitCode)
         pollGUICommands()
@@ -489,6 +572,7 @@ struct ContentView: View {
     @State private var showingDLLPicker = false
     @State private var showingGuestDisplay = false
     @State private var guestTextInput = ""
+    @FocusState private var guestTextInputFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -642,6 +726,9 @@ struct ContentView: View {
             NavigationView {
                 VStack(spacing: 0) {
                     GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
+                        if type == 4 {
+                            guestTextInputFocused = model.isTextInputControl(id)
+                        }
                         model.postGUIInput(type: type, windowID: id, x: x, y: y)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -662,6 +749,7 @@ struct ContentView: View {
                         TextField("ゲストへ文字を入力", text: $guestTextInput)
                             .textFieldStyle(.roundedBorder)
                             .textInputAutocapitalization(.never)
+                            .focused($guestTextInputFocused)
                             .submitLabel(.send)
                             .onSubmit {
                                 if model.sendTextToGuest(guestTextInput, includeEnter: true) {
@@ -677,6 +765,14 @@ struct ContentView: View {
                     }
                     .padding()
                     .background(Color(uiColor: .secondarySystemBackground))
+                }
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("キーボードを閉じる") {
+                            guestTextInputFocused = false
+                        }
+                    }
                 }
                 .navigationTitle("ゲスト画面")
                 .navigationBarTitleDisplayMode(.inline)

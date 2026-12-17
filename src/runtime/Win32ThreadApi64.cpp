@@ -1,9 +1,11 @@
 #include "wincompat/runtime/Win32ThreadApi64.hpp"
+#include "wincompat/runtime/Win32FileApi.hpp"
 
 #include <array>
 #include <cstdint>
 #include <limits>
 #include <new>
+#include <utility>
 
 namespace wincompat::runtime {
 namespace {
@@ -49,17 +51,24 @@ bool stackArg(const CpuState64& state, Memory64& memory,
 
 } // namespace
 
-Win32ApiInstallResult64 registerThreadWin32Apis64(
+namespace {
+
+Win32ApiInstallResult64 registerThreadWin32Apis64Impl(
     ApiRegistry& registry,
     GuestApiDispatcher64& dispatcher,
     Memory64& memory,
     Win32ApiEnvironment64& environment,
-    GuestThreadScheduler64& scheduler,
+    GuestThreadSchedulerProvider64 schedulerProvider,
+    bool requireReadyScheduler,
     std::uint64_t thunkBase,
-    std::size_t failAfterRegistrationForTesting) {
+    std::size_t failAfterRegistrationForTesting,
+    VirtualFileSystem* fileSystem) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
-    if (!scheduler.valid() || (thunkBase % kThunkStride) != 0U ||
+    auto* scheduler = schedulerProvider ? schedulerProvider() : nullptr;
+    if (!schedulerProvider || (requireReadyScheduler &&
+         (scheduler == nullptr || !scheduler->valid())) ||
+        (thunkBase % kThunkStride) != 0U ||
         thunkBase == 0U || thunkBase > kMaximumUserAddress ||
         kThunkBytes > (kMaximumUserAddress + 1U) - thunkBase) {
         result.error = "x64 thread API scheduler or thunk range is invalid";
@@ -111,7 +120,13 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     }
 
     const std::array<GuestApiHandler64, 3U> handlers{{
-        [&scheduler, &environment](CpuState64& state, Memory64& guestMemory) {
+        [schedulerProvider, &environment](CpuState64& state, Memory64& guestMemory) {
+            auto* scheduler = schedulerProvider ? schedulerProvider() : nullptr;
+            if (scheduler == nullptr || !scheduler->valid()) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(state, 0U);
+                return true;
+            }
             const auto security = arg(state, Register64::rcx);
             const auto stackSize = arg(state, Register64::rdx);
             const auto start = arg(state, Register64::r8);
@@ -129,14 +144,14 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 return true;
             }
             std::uint32_t handle = 0U, error = 0U;
-            if (!scheduler.createThread(start, parameter, handle, error, stackSize)) {
+            if (!scheduler->createThread(start, parameter, handle, error, stackSize)) {
                 environment.setLastError(error == 0U ? kErrorNotEnoughMemory : error);
                 ret(state, 0U);
                 return true;
             }
             if (threadIdAddress != 0U &&
                 !write32(guestMemory, threadIdAddress, handle)) {
-                static_cast<void>(scheduler.closeThread(handle, error));
+                static_cast<void>(scheduler->closeThread(handle, error));
                 environment.setLastError(kErrorNoAccess);
                 ret(state, 0U);
                 return true;
@@ -144,7 +159,13 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             ret(state, handle);
             return true;
         },
-        [&scheduler, &environment](CpuState64& state, Memory64& guestMemory) {
+        [schedulerProvider, &environment](CpuState64& state, Memory64& guestMemory) {
+            auto* scheduler = schedulerProvider ? schedulerProvider() : nullptr;
+            if (scheduler == nullptr || !scheduler->valid()) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(state, 0U);
+                return true;
+            }
             const auto rawHandle = arg(state, Register64::rcx);
             const auto output = arg(state, Register64::rdx);
             if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
@@ -160,7 +181,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             }
             GuestThreadInfo64 info{};
             std::uint32_t error = 0U;
-            if (!scheduler.getThreadInfo(handle, info, error)) {
+            if (!scheduler->getThreadInfo(handle, info, error)) {
                 environment.setLastError(error);
                 ret(state, 0U);
                 return true;
@@ -173,7 +194,8 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             ret(state, 1U);
             return true;
         },
-        [&scheduler, &environment](CpuState64& state, Memory64&) {
+        [schedulerProvider, fileSystem, &environment](CpuState64& state, Memory64&) {
+            auto* scheduler = schedulerProvider ? schedulerProvider() : nullptr;
             const auto rawHandle = arg(state, Register64::rcx);
             if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
                 environment.setLastError(kErrorInvalidHandle);
@@ -182,7 +204,12 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             }
             const auto handle = static_cast<std::uint32_t>(rawHandle);
             std::uint32_t error = 0U;
-            if (!scheduler.closeThread(handle, error)) {
+            bool closed = fileSystem != nullptr &&
+                fileSystem->closeHandle(handle, error);
+            if (!closed && scheduler != nullptr && scheduler->valid()) {
+                closed = scheduler->closeThread(handle, error);
+            }
+            if (!closed) {
                 environment.setLastError(error);
                 ret(state, 0U);
                 return true;
@@ -233,8 +260,14 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
         injectFailure();
         waitRegistered = dispatcher.registerYieldHandler(
             waitAddress,
-            [&scheduler, &environment](CpuState64& state, Memory64&, bool& shouldYield) {
+            [schedulerProvider, &environment](CpuState64& state, Memory64&, bool& shouldYield) {
                 shouldYield = false;
+                auto* scheduler = schedulerProvider ? schedulerProvider() : nullptr;
+                if (scheduler == nullptr || !scheduler->valid()) {
+                    environment.setLastError(kErrorInvalidParameter);
+                    ret(state, kWaitFailed);
+                    return true;
+                }
                 const auto rawHandle = arg(state, Register64::rcx);
                 const auto timeout = static_cast<std::uint32_t>(arg(state, Register64::rdx));
                 if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
@@ -244,7 +277,7 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                 }
                 GuestThreadInfo64 targetInfo{};
                 std::uint32_t targetError = 0U;
-                if (!scheduler.getThreadInfo(static_cast<std::uint32_t>(rawHandle),
+                if (!scheduler->getThreadInfo(static_cast<std::uint32_t>(rawHandle),
                                              targetInfo, targetError)) {
                     environment.setLastError(kErrorInvalidHandle);
                     ret(state, kWaitFailed);
@@ -255,11 +288,11 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
                     ret(state, kWaitObject0);
                     return true;
                 }
-                const auto waitResult = scheduler.currentThreadId() == scheduler.primaryThreadId()
-                    ? scheduler.waitPrimaryThreadOn(
+                const auto waitResult = scheduler->currentThreadId() == scheduler->primaryThreadId()
+                    ? scheduler->waitPrimaryThreadOn(
                         static_cast<std::uint32_t>(rawHandle), timeout)
-                    : scheduler.waitThreadOn(
-                        scheduler.currentThreadId(), static_cast<std::uint32_t>(rawHandle), timeout);
+                    : scheduler->waitThreadOn(
+                        scheduler->currentThreadId(), static_cast<std::uint32_t>(rawHandle), timeout);
                 switch (waitResult) {
                 case GuestThreadWaitResult64::blocked:
                     ret(state, kWaitFailed);
@@ -311,12 +344,15 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
             kernelbaseAdded[i] = registry.registerFunction("kernelbase.dll", names[i], address);
             if (!kernelbaseAdded[i]) throw 0;
         }
-        scheduler.setCurrentThreadContextChangedCallback(
-            [&environment, &memory](std::uint32_t id, std::uint64_t gsBase) {
-                environment.setThreadId(id);
-                static_cast<void>(environment.bindThreadTebLastErrorSlot(
-                    id, memory, gsBase));
-            });
+        if (auto* readyScheduler = schedulerProvider
+                ? schedulerProvider() : nullptr) {
+            readyScheduler->setCurrentThreadContextChangedCallback(
+                [&environment, &memory](std::uint32_t id, std::uint64_t gsBase) {
+                    environment.setThreadId(id);
+                    static_cast<void>(environment.bindThreadTebLastErrorSlot(
+                        id, memory, gsBase));
+                });
+        }
     } catch (...) {
         rollback();
         result.error = "Could not register x64 thread API handlers; partial registrations were rolled back";
@@ -327,6 +363,38 @@ Win32ApiInstallResult64 registerThreadWin32Apis64(
     result.success = true;
     result.apiCount = kThreadWin32Api64Count;
     return result;
+}
+
+} // namespace
+
+Win32ApiInstallResult64 registerThreadWin32Apis64(
+    ApiRegistry& registry,
+    GuestApiDispatcher64& dispatcher,
+    Memory64& memory,
+    Win32ApiEnvironment64& environment,
+    GuestThreadScheduler64& scheduler,
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting,
+    VirtualFileSystem* fileSystem) {
+    return registerThreadWin32Apis64Impl(
+        registry, dispatcher, memory, environment,
+        [&scheduler]() { return &scheduler; }, true, thunkBase,
+        failAfterRegistrationForTesting, fileSystem);
+}
+
+Win32ApiInstallResult64 registerThreadWin32Apis64(
+    ApiRegistry& registry,
+    GuestApiDispatcher64& dispatcher,
+    Memory64& memory,
+    Win32ApiEnvironment64& environment,
+    GuestThreadSchedulerProvider64 schedulerProvider,
+    std::uint64_t thunkBase,
+    std::size_t failAfterRegistrationForTesting,
+    VirtualFileSystem* fileSystem) {
+    return registerThreadWin32Apis64Impl(
+        registry, dispatcher, memory, environment,
+        std::move(schedulerProvider), false, thunkBase,
+        failAfterRegistrationForTesting, fileSystem);
 }
 
 } // namespace wincompat::runtime

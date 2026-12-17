@@ -24,7 +24,8 @@ struct GuestProcessBootstrapOptions64 {
     std::uint64_t pebBase{0x0000000072000000ULL};
     std::uint64_t tebBase{0x0000000072001000ULL};
     std::uint64_t processParametersBase{0x0000000072002000ULL};
-    std::uint64_t loaderDataBase{0x0000000072003000ULL};
+    // Follows the 0x31000-byte process-parameters block and a guard page.
+    std::uint64_t loaderDataBase{0x0000000072034000ULL};
     std::uint32_t processId{1U};
     std::uint32_t threadId{1U};
 };
