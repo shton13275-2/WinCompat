@@ -664,20 +664,16 @@ struct ContentView: View {
                 }
                 .navigationTitle("ゲスト画面")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button {
-                            model.toggleExecution()
-                        } label: {
-                            Image(systemName: model.isExecuting ? "pause.fill" : "play.fill")
-                        }
-                        .disabled(!model.canRun)
-                        .accessibilityLabel(model.isExecuting ? "一時停止" : "実行開始")
+                .navigationBarItems(
+                    leading: Button {
+                        model.toggleExecution()
+                    } label: {
+                        Image(systemName: model.isExecuting ? "pause.fill" : "play.fill")
                     }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("閉じる") { showingGuestDisplay = false }
-                    }
-                }
+                    .disabled(!model.canRun)
+                    .accessibilityLabel(model.isExecuting ? "一時停止" : "実行開始"),
+                    trailing: Button("閉じる") { showingGuestDisplay = false }
+                )
             }
         }
         .fileImporter(
