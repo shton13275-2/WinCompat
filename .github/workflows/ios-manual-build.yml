@@ -1,0 +1,65 @@
+name: iOS Build CI (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "Branch to build"
+        required: true
+        type: string
+        default: "wc-132-Codex2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-manual-build-${{ inputs.source_branch }}
+  cancel-in-progress: true
+
+jobs:
+  ios-device-build:
+    name: Build iOS app and core (arm64 device)
+    runs-on: macos-26
+    steps:
+      - name: Check out source branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_branch }}
+      - name: Verify iOS project exists
+        run: test -f ios/WinCompatApp.xcodeproj/project.pbxproj
+      - name: Configure iOS device core
+        run: >-
+          cmake -S . -B build-ios-device -G Ninja
+          -DCMAKE_SYSTEM_NAME=iOS
+          -DCMAKE_OSX_SYSROOT=iphoneos
+          -DCMAKE_OSX_ARCHITECTURES=arm64
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0
+          -DBUILD_TESTING=OFF
+      - name: Build portable WinCompat core for iOS device
+        run: cmake --build build-ios-device --target wincompat_core --parallel 2
+      - name: Build WinCompatApp for iOS device
+        run: >-
+          xcodebuild
+          -project ios/WinCompatApp.xcodeproj
+          -scheme WinCompatApp
+          -configuration Release
+          -sdk iphoneos
+          -destination 'generic/platform=iOS'
+          -derivedDataPath build-ios-device/DerivedData
+          CODE_SIGNING_ALLOWED=NO
+          build
+      - name: Package unsigned IPA for LiveContainer testing
+        run: |
+          APP_PATH="build-ios-device/DerivedData/Build/Products/Release-iphoneos/WinCompatApp.app"
+          test -d "$APP_PATH"
+          mkdir -p ipa/Payload
+          ditto "$APP_PATH" ipa/Payload/WinCompatApp.app
+          (cd ipa && /usr/bin/zip -qry ../WinCompatApp-unsigned.ipa Payload)
+          test -s WinCompatApp-unsigned.ipa
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wincompat-ios-unsigned-ipa
+          path: WinCompatApp-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
