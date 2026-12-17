@@ -413,11 +413,20 @@ bool invokeWindowProcedure(
             *executionContext->exitAddress, 1000000U);
         if (!execution.completed()) {
             if (diagnostic != nullptr) {
-                // Keep the title-bar diagnostic short enough to remain visible
-                // on the iOS window chrome while preserving the failure RIP.
-                const auto reason = execution.error.substr(0U, 18U);
-                *diagnostic = "WndProc RIP=" +
-                    std::to_string(execution.state.rip) + " " + reason;
+                // Show the guest-code offset and instruction bytes; the full
+                // interpreter error is too long for the iOS title bar.
+                const auto imageOffset = execution.state.rip >= 0x140000000ULL
+                    ? execution.state.rip - 0x140000000ULL
+                    : execution.state.rip;
+                const auto bytesMarker = execution.error.find("(bytes:");
+                std::string instructionBytes;
+                if (bytesMarker != std::string::npos) {
+                    instructionBytes = execution.error.substr(bytesMarker + 8U, 11U);
+                }
+                *diagnostic = "WndProc +" + std::to_string(imageOffset) +
+                    " " + (instructionBytes.empty()
+                        ? execution.error.substr(0U, 18U)
+                        : instructionBytes);
             }
             return false;
         }
