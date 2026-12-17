@@ -643,6 +643,15 @@ final class RuntimeController: ObservableObject {
         guestWindows[index].drawCommands.append(drawCommand)
     }
 
+    func bringGuestWindowToFront(_ windowID: UInt64) {
+        guard let index = guestWindows.firstIndex(where: { $0.id == windowID }),
+              guestWindows[index].isVisible else { return }
+        let window = guestWindows.remove(at: index)
+        guestWindows.append(window)
+        keyboardTargetWindowID = windowID
+        log("Guest window focused: id=\(windowID), title=\(window.title)")
+    }
+
     func postGUIInput(type: UInt32, windowID: UInt64, x: Int32, y: Int32) {
         guard let runtime else { return }
         var input = wc_gui_input()
@@ -918,13 +927,26 @@ struct ContentView: View {
                             }
                         }
                         Spacer(minLength: 8)
-                        if !model.guestWindows.isEmpty {
-                            Label("\(model.guestWindows.count) ウィンドウ", systemImage: "macwindow")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(.thinMaterial, in: Capsule())
+                        if !model.guestWindows.filter({ $0.isVisible }).isEmpty {
+                            Menu {
+                                ForEach(model.guestWindows.filter { $0.isVisible }) { window in
+                                    Button {
+                                        model.bringGuestWindowToFront(window.id)
+                                    } label: {
+                                        Label(window.title.isEmpty ? "ウィンドウ \(window.id)" : window.title,
+                                              systemImage: "macwindow")
+                                    }
+                                }
+                            } label: {
+                                Label("\(model.guestWindows.filter { $0.isVisible }.count) ウィンドウ",
+                                      systemImage: "macwindow")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(.thinMaterial, in: Capsule())
+                            }
+                            .accessibilityLabel("表示するウィンドウを切り替え")
                         }
                     }
                     .padding(.horizontal, 16)
