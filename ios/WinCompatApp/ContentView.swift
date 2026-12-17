@@ -746,6 +746,7 @@ final class RuntimeController: ObservableObject {
         isCompleted = false
         selectedFileName = nil
         selectedAppID = nil
+        memoryStatsReport = "ランタイム未初期化"
         importedDLLNames = []
         guestWindows = []
         keyboardTargetWindowID = nil
