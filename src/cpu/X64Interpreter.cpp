@@ -1171,66 +1171,59 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 std::uint64_t quotientBits = 0U;
                 std::uint64_t remainderBits = 0U;
                 bool divideError = false;
+                __int128 dividend = 0;
+                __int128 divisor = 0;
                 if (width == 2U) {
                     const auto dividendBits =
                         ((rdx & 0xffffU) << 16U) | (rax & 0xffffU);
-                    const auto dividend = static_cast<std::int32_t>(
-                        static_cast<std::int16_t>(dividendBits >> 16U)) *
-                        65536 + static_cast<std::int32_t>(dividendBits & 0xffffU);
-                    const auto divisor = static_cast<std::int16_t>(divisorBits);
-                    if (divisor == 0) {
-                        divideError = true;
-                    } else {
-                        const auto quotient = dividend / divisor;
-                        const auto remainder = dividend % divisor;
-                        if (quotient < -32768 || quotient > 32767) {
-                            divideError = true;
-                        } else {
-                            quotientBits = static_cast<std::uint16_t>(quotient);
-                            remainderBits = static_cast<std::uint16_t>(remainder);
-                        }
-                    }
+                    const auto high = static_cast<std::int16_t>(
+                        (dividendBits >> 16U) & 0xffffU);
+                    dividend = static_cast<__int128>(high) * 65536 +
+                               static_cast<__int128>(dividendBits & 0xffffU);
+                    divisor = static_cast<std::int16_t>(divisorBits);
                 } else if (width == 4U) {
                     const auto dividendBits =
                         ((rdx & 0xffffffffULL) << 32U) | (rax & 0xffffffffULL);
-                    const auto dividend =
-                        static_cast<std::int64_t>(
-                            static_cast<std::int32_t>(dividendBits >> 32U)) *
-                            0x100000000LL +
-                        static_cast<std::int64_t>(dividendBits & 0xffffffffULL);
-                    const auto divisor = static_cast<std::int32_t>(divisorBits);
-                    if (divisor == 0) {
-                        divideError = true;
-                    } else {
-                        const auto quotient = dividend / divisor;
-                        const auto remainder = dividend % divisor;
-                        if (quotient < std::numeric_limits<std::int32_t>::min() ||
-                            quotient > std::numeric_limits<std::int32_t>::max()) {
-                            divideError = true;
-                        } else {
-                            quotientBits = static_cast<std::uint32_t>(quotient);
-                            remainderBits = static_cast<std::uint32_t>(remainder);
-                        }
-                    }
+                    const auto high = static_cast<std::int32_t>(
+                        dividendBits >> 32U);
+                    dividend = static_cast<__int128>(high) *
+                               (static_cast<__int128>(1) << 32U) +
+                               static_cast<__int128>(dividendBits & 0xffffffffULL);
+                    divisor = static_cast<std::int32_t>(divisorBits);
                 } else {
-                    const auto dividend =
+                    dividend =
                         static_cast<__int128>(
                             static_cast<std::int64_t>(rdx)) *
                             (static_cast<__int128>(1) << 64U) +
                         static_cast<__int128>(rax);
-                    const auto divisor = static_cast<std::int64_t>(divisorBits);
-                    if (divisor == 0) {
+                    divisor = static_cast<std::int64_t>(divisorBits);
+                }
+                if (divisor == 0) {
+                    divideError = true;
+                } else {
+                    const auto quotient = dividend / divisor;
+                    const auto remainder = dividend % divisor;
+                    const auto minimum = width == 2U
+                        ? static_cast<__int128>(-32768)
+                        : (width == 4U
+                            ? static_cast<__int128>(
+                                std::numeric_limits<std::int32_t>::min())
+                            : static_cast<__int128>(
+                                std::numeric_limits<std::int64_t>::min()));
+                    const auto maximum = width == 2U
+                        ? static_cast<__int128>(32767)
+                        : (width == 4U
+                            ? static_cast<__int128>(
+                                std::numeric_limits<std::int32_t>::max())
+                            : static_cast<__int128>(
+                                std::numeric_limits<std::int64_t>::max()));
+                    if (quotient < minimum || quotient > maximum) {
                         divideError = true;
                     } else {
-                        const auto quotient = dividend / divisor;
-                        const auto remainder = dividend % divisor;
-                        if (quotient < std::numeric_limits<std::int64_t>::min() ||
-                            quotient > std::numeric_limits<std::int64_t>::max()) {
-                            divideError = true;
-                        } else {
-                            quotientBits = static_cast<std::uint64_t>(quotient);
-                            remainderBits = static_cast<std::uint64_t>(remainder);
-                        }
+                        quotientBits = static_cast<std::uint64_t>(quotient) &
+                                       widthMask(width);
+                        remainderBits = static_cast<std::uint64_t>(remainder) &
+                                        widthMask(width);
                     }
                 }
                 if (divideError)
