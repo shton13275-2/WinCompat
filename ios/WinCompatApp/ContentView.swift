@@ -175,6 +175,7 @@ final class RuntimeController: ObservableObject {
         runtime = newRuntime
         log("Runtime initialized")
         hasRuntime = true
+        refreshMemoryStats()
         return true
     }
 
@@ -365,6 +366,7 @@ final class RuntimeController: ObservableObject {
             canRun = true
             isCompleted = false
             status = "読み込み完了。「実行開始」でウィンドウを表示できるよ"
+            refreshMemoryStats()
         } catch {
             status = "ファイル読み込みエラー: " + error.localizedDescription
         }
