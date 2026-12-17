@@ -538,6 +538,23 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 // architectural effect when CET enforcement is not emulated.
                 ++cursor;
                 state.rip = codeBase + static_cast<std::uint64_t>(cursor);
+            } else if (secondOpcode >= 0x90U && secondOpcode <= 0x9FU) {
+                // SETcc r/m8. The condition uses the same flag predicates as
+                // conditional branches and CMOVcc.
+                DecodedModRm decoded{};
+                std::string decodeError;
+                if (!decodeModRm(code, cursor, rex, state, codeBase,
+                                 decoded, decodeError))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, decodeError);
+                const auto value = conditionMet(
+                    static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                    state.rflags) ? 1U : 0U;
+                if (!writeOperandWidth(decoded.rm, state, memory, 1U,
+                                       hasRex, value))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "SETcc destination is unmapped or not writable");
+                state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
             } else if (secondOpcode == 0xA3U) {
                 // BT r/m64, r64. The bit index is signed for memory bit
                 // strings; register operands use the low six index bits.
@@ -766,6 +783,25 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             // the architectural 32-bit write also clears the upper half.
             writeGprWidth(state, decoded.reg, result, destination64);
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+        } else if (opcode == 0x99U) {
+            // CWD/CDQ/CQO: sign-extend AX/EAX/RAX into DX:AX/EDX:EAX/RDX:RAX.
+            const auto raxIndex = registerIndex(Register64::rax);
+            const auto rdxIndex = registerIndex(Register64::rdx);
+            if (hasRex && (rex & 0x08U) != 0U) {
+                state.registers[rdxIndex] =
+                    (state.registers[raxIndex] >> 63U) != 0U
+                    ? ~0ULL : 0U;
+            } else if (operandSize16) {
+                state.registers[rdxIndex] =
+                    (state.registers[rdxIndex] & ~0xffffULL) |
+                    (((state.registers[raxIndex] & 0x8000U) != 0U)
+                        ? 0xffffU : 0U);
+            } else {
+                writeGprWidth(state, rdxIndex,
+                    ((state.registers[raxIndex] & 0x80000000ULL) != 0U)
+                        ? 0xffffffffU : 0U, false);
+            }
+            state.rip = codeBase + static_cast<std::uint64_t>(cursor);
         } else if (opcode == 0xFFU) {
             DecodedModRm decoded{};
             std::string decodeError;
@@ -1104,25 +1140,117 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                              decoded, decodeError))
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
-            if ((decoded.reg & 7U) != 3U)
-                return failure(state, StopReason64::invalidOpcode, executed,
-                               "Unsupported F7 unary group extension");
+            const auto operation = decoded.reg & 7U;
             const std::size_t width = hasRex && (rex & 0x08U) != 0U
                 ? 8U : (operandSize16 ? 2U : 4U);
-            std::uint64_t operand = 0U;
-            if (!readOperandWidth(decoded.rm, state, memory, width,
-                                  hasRex, operand))
-                return failure(state, StopReason64::memoryFault, executed,
-                               "NEG source is unmapped or unreadable");
-            const auto mask = widthMask(width);
-            operand &= mask;
-            const auto result = (0U - operand) & mask;
-            updateWidthSubFlags(state, 0U, operand, result, width);
-            if (operand != 0U) state.rflags |= flags64::carry;
-            if (!writeOperandWidth(decoded.rm, state, memory, width,
-                                   hasRex, result))
-                return failure(state, StopReason64::memoryFault, executed,
-                               "NEG destination is unmapped or not writable");
+            if (operation == 3U) {
+                // NEG r/m16/32/64.
+                std::uint64_t operand = 0U;
+                if (!readOperandWidth(decoded.rm, state, memory, width,
+                                      hasRex, operand))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "NEG source is unmapped or unreadable");
+                const auto mask = widthMask(width);
+                operand &= mask;
+                const auto result = (0U - operand) & mask;
+                updateWidthSubFlags(state, 0U, operand, result, width);
+                if (operand != 0U) state.rflags |= flags64::carry;
+                if (!writeOperandWidth(decoded.rm, state, memory, width,
+                                       hasRex, result))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "NEG destination is unmapped or not writable");
+            } else if (operation == 7U) {
+                // Signed double-width divide: DX:AX, EDX:EAX, or RDX:RAX.
+                std::uint64_t divisorBits = 0U;
+                if (!readOperandWidth(decoded.rm, state, memory, width,
+                                      hasRex, divisorBits))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "IDIV divisor is unmapped or unreadable");
+                const auto rax = state.registers[registerIndex(Register64::rax)];
+                const auto rdx = state.registers[registerIndex(Register64::rdx)];
+                std::uint64_t quotientBits = 0U;
+                std::uint64_t remainderBits = 0U;
+                bool divideError = false;
+                if (width == 2U) {
+                    const auto dividendBits =
+                        ((rdx & 0xffffU) << 16U) | (rax & 0xffffU);
+                    const auto dividend = static_cast<std::int32_t>(
+                        static_cast<std::int16_t>(dividendBits >> 16U)) *
+                        65536 + static_cast<std::int32_t>(dividendBits & 0xffffU);
+                    const auto divisor = static_cast<std::int16_t>(divisorBits);
+                    if (divisor == 0) {
+                        divideError = true;
+                    } else {
+                        const auto quotient = dividend / divisor;
+                        const auto remainder = dividend % divisor;
+                        if (quotient < -32768 || quotient > 32767) {
+                            divideError = true;
+                        } else {
+                            quotientBits = static_cast<std::uint16_t>(quotient);
+                            remainderBits = static_cast<std::uint16_t>(remainder);
+                        }
+                    }
+                } else if (width == 4U) {
+                    const auto dividendBits =
+                        ((rdx & 0xffffffffULL) << 32U) | (rax & 0xffffffffULL);
+                    const auto dividend =
+                        static_cast<std::int64_t>(
+                            static_cast<std::int32_t>(dividendBits >> 32U)) *
+                            0x100000000LL +
+                        static_cast<std::int64_t>(dividendBits & 0xffffffffULL);
+                    const auto divisor = static_cast<std::int32_t>(divisorBits);
+                    if (divisor == 0) {
+                        divideError = true;
+                    } else {
+                        const auto quotient = dividend / divisor;
+                        const auto remainder = dividend % divisor;
+                        if (quotient < std::numeric_limits<std::int32_t>::min() ||
+                            quotient > std::numeric_limits<std::int32_t>::max()) {
+                            divideError = true;
+                        } else {
+                            quotientBits = static_cast<std::uint32_t>(quotient);
+                            remainderBits = static_cast<std::uint32_t>(remainder);
+                        }
+                    }
+                } else {
+                    const auto dividend =
+                        static_cast<__int128>(
+                            static_cast<std::int64_t>(rdx)) *
+                            (static_cast<__int128>(1) << 64U) +
+                        static_cast<__int128>(rax);
+                    const auto divisor = static_cast<std::int64_t>(divisorBits);
+                    if (divisor == 0) {
+                        divideError = true;
+                    } else {
+                        const auto quotient = dividend / divisor;
+                        const auto remainder = dividend % divisor;
+                        if (quotient < std::numeric_limits<std::int64_t>::min() ||
+                            quotient > std::numeric_limits<std::int64_t>::max()) {
+                            divideError = true;
+                        } else {
+                            quotientBits = static_cast<std::uint64_t>(quotient);
+                            remainderBits = static_cast<std::uint64_t>(remainder);
+                        }
+                    }
+                }
+                if (divideError)
+                    return failure(state, StopReason64::invalidState, executed,
+                                   "IDIV divide error");
+                if (width == 2U) {
+                    state.registers[registerIndex(Register64::rax)] =
+                        (rax & ~0xffffULL) | quotientBits;
+                    state.registers[registerIndex(Register64::rdx)] =
+                        (rdx & ~0xffffULL) | remainderBits;
+                } else {
+                    writeGprWidth(state, registerIndex(Register64::rax),
+                                  quotientBits, width == 8U);
+                    writeGprWidth(state, registerIndex(Register64::rdx),
+                                  remainderBits, width == 8U);
+                }
+            } else {
+                return failure(state, StopReason64::invalidOpcode, executed,
+                               "Unsupported F7 unary group extension");
+            }
             state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
         } else if (opcode == 0xC1U) {
             // Immediate shifts: SHL (/4), SHR (/5), SAR (/7).
