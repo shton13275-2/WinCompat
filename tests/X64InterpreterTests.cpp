@@ -16,6 +16,30 @@ int main() {
     using namespace wincompat::cpu;
     bool ok = true;
 
+    {
+        constexpr std::array<std::uint8_t, 5> addEaxImmediate{
+            0x05U, 0xDFU, 0x9BU, 0x57U, 0x13U // add eax, 0x13579BDF
+        };
+        CpuState64 state{};
+        state.registers[registerIndex(Register64::rax)] =
+            0xAABBCCDD00000001ULL;
+        const auto result = run64(addEaxImmediate, state);
+        ok &= expect(result.completed() &&
+                         result.state.registers[registerIndex(Register64::rax)] ==
+                             0x0000000013579BE0ULL,
+                     "opcode 05 defaults to 32-bit ADD EAX and zero-extends RAX");
+        ok &= expect(result.state.rip == addEaxImmediate.size() &&
+                         result.instructionsExecuted == 1U,
+                     "ADD EAX,imm32 advances RIP by the five-byte instruction length");
+
+        constexpr std::array<std::uint8_t, 4> truncatedAddEax{
+            0x05U, 0xDFU, 0x9BU, 0x57U
+        };
+        ok &= expect(run64(truncatedAddEax, state).reason ==
+                         StopReason64::truncatedInstruction,
+                     "opcode 05 rejects a truncated imm32");
+    }
+
     constexpr std::array<std::uint8_t, 29> code{
         0x48U, 0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
