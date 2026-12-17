@@ -76,7 +76,7 @@ final class RuntimeController: ObservableObject {
             return true
         }
 
-        var errorBuffer = [CChar](repeating: 0, count: 512)
+        var errorBuffer = [CChar](repeating: 0, count: 16_384)
         guard let newRuntime = errorBuffer.withUnsafeMutableBufferPointer({
             wc_runtime_create($0.baseAddress, $0.count)
         }) else {
