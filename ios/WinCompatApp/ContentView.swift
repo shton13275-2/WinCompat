@@ -568,162 +568,39 @@ final class RuntimeController: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var model = RuntimeController()
+    @State private var selectedTab = 0
     @State private var showingFilePicker = false
     @State private var showingDLLPicker = false
     @State private var showingGuestDisplay = false
     @State private var guestTextInput = ""
     @FocusState private var guestTextInputFocused: Bool
 
+    private let columns = [
+        GridItem(.flexible(), spacing: 14),
+        GridItem(.flexible(), spacing: 14)
+    ]
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-            VStack(spacing: 18) {
-                Image(systemName: "app.badge.checkmark")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.blue)
-                    .padding(18)
-                    .glassEffect(.regular, in: Circle())
+        TabView(selection: $selectedTab) {
+            appLibrary
+                .tabItem { Label("アプリ", systemImage: "square.grid.2x2.fill") }
+                .tag(0)
 
-                Text("WinCompat")
-                    .font(.largeTitle.bold())
+            fileLibrary
+                .tabItem { Label("ファイル", systemImage: "folder.fill") }
+                .tag(1)
 
-                Text("Windows PE32+ EXE の実行テスト")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            diagnostics
+                .tabItem { Label("診断", systemImage: "waveform.path.ecg") }
+                .tag(2)
 
-                GroupBox("選択中のEXE") {
-                    Text(model.selectedFileName ?? "未選択")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-
-                GroupBox("登録済みDLL") {
-                    if model.importedDLLNames.isEmpty {
-                        Text("DLLはまだ登録されていないよ")
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(model.importedDLLNames, id: \.self) { name in
-                                Label(name, systemImage: "doc.badge.gearshape")
-                                    .font(.footnote)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-
-                GroupBox("Windows GUI") {
-                    if model.guestWindows.isEmpty {
-                        Text("EXEがウィンドウを生成すると、ここに表示されるよ")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        VStack(alignment: .trailing, spacing: 8) {
-                            Button {
-                                showingGuestDisplay = true
-                            } label: {
-                                Label("全画面で表示", systemImage: "arrow.up.left.and.arrow.down.right")
-                                    .font(.footnote)
-                            }
-                            GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
-                                model.postGUIInput(type: type, windowID: id, x: x, y: y)
-                            }
-                            .frame(height: 360)
-                        }
-                    }
-                }
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-
-                GroupBox("診断ログ") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let logURL = model.logFileURL {
-                            Text(logURL.lastPathComponent)
-                                .font(.footnote)
-                                .textSelection(.enabled)
-                            ShareLink(item: logURL) {
-                                Label("ログファイルを共有", systemImage: "square.and.arrow.up")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.glass)
-                        } else {
-                            Text("ログファイルを作成できなかったよ")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-
-                GroupBox("実行状態") {
-                    Text(model.status)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
-
-                Button {
-                    showingDLLPicker = true
-                } label: {
-                    Label("依存DLLを追加", systemImage: "doc.badge.plus")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(model.selectedFileName != nil)
-
-                Button {
-                    showingFilePicker = true
-                } label: {
-                    Label("EXEを選択", systemImage: "doc")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-
-                Button {
-                    model.toggleExecution()
-                } label: {
-                    Label(
-                        model.isExecuting ? "一時停止" : "実行開始",
-                        systemImage: model.isExecuting ? "pause.fill" : "play.fill"
-                    )
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(!model.canRun)
-
-                Button {
-                    model.runOneQuantum()
-                } label: {
-                    Label("1クォンタム進める", systemImage: "forward.end.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(!model.canRun || model.isExecuting)
-
-                Button(role: .destructive) {
-                    model.stop()
-                } label: {
-                    Label("停止・解放", systemImage: "stop.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .disabled(!model.hasRuntime)
-
-                Spacer()
-
-                Text("現在は互換性テスト用。未対応APIや命令を使うEXEは動かない場合があるよ。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding()
-            }
-            .navigationBarTitleDisplayMode(.inline)
+            settings
+                .tabItem { Label("設定", systemImage: "gearshape.fill") }
+                .tag(3)
         }
+        .tint(.blue)
         .fullScreenCover(isPresented: $showingGuestDisplay) {
-            NavigationView {
+            NavigationStack {
                 VStack(spacing: 0) {
                     GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
                         if type == 4 {
@@ -773,19 +650,21 @@ struct ContentView: View {
                             guestTextInputFocused = false
                         }
                     }
-                }
-                .navigationTitle("ゲスト画面")
-                .navigationBarTitleDisplayMode(.inline)
-                .navigationBarItems(
-                    leading: Button {
-                        model.toggleExecution()
-                    } label: {
-                        Image(systemName: model.isExecuting ? "pause.fill" : "play.fill")
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            model.toggleExecution()
+                        } label: {
+                            Image(systemName: model.isExecuting ? "pause.fill" : "play.fill")
+                        }
+                        .disabled(!model.canRun)
+                        .accessibilityLabel(model.isExecuting ? "一時停止" : "実行開始")
                     }
-                    .disabled(!model.canRun)
-                    .accessibilityLabel(model.isExecuting ? "一時停止" : "実行開始"),
-                    trailing: Button("閉じる") { showingGuestDisplay = false }
-                )
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("閉じる") { showingGuestDisplay = false }
+                    }
+                }
+                .navigationTitle("実行画面")
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
         .fileImporter(
@@ -814,18 +693,303 @@ struct ContentView: View {
                 model.status = "ファイル選択エラー: " + error.localizedDescription
             }
         }
-        .background {
-            LinearGradient(
-                colors: [
-                    Color.blue.opacity(0.08),
-                    Color.cyan.opacity(0.04),
-                    Color.clear
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
+    }
+
+    private var appLibrary: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("マイアプリ")
+                            .font(.largeTitle.bold())
+                        Text("Windowsアプリを選んで実行")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 8)
+
+                    HStack(spacing: 10) {
+                        Image(systemName: model.hasRuntime ? "checkmark.circle.fill" : "cpu")
+                            .foregroundStyle(model.hasRuntime ? .green : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.hasRuntime ? "実行環境の準備完了" : "実行環境は未起動")
+                                .font(.subheadline.weight(.semibold))
+                            Text(model.status)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+
+                    LazyVGrid(columns: columns, spacing: 14) {
+                        if let fileName = model.selectedFileName {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 19)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [Color.blue.opacity(0.22), Color.cyan.opacity(0.12)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        )
+                                    Image(systemName: "app.fill")
+                                        .font(.system(size: 38, weight: .medium))
+                                        .foregroundStyle(.blue)
+                                }
+                                .frame(height: 112)
+
+                                Text(fileName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
+
+                                Label(
+                                    model.isExecuting ? "実行中" : (model.isCompleted ? "終了" : "読み込み済み"),
+                                    systemImage: model.isExecuting ? "play.circle.fill" : "checkmark.circle"
+                                )
+                                .font(.caption)
+                                .foregroundStyle(model.isExecuting ? .green : .secondary)
+
+                                Button {
+                                    model.toggleExecution()
+                                } label: {
+                                    Label(
+                                        model.isExecuting ? "一時停止" : "実行",
+                                        systemImage: model.isExecuting ? "pause.fill" : "play.fill"
+                                    )
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(!model.canRun)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 22)
+                                    .strokeBorder(Color.primary.opacity(0.06))
+                            }
+                        }
+
+                        Button {
+                            showingFilePicker = true
+                        } label: {
+                            VStack(spacing: 12) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 30, weight: .medium))
+                                    .foregroundStyle(.blue)
+                                    .frame(height: 112)
+                                    .frame(maxWidth: .infinity)
+                                    .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 19))
+                                Text("EXEを追加")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text("Windowsアプリを読み込む")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, minHeight: 228, alignment: .top)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 22)
+                                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                                    .foregroundStyle(Color.blue.opacity(0.35))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !model.guestWindows.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("実行中のウィンドウ")
+                                .font(.headline)
+                            Button {
+                                showingGuestDisplay = true
+                            } label: {
+                                Label("Windowsアプリの画面を開く", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    if model.canRun && !model.isExecuting {
+                        Button {
+                            model.runOneQuantum()
+                        } label: {
+                            Label("1ステップ実行（診断用）", systemImage: "forward.end.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(18)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        selectedTab = 1
+                    } label: {
+                        Image(systemName: "folder")
+                    }
+                    .accessibilityLabel("ファイル")
+                }
+            }
         }
-        .tint(.blue)
+    }
+
+    private var fileLibrary: some View {
+        NavigationStack {
+            List {
+                Section("Windows実行ファイル") {
+                    if let fileName = model.selectedFileName {
+                        Label {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(fileName)
+                                Text("C:/WinCompat/" + fileName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "app")
+                                .foregroundStyle(.blue)
+                        }
+                    } else {
+                        ContentUnavailableView(
+                            "EXEはまだないよ",
+                            systemImage: "doc",
+                            description: Text("Windows用のEXEを選択して追加してね")
+                        )
+                        .listRowBackground(Color.clear)
+                    }
+
+                    Button {
+                        showingFilePicker = true
+                    } label: {
+                        Label("EXEを選択", systemImage: "plus")
+                    }
+                }
+
+                Section("依存DLL") {
+                    if model.importedDLLNames.isEmpty {
+                        Text("DLLはまだ登録されていないよ")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.importedDLLNames, id: \.self) { name in
+                            Label(name, systemImage: "doc.badge.gearshape")
+                        }
+                    }
+
+                    Button {
+                        showingDLLPicker = true
+                    } label: {
+                        Label("依存DLLを追加", systemImage: "plus")
+                    }
+                    .disabled(model.selectedFileName != nil)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        model.stop()
+                    } label: {
+                        Label("実行を停止して環境を解放", systemImage: "stop.circle")
+                    }
+                    .disabled(!model.hasRuntime)
+                } footer: {
+                    Text("DLLはEXEを読み込む前に追加してね。現在の実装では一度に読み込めるEXEは1つだよ。")
+                }
+            }
+            .navigationTitle("ファイル")
+        }
+    }
+
+    private var diagnostics: some View {
+        NavigationStack {
+            List {
+                Section("実行状態") {
+                    LabeledContent("ランタイム", value: model.hasRuntime ? "初期化済み" : "未初期化")
+                    LabeledContent("EXE", value: model.selectedFileName ?? "未選択")
+                    LabeledContent("実行", value: model.isExecuting ? "実行中" : (model.isCompleted ? "完了" : "停止中"))
+                    Text(model.status)
+                        .font(.footnote)
+                        .textSelection(.enabled)
+                }
+
+                Section("GUI診断") {
+                    Text(model.guiCommandDiagnostics)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                    LabeledContent("表示ウィンドウ", value: "\(model.guestWindows.count)")
+                }
+
+                Section("ログ") {
+                    if let logURL = model.logFileURL {
+                        Text(logURL.lastPathComponent)
+                            .font(.footnote)
+                            .textSelection(.enabled)
+                        ShareLink(item: logURL) {
+                            Label("ログファイルを共有", systemImage: "square.and.arrow.up")
+                        }
+                    } else {
+                        Text("ログファイルを作成できなかったよ")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    Button {
+                        model.runOneQuantum()
+                    } label: {
+                        Label("1クォンタム進める", systemImage: "forward.end.fill")
+                    }
+                    .disabled(!model.canRun || model.isExecuting)
+
+                    Button {
+                        model.toggleExecution()
+                    } label: {
+                        Label(model.isExecuting ? "一時停止" : "実行開始",
+                              systemImage: model.isExecuting ? "pause.fill" : "play.fill")
+                    }
+                    .disabled(!model.canRun)
+                }
+            }
+            .navigationTitle("診断")
+        }
+    }
+
+    private var settings: some View {
+        NavigationStack {
+            List {
+                Section("WinCompat") {
+                    LabeledContent("対象", value: "Windows PE32+ / x64")
+                    LabeledContent("実行方式", value: "互換ランタイム")
+                    LabeledContent("画面表示", value: "ウィンドウ単位")
+                }
+
+                Section("操作") {
+                    LabeledContent("アプリ", value: "EXEの追加と実行")
+                    LabeledContent("ファイル", value: "EXE・依存DLLの管理")
+                    LabeledContent("診断", value: "実行状態とログ")
+                }
+
+                Section("注意") {
+                    Text("現在は互換性テスト中。未対応のWindows APIやx64命令を使うEXEは動かない場合があるよ。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("設定")
+        }
     }
 }
