@@ -345,8 +345,13 @@ final class RuntimeController: ObservableObject {
         if wc_runtime_post_gui_input(runtime, &input) != WC_RUNTIME_OK.rawValue {
             status = "GUI入力をランタイムに送れなかったよ"
             log("GUI input failed: type=\(type), window=\(windowID)")
-        } else if type == 4 { // left click selects the guest keyboard target
-            keyboardTargetWindowID = windowID
+        } else {
+            if type == 4 || type == 5 || type == 6 {
+                log("GUI input queued: type=\(type), window=\(windowID), x=\(x), y=\(y)")
+            }
+            if type == 4 { // left click selects the guest keyboard target
+                keyboardTargetWindowID = windowID
+            }
         }
     }
 
