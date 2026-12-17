@@ -156,6 +156,18 @@ int main() {
                      divideResult.state.registers[registerIndex(Register64::rdx)] == 1U,
                  "CDQ and IDIV r/m32 produce the signed quotient and remainder");
 
+    constexpr std::array<std::uint8_t, 2> divEcx{
+        0xF7U, 0xF1U // div ecx
+    };
+    CpuState64 unsignedDivideState{};
+    unsignedDivideState.registers[registerIndex(Register64::rax)] = 100U;
+    unsignedDivideState.registers[registerIndex(Register64::rcx)] = 9U;
+    const auto unsignedDivideResult = run64(divEcx, unsignedDivideState);
+    ok &= expect(unsignedDivideResult.completed() &&
+                     unsignedDivideResult.state.registers[registerIndex(Register64::rax)] == 11U &&
+                     unsignedDivideResult.state.registers[registerIndex(Register64::rdx)] == 1U,
+                 "DIV r/m32 produces the unsigned quotient and remainder");
+
     constexpr std::array<std::uint8_t, 4> shrR8By16{
         0x49U, 0xC1U, 0xE8U, 0x10U // shr r8, 16
     };
