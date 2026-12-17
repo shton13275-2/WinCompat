@@ -1142,7 +1142,8 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             std::uint64_t textAddress = 0U;
             Window* window = nullptr;
             std::string text;
-            if (!windowFromDc(*state, dc, window) || characterCount > 512U ||
+            if (!windowFromDc(*state, dc, window) ||
+                characterCount > kMaximumGuiTextCharacters ||
                 !stackArg(cpu, guest, 0x28U, textAddress) ||
                 (characterCount != 0U && !readWideText(
                     guest, textAddress, characterCount, text))) {
