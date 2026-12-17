@@ -901,6 +901,34 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showingGuestDisplay) {
             NavigationStack {
                 VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.selectedFileName ?? "Windowsアプリ")
+                                .font(.headline)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(model.isExecuting ? Color.green : Color.secondary)
+                                    .frame(width: 7, height: 7)
+                                Text(model.isExecuting ? "実行中" : (model.canRun ? "一時停止中" : model.status))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if !model.guestWindows.isEmpty {
+                            Label("\(model.guestWindows.count) ウィンドウ", systemImage: "macwindow")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(.thinMaterial, in: Capsule())
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+
                     GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
                         if type == 4 {
                             guestTextInputFocused = model.isTextInputControl(id)
@@ -908,55 +936,94 @@ struct ContentView: View {
                         model.postGUIInput(type: type, windowID: id, x: x, y: y)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.status)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(model.guiCommandDiagnostics)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    DisclosureGroup("実行ログ・状態", isExpanded: $showingRuntimeDetails) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(model.status)
+                            Text(model.guiCommandDiagnostics)
+                                .font(.system(size: 10, design: .monospaced))
+                            Text("タップでクリック、1本指ドラッグでマウス移動、2本指操作でスクロール")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 8)
                     }
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
 
-                    HStack(spacing: 10) {
-                        TextField("ゲストへ文字を入力", text: $guestTextInput)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.never)
-                            .focused($guestTextInputFocused)
-                            .submitLabel(.send)
-                            .onSubmit {
-                                if model.sendTextToGuest(guestTextInput, includeEnter: true) {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 12) {
+                            Button {
+                                model.toggleExecution()
+                            } label: {
+                                Label(model.isExecuting ? "一時停止" : "再開",
+                                      systemImage: model.isExecuting ? "pause.fill" : "play.fill")
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 42)
+                                    .background(.blue, in: RoundedRectangle(cornerRadius: 12))
+                                    .foregroundStyle(.white)
+                            }
+                            .disabled(!model.canRun)
+
+                            Button(role: .destructive) {
+                                model.stop()
+                                showingGuestDisplay = false
+                            } label: {
+                                Image(systemName: "stop.fill")
+                                    .frame(width: 46, height: 42)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .disabled(!model.hasRuntime)
+                            .accessibilityLabel("実行を停止")
+                        }
+
+                        HStack(spacing: 10) {
+                            Image(systemName: "keyboard")
+                                .foregroundStyle(.secondary)
+                            TextField("ゲストへ文字を入力", text: $guestTextInput)
+                                .textFieldStyle(.plain)
+                                .textInputAutocapitalization(.never)
+                                .focused($guestTextInputFocused)
+                                .submitLabel(.send)
+                                .onSubmit {
+                                    if model.sendTextToGuest(guestTextInput, includeEnter: true) {
+                                        guestTextInput = ""
+                                    }
+                                }
+                            Button {
+                                if model.sendTextToGuest(guestTextInput) {
                                     guestTextInput = ""
                                 }
+                            } label: {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.title2)
                             }
-                        Button("送信") {
-                            if model.sendTextToGuest(guestTextInput) {
-                                guestTextInput = ""
-                            }
+                            .disabled(guestTextInput.isEmpty)
+                            .accessibilityLabel("文字を送信")
                         }
-                        .disabled(guestTextInput.isEmpty)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 11)
+                        .background(Color(uiColor: .secondarySystemBackground),
+                                    in: RoundedRectangle(cornerRadius: 13))
                     }
-                    .padding()
-                    .background(Color(uiColor: .secondarySystemBackground))
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                    .background(.bar)
                 }
+                .background(Color(uiColor: .systemBackground))
                 .toolbar {
                     ToolbarItemGroup(placement: .keyboard) {
                         Spacer()
                         Button("キーボードを閉じる") {
                             guestTextInputFocused = false
                         }
-                    }
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            model.toggleExecution()
-                        } label: {
-                            Image(systemName: model.isExecuting ? "pause.fill" : "play.fill")
-                        }
-                        .disabled(!model.canRun)
-                        .accessibilityLabel(model.isExecuting ? "一時停止" : "実行開始")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("閉じる") { showingGuestDisplay = false }
