@@ -1156,23 +1156,17 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 bool carryOut = false;
                 if (operation == 4U) {
                     if (count <= width * 8U)
-                        state.rflags = (state.rflags & ~flags64::carry) |
-                            (((value >> (width * 8U - count)) & 1U)
-                                ? flags64::carry : 0U);
-                                        result = count < width * 8U ? (value << count) & mask : 0U;
+                        carryOut = ((value >> (width * 8U - count)) & 1U) != 0U;
+                    result = count < width * 8U ? (value << count) & mask : 0U;
                 } else if (operation == 5U) {
                     if (count <= width * 8U)
-                        state.rflags = (state.rflags & ~flags64::carry) |
-                            (((value >> (count - 1U)) & 1U)
-                                ? flags64::carry : 0U);
-                                        result = count < width * 8U ? value >> count : 0U;
+                        carryOut = ((value >> (count - 1U)) & 1U) != 0U;
+                    result = count < width * 8U ? value >> count : 0U;
                 } else {
                     const bool negative = (value & signBit) != 0U;
                     if (count <= width * 8U)
-                        state.rflags = (state.rflags & ~flags64::carry) |
-                            (((value >> (count - 1U)) & 1U)
-                                ? flags64::carry : 0U);
-                                        if (count >= width * 8U)
+                        carryOut = ((value >> (count - 1U)) & 1U) != 0U;
+                    if (count >= width * 8U)
                         result = negative ? mask : 0U;
                     else {
                         result = value >> count;
@@ -1183,8 +1177,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 updateWidthLogicFlags(state, result, width);
                 if (carryOut) state.rflags |= flags64::carry;
                 if (operation == 4U && count == 1U &&
-                    ((result & signBit) != 0U) !=
-                    ((state.rflags & flags64::carry) != 0U))
+                    (((result & signBit) != 0U) != carryOut))
                     state.rflags |= flags64::overflow;
                 else if (operation == 5U && count == 1U &&
                          (value & signBit) != 0U)
