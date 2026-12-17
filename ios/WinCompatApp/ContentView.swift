@@ -184,7 +184,7 @@ final class RuntimeController: ObservableObject {
 
         guard data.count >= 64, u16(0) == 0x5A4D,
               let peOffsetValue = u32(0x3C),
-              peOffsetValue <= UInt32(Int.max) else {
+              peOffsetValue > 0 else {
             return "検査結果: MZヘッダーが見つからないか、ファイルが短すぎるよ"
         }
         let peOffset = Int(peOffsetValue)
@@ -212,7 +212,7 @@ final class RuntimeController: ObservableObject {
             case 2: return "Windows GUI"
             case 3: return "Windows CUI"
             case 1: return "Native"
-            default: return "不明 (\\(value))"
+            default: return "不明 (\(value))"
             }
         } ?? "読み取り不可"
         let headerEnd = optionalOffset + Int(optionalSize)
@@ -222,10 +222,10 @@ final class RuntimeController: ObservableObject {
 
         var lines = [
             "PE基本検査: ヘッダー正常",
-            "形式: \\(bitness)",
-            "CPU: \\(machineName)",
-            "セクション数: \\(sectionCount)",
-            "サブシステム: \\(subsystem)"
+            "形式: \(bitness)",
+            "CPU: \(machineName)",
+            "セクション数: \(sectionCount)",
+            "サブシステム: \(subsystem)"
         ]
         if machine == 0x8664 && optionalMagic == 0x20B {
             lines.append("判定: WinCompatのx64対象形式")
@@ -233,7 +233,7 @@ final class RuntimeController: ObservableObject {
             lines.append("判定: 現在のx64実行対象とは形式が異なるよ")
         }
         lines.append("注意: DLL依存関係・命令/APIの対応までは未検査")
-        return lines.joined(separator: "\\n")
+        return lines.joined(separator: "\n")
     }
 
     func load(url: URL) {
