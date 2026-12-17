@@ -68,9 +68,9 @@ struct GuestWindowHost: View {
                             scale: scale
                         )
                         .position(
-                            x: windowOrigin.x + window.width * scale / 2,
+                            x: windowOrigin.x + window.width * scale.width / 2,
                             y: windowOrigin.y +
-                                (window.height * scale + GuestWindowLayout.titleBarHeight) / 2
+                                (window.height * scale.height + GuestWindowLayout.titleBarHeight) / 2
                         )
                     }
                 }
@@ -165,7 +165,7 @@ struct GuestWindowHost: View {
         if type == 4 &&
             point.y >= windowOrigin.y &&
             point.y <= windowOrigin.y + GuestWindowLayout.titleBarHeight &&
-            point.x >= windowOrigin.x + window.width * scale -
+            point.x >= windowOrigin.x + window.width * scale.width -
                 GuestWindowLayout.closeTargetWidth {
             onInput(2, window.id, 0, 0)
             return
@@ -177,9 +177,9 @@ struct GuestWindowHost: View {
             return
         }
 
-        let clientX = Int32((point.x - windowOrigin.x) / scale)
+        let clientX = Int32((point.x - windowOrigin.x) / scale.width)
         let clientY = Int32(
-            (point.y - windowOrigin.y - GuestWindowLayout.titleBarHeight) / scale
+            (point.y - windowOrigin.y - GuestWindowLayout.titleBarHeight) / scale.height
         )
         if type != 3 {
             inputTrace = "送信 type=\(type) x=\(clientX) y=\(type == 6 ? Int32(wheelDelta) : clientY)"
@@ -211,8 +211,8 @@ struct GuestWindowHost: View {
             guard window.isVisible else { return false }
             let scale = displayScale(for: window, within: size)
             return CGRect(origin: origin(of: window, size: size),
-                          size: CGSize(width: window.width * scale,
-                                       height: window.height * scale +
+                          size: CGSize(width: window.width * scale.width,
+                                       height: window.height * scale.height +
                                         GuestWindowLayout.titleBarHeight))
                 .contains(point)
         }
@@ -227,20 +227,30 @@ struct GuestWindowHost: View {
 
     private func origin(of window: GuestWindowSnapshot, size: CGSize) -> CGPoint {
         let scale = displayScale(for: window, within: size)
-        let displayWidth = window.width * scale
-        let displayHeight = window.height * scale + GuestWindowLayout.titleBarHeight
+        let displayWidth = window.width * scale.width
+        let displayHeight = window.height * scale.height + GuestWindowLayout.titleBarHeight
         return CGPoint(
             x: min(max(0, window.offsetX), max(0, size.width - displayWidth)),
             y: min(max(0, window.offsetY), max(0, size.height - displayHeight))
         )
     }
 
-    private func displayScale(for window: GuestWindowSnapshot, within size: CGSize) -> CGFloat {
-        let widthScale = max(1, size.width - 16) / window.width
-        let heightScale = max(
-            1, size.height - 16 - GuestWindowLayout.titleBarHeight
-        ) / window.height
-        return min(1, min(widthScale, heightScale))
+    private func displayScale(for window: GuestWindowSnapshot, within size: CGSize) -> CGSize {
+        let availableWidth = max(1, size.width - 16)
+        let availableHeight = max(1, size.height - 16 - GuestWindowLayout.titleBarHeight)
+        if size.width > size.height {
+            // In landscape, expand the guest client area to the full available
+            // width while independently fitting its height to the screen.
+            return CGSize(
+                width: availableWidth / window.width,
+                height: min(1, availableHeight / window.height)
+            )
+        }
+        let uniformScale = min(
+            1,
+            min(availableWidth / window.width, availableHeight / window.height)
+        )
+        return CGSize(width: uniformScale, height: uniformScale)
     }
 
     private func clamped(_ point: CGPoint, to size: CGSize) -> CGPoint {
@@ -342,7 +352,7 @@ private final class TouchCaptureView: UIView, UIGestureRecognizerDelegate {
 
 private struct GuestWindowSurface: View {
     let window: GuestWindowSnapshot
-    let scale: CGFloat
+    let scale: CGSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -353,8 +363,8 @@ private struct GuestWindowSurface: View {
                 .clipped()
         }
         .frame(
-            width: window.width * scale,
-            height: window.height * scale + GuestWindowLayout.titleBarHeight
+            width: window.width * scale.width,
+            height: window.height * scale.height + GuestWindowLayout.titleBarHeight
         )
         .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -392,7 +402,7 @@ private struct GuestWindowCanvas: View {
     var body: some View {
         Canvas { context, _ in
             var drawingContext = context
-            drawingContext.scaleBy(x: scale, y: scale)
+            drawingContext.scaleBy(x: scale.width, y: scale.height)
             for command in commands {
                 switch command {
                 case let .text(value, x, y, red, green, blue, alpha):
