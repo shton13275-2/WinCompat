@@ -30,6 +30,7 @@ constexpr std::uint64_t kInvalidWindowFilter =
     std::numeric_limits<std::uint64_t>::max();
 // Keep callback stacks bounded so small guest-memory configurations can run WndProc.
 constexpr std::uint64_t kCallbackStackSize = 16U * 1024U;
+constexpr std::size_t kMaximumGuiTextCharacters = 32768U;
 constexpr std::uint32_t kErrorInvalidHandle = 6U;
 constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kErrorNotSupported = 50U;
@@ -128,7 +129,7 @@ bool readWideString(const Memory64& memory, std::uint64_t address,
     output.clear();
     if (address == 0U) return false;
     try {
-        for (std::size_t index = 0U; index < 512U; ++index) {
+        for (std::size_t index = 0U; index < kMaximumGuiTextCharacters; ++index) {
             const auto offset = static_cast<std::uint64_t>(index) * 2U;
             if (address > std::numeric_limits<std::uint64_t>::max() - offset) {
                 output.clear();
@@ -144,7 +145,7 @@ bool readWideString(const Memory64& memory, std::uint64_t address,
             if (value == 0U) return true;
             std::uint32_t codePoint = value;
             if (value >= 0xd800U && value <= 0xdbffU) {
-                if (index + 1U >= 512U ||
+                if (index + 1U >= kMaximumGuiTextCharacters ||
                     address > std::numeric_limits<std::uint64_t>::max() - offset - 2U) {
                     output.clear();
                     return false;
@@ -200,7 +201,7 @@ bool writeGuestMessage(Memory64& memory, std::uint64_t address,
 bool readWideText(const Memory64& memory, std::uint64_t address,
                   std::uint32_t characterCount, std::string& output) {
     output.clear();
-    if (address == 0U || characterCount > 512U) return false;
+    if (address == 0U || characterCount > kMaximumGuiTextCharacters) return false;
     try {
         for (std::uint32_t index = 0U; index < characterCount; ++index) {
             const auto offset = static_cast<std::uint64_t>(index) * 2U;
