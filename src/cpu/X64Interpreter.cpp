@@ -1159,6 +1159,43 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                        hasRex, result))
                     return failure(state, StopReason64::memoryFault, executed,
                                    "NEG destination is unmapped or not writable");
+            } else if (operation == 6U) {
+                // Unsigned double-width divide: DX:AX, EDX:EAX, or RDX:RAX.
+                std::uint64_t divisor = 0U;
+                if (!readOperandWidth(decoded.rm, state, memory, width,
+                                      hasRex, divisor))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "DIV divisor is unmapped or unreadable");
+                const auto mask = widthMask(width);
+                const auto rax = state.registers[registerIndex(Register64::rax)] & mask;
+                const auto rdx = state.registers[registerIndex(Register64::rdx)] & mask;
+                const auto bits = static_cast<unsigned int>(width * 8U);
+                const unsigned __int128 dividend =
+                    (static_cast<unsigned __int128>(rdx) << bits) | rax;
+                const unsigned __int128 maximum = mask;
+                if (divisor == 0U)
+                    return failure(state, StopReason64::invalidState, executed,
+                                   "DIV divide error");
+                const auto quotient = dividend / divisor;
+                const auto remainder = dividend % divisor;
+                if (quotient > maximum)
+                    return failure(state, StopReason64::invalidState, executed,
+                                   "DIV divide error");
+                const auto quotientBits = static_cast<std::uint64_t>(quotient);
+                const auto remainderBits = static_cast<std::uint64_t>(remainder);
+                if (width == 2U) {
+                    const auto oldRax = state.registers[registerIndex(Register64::rax)];
+                    const auto oldRdx = state.registers[registerIndex(Register64::rdx)];
+                    state.registers[registerIndex(Register64::rax)] =
+                        (oldRax & ~0xffffULL) | quotientBits;
+                    state.registers[registerIndex(Register64::rdx)] =
+                        (oldRdx & ~0xffffULL) | remainderBits;
+                } else {
+                    writeGprWidth(state, registerIndex(Register64::rax),
+                                  quotientBits, width == 8U);
+                    writeGprWidth(state, registerIndex(Register64::rdx),
+                                  remainderBits, width == 8U);
+                }
             } else if (operation == 7U) {
                 // Signed double-width divide: DX:AX, EDX:EAX, or RDX:RAX.
                 std::uint64_t divisorBits = 0U;
