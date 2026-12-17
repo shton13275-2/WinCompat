@@ -1274,5 +1274,26 @@ int main() {
                      "REP STOSD fills RCX dwords and advances RDI");
     }
 
+    {
+        CpuState64 leaState{};
+        leaState.registers[registerIndex(Register64::rdx)] = 0x1234567800000300ULL;
+        constexpr std::array<std::uint8_t, 6U> leaEax{
+            0x8DU, 0x82U, 0x00U, 0xFEU, 0xFFU, 0xFFU // lea eax, [rdx-0x200]
+        };
+        const auto leaResult = run64(leaEax, leaState);
+        ok &= expect(leaResult.completed() &&
+                         leaResult.state.registers[registerIndex(Register64::rax)] == 0x100U,
+                     "32-bit LEA calculates an address and zero-extends EAX");
+
+        constexpr std::array<std::uint8_t, 4U> leaAx{
+            0x66U, 0x8DU, 0x42U, 0x10U // lea ax, [rdx+0x10]
+        };
+        const auto lea16Result = run64(leaAx, leaState);
+        ok &= expect(lea16Result.completed() &&
+                         lea16Result.state.registers[registerIndex(Register64::rax)] ==
+                             0x1234567800000310ULL,
+                     "16-bit LEA updates only the low AX register");
+    }
+
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
