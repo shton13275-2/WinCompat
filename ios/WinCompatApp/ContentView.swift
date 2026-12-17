@@ -708,18 +708,18 @@ struct ContentView: View {
             case .failure(let error):
                 model.status = "ファイル選択エラー: " + error.localizedDescription
             }
-            .background {
-                LinearGradient(
-                    colors: [
-                        Color.blue.opacity(0.08),
-                        Color.cyan.opacity(0.04),
-                        Color.clear
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
-            }
+        }
+        .background {
+            LinearGradient(
+                colors: [
+                    Color.blue.opacity(0.08),
+                    Color.cyan.opacity(0.04),
+                    Color.clear
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
         }
         .tint(.blue)
     }
