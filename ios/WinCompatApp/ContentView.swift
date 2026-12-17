@@ -849,6 +849,7 @@ struct ContentView: View {
     @State private var showingFilePicker = false
     @State private var showingDLLPicker = false
     @State private var showingGuestDisplay = false
+    @State private var showingRuntimeDetails = false
     @State private var guestTextInput = ""
     @State private var appSearchText = ""
     @State private var appSortOrder: AppLibrarySortOrder = .newest
