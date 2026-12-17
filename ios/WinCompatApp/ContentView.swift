@@ -15,6 +15,7 @@ final class RuntimeController: ObservableObject {
     @Published var isCompleted = false
     @Published var guestWindows: [GuestWindowSnapshot] = []
     @Published var guiCommandDiagnostics = "GUI commands: none received"
+    @Published private(set) var logFileURL: URL?
 
     private var guiCommandTotals = [Int](repeating: 0, count: 10)
 
@@ -22,6 +23,46 @@ final class RuntimeController: ObservableObject {
     private var executionTask: Task<Void, Never>?
     private var executionGeneration: UInt64 = 0
     private var keyboardTargetWindowID: UInt64?
+
+    init() {
+        prepareLogFile()
+        log("WinCompat session started")
+    }
+
+    private func prepareLogFile() {
+        do {
+            let documents = try FileManager.default.url(
+                for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            )
+            let directory = documents.appendingPathComponent("Logs", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let file = directory.appendingPathComponent("wincompat-\(formatter.string(from: Date())).log")
+            guard FileManager.default.createFile(atPath: file.path, contents: Data()) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            logFileURL = file
+        } catch {
+            logFileURL = nil
+        }
+    }
+
+    private func log(_ message: String) {
+        guard let logFileURL else { return }
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8),
+              let handle = try? FileHandle(forWritingTo: logFileURL) else { return }
+        defer { try? handle.close() }
+        do {
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+        } catch {
+            // Logging must not interrupt guest execution.
+        }
+    }
 
     deinit {
         executionTask?.cancel()
@@ -40,9 +81,11 @@ final class RuntimeController: ObservableObject {
             wc_runtime_create($0.baseAddress, $0.count)
         }) else {
             status = "ランタイム初期化エラー: " + String(cString: errorBuffer)
+            log("Runtime initialization failed: " + status)
             return false
         }
         runtime = newRuntime
+        log("Runtime initialized")
         hasRuntime = true
         return true
     }
@@ -156,10 +199,12 @@ final class RuntimeController: ObservableObject {
                 hasRuntime = false
                 importedDLLNames = []
                 status = "EXE読み込みエラー: " + message
+                log("EXE load failed: " + message)
                 return
             }
 
             selectedFileName = url.lastPathComponent
+            log("Loaded EXE: \(url.lastPathComponent), bytes=\(data.count)")
             canRun = true
             isCompleted = false
             status = "読み込み完了。「実行開始」でウィンドウを表示できるよ"
@@ -277,6 +322,7 @@ final class RuntimeController: ObservableObject {
             }
         }
         if receivedCommands > 0 {
+            log("GUI commands received: count=\(receivedCommands), totals=\(guiCommandTotals)")
             guiCommandDiagnostics = "GUI cmd total=\(guiCommandTotals.reduce(0, +)) create=\(guiCommandTotals[1]) show=\(guiCommandTotals[2]) text=\(guiCommandTotals[5]) fill=\(guiCommandTotals[6]) stroke=\(guiCommandTotals[7]) clear=\(guiCommandTotals[9])"
         }
     }
@@ -298,6 +344,7 @@ final class RuntimeController: ObservableObject {
         input.y = y
         if wc_runtime_post_gui_input(runtime, &input) != WC_RUNTIME_OK.rawValue {
             status = "GUI入力をランタイムに送れなかったよ"
+            log("GUI input failed: type=\(type), window=\(windowID)")
         } else if type == 4 { // left click selects the guest keyboard target
             keyboardTargetWindowID = windowID
         }
@@ -356,8 +403,10 @@ final class RuntimeController: ObservableObject {
             canRun = false
             isCompleted = true
             status = "実行完了。終了コード: \(exitCode)"
+            log("Execution completed: exitCode=\(exitCode)")
         } else {
             status = "実行エラー: " + String(cString: wc_runtime_last_error(runtime))
+            log("Execution failed: " + status)
             canRun = false
         }
     }
@@ -421,6 +470,7 @@ final class RuntimeController: ObservableObject {
         guestWindows = []
         keyboardTargetWindowID = nil
         status = "停止してランタイムを解放したよ"
+        log("Runtime stopped and released")
     }
 }
 
@@ -486,6 +536,26 @@ struct ContentView: View {
                             .frame(height: 360)
                         }
                     }
+                }
+
+                GroupBox("診断ログ") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let logURL = model.logFileURL {
+                            Text(logURL.lastPathComponent)
+                                .font(.footnote)
+                                .textSelection(.enabled)
+                            ShareLink(item: logURL) {
+                                Label("ログファイルを共有", systemImage: "square.and.arrow.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            Text("ログファイルを作成できなかったよ")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 GroupBox("実行状態") {
