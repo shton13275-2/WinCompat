@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct AppLibraryEntry: Identifiable, Codable, Equatable {
+struct AppLibraryEntry: Identifiable, Codable, Equatable {
     let id: UUID
     let fileName: String
     let relativePath: String
@@ -646,10 +646,10 @@ final class RuntimeController: ObservableObject {
         let free = ByteCountFormatter.string(fromByteCount: Int64(stats.free_bytes), countStyle: .memory)
         memoryStatsReport = """
         ゲストアドレス空間
-        割り当て済み: \\(mapped)
-        空き容量: \\(free)
-        上限: \\(capacity)
-        メモリ領域数: \\(stats.region_count)
+        割り当て済み: \(mapped)
+        空き容量: \(free)
+        上限: \(capacity)
+        メモリ領域数: \(stats.region_count)
         """
     }
 
