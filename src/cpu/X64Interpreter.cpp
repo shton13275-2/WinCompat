@@ -594,15 +594,17 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                       hasRex, source))
                     return failure(state, StopReason64::memoryFault, executed,
                                    "CMOVcc source is unmapped or unreadable");
-                if (conditionMet(static_cast<std::uint8_t>(secondOpcode & 0x0FU),
-                                 state.rflags))
-                    writeGprWidth(state, decoded.reg, source, width == 8U || width == 4U);
-                if (width == 2U && conditionMet(
-                        static_cast<std::uint8_t>(secondOpcode & 0x0FU),
-                        state.rflags)) {
-                    state.registers[decoded.reg] =
-                        (state.registers[decoded.reg] & ~0xFFFFULL) |
-                        (source & 0xFFFFU);
+                const bool shouldMove = conditionMet(
+                    static_cast<std::uint8_t>(secondOpcode & 0x0FU),
+                    state.rflags);
+                if (shouldMove) {
+                    if (width == 2U) {
+                        state.registers[decoded.reg] =
+                            (state.registers[decoded.reg] & ~0xFFFFULL) |
+                            (source & 0xFFFFU);
+                    } else {
+                        writeGprWidth(state, decoded.reg, source, width == 8U);
+                    }
                 }
                 state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
             } else {
