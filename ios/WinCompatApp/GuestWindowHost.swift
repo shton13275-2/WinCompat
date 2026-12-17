@@ -75,37 +75,6 @@ struct GuestWindowHost: View {
             ZStack(alignment: .topLeading) {
                 Color(uiColor: .secondarySystemBackground)
 
-                ForEach(windows) { window in
-                    if window.isVisible {
-                        let scale = displayScale(for: window, within: geometry.size)
-                        let windowOrigin = origin(of: window, size: geometry.size)
-                        GuestWindowSurface(
-                            window: window,
-                            scale: scale,
-                            editControls: window.editControls,
-                            onResize: { width, height in
-                                guard let index = windows.firstIndex(where: { $0.id == window.id }) else {
-                                    return
-                                }
-                                windows[index].width = width
-                                windows[index].height = height
-                            }
-                        )
-                        .position(
-                            x: windowOrigin.x + window.width * scale.width / 2,
-                            y: windowOrigin.y +
-                                (window.height * scale.height + GuestWindowLayout.titleBarHeight) / 2
-                        )
-                    }
-                }
-
-                Image(systemName: (cursorIsClickable || guestCursorStyle == 1) ? "hand.point.up.left.fill" : "cursorarrow")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(.black)
-                    .shadow(color: .white, radius: 2)
-                    .position(cursor)
-                    .allowsHitTesting(false)
-
                 TouchInputSurface(
                     onPan: { point, state in
                         handlePan(point, state: state, size: geometry.size)
@@ -140,6 +109,38 @@ struct GuestWindowHost: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                ForEach(windows) { window in
+                    if window.isVisible {
+                        let scale = displayScale(for: window, within: geometry.size)
+                        let windowOrigin = origin(of: window, size: geometry.size)
+                        GuestWindowSurface(
+                            window: window,
+                            scale: scale,
+                            editControls: window.editControls,
+                            onResize: { width, height in
+                                guard let index = windows.firstIndex(where: { $0.id == window.id }) else {
+                                    return
+                                }
+                                windows[index].width = width
+                                windows[index].height = height
+                            }
+                        )
+                        .position(
+                            x: windowOrigin.x + window.width * scale.width / 2,
+                            y: windowOrigin.y +
+                                (window.height * scale.height + GuestWindowLayout.titleBarHeight) / 2
+                        )
+                    }
+                }
+
+                Image(systemName: (cursorIsClickable || guestCursorStyle == 1) ? "hand.point.up.left.fill" : "cursorarrow")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(.black)
+                    .shadow(color: .white, radius: 2)
+                    .position(cursor)
+                    .allowsHitTesting(false)
+
 
                 Text(inputTrace)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -424,6 +425,7 @@ private struct GuestWindowSurface: View {
     let editControls: [GuestEditControlSnapshot]
     var onResize: (CGFloat, CGFloat) -> Void
     @State private var resizeStart: CGSize?
+    @State private var resizeStartScale: CGSize?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -448,6 +450,7 @@ private struct GuestWindowSurface: View {
                 .stroke(Color.primary.opacity(0.18), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
+        .allowsHitTesting(false)
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 11, weight: .bold))
@@ -460,13 +463,14 @@ private struct GuestWindowSurface: View {
                         .onChanged { value in
                             if resizeStart == nil {
                                 resizeStart = CGSize(width: window.width, height: window.height)
+                                resizeStartScale = scale
                             }
-                            guard let start = resizeStart else { return }
-                            let newWidth = min(1600, max(240, start.width + value.translation.width / max(0.1, scale.width)))
-                            let newHeight = min(1200, max(120, start.height + value.translation.height / max(0.1, scale.height)))
+                            guard let start = resizeStart, let startScale = resizeStartScale else { return }
+                            let newWidth = min(1600, max(240, start.width + value.translation.width / max(0.1, startScale.width)))
+                            let newHeight = min(1200, max(120, start.height + value.translation.height / max(0.1, startScale.height)))
                             onResize(newWidth, newHeight)
                         }
-                        .onEnded { _ in resizeStart = nil }
+                        .onEnded { _ in resizeStart = nil; resizeStartScale = nil }
                 )
                 .accessibilityLabel("ウィンドウサイズを変更")
                 .padding(3)
