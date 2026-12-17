@@ -1107,6 +1107,28 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             if (opcode == 0x05U) updateAddFlags(state, left, immediate, result);
             else updateSubFlags(state, left, immediate, result);
             state.rip = codeBase + static_cast<std::uint64_t>(cursor + 4U);
+        } else if (opcode == 0x3DU) {
+            // CMP accumulator, immediate (AL/AX/EAX/RAX).
+            const std::size_t width =
+                hasRex && (rex & 0x08U) != 0U ? 8U
+                : (operandSize16 ? 2U : 4U);
+            constexpr std::size_t immediateWidth = 4U;
+            if (!hasRange(code, cursor, immediateWidth))
+                return failure(state, StopReason64::truncatedInstruction,
+                               executed, "Truncated CMP accumulator immediate");
+            std::uint64_t immediate = readU32(code, cursor);
+            if (width == 8U) {
+                immediate = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(
+                        static_cast<std::int32_t>(immediate)));
+            }
+            const auto left = state.registers[
+                registerIndex(Register64::rax)] & widthMask(width);
+            const auto right = immediate & widthMask(width);
+            const auto result = (left - right) & widthMask(width);
+            updateWidthSubFlags(state, left, right, result, width);
+            state.rip = codeBase + static_cast<std::uint64_t>(
+                cursor + immediateWidth);
         } else if (opcode >= 0xA0U && opcode <= 0xA3U) {
             // MOV accumulator <-> absolute memory offset (moffs).
             // In 64-bit mode the address field is always 64 bits.
