@@ -17,6 +17,8 @@ int g_wheelDelta = 0;
 int g_scrollSteps = 0;
 unsigned int g_inputMessageCount = 0U;
 unsigned int g_lastInputMessage = 0U;
+HCURSOR g_arrowCursor = nullptr;
+HCURSOR g_handCursor = nullptr;
 
 int appendNumber(wchar_t* output, int value) {
     wchar_t reversed[16]{};
@@ -59,10 +61,14 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
         g_lastInputMessage = message;
     }
     switch (message) {
-    case WM_MOUSEMOVE:
-        // Cursor motion does not change this smoke test's content. Avoid
-        // scheduling a full repaint for every movement event.
+    case WM_MOUSEMOVE: {
+        const auto x = static_cast<int>(LOWORD(lParam));
+        const auto y = static_cast<int>(HIWORD(lParam));
+        const bool overInput = x >= 20 && x <= 430 && y >= 48 && y <= 104;
+        SetCursor(overInput ? g_handCursor : g_arrowCursor);
+        // Cursor motion does not change this smoke test's content.
         return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
@@ -149,6 +155,9 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
 } // namespace
 
 extern "C" void entry() {
+    g_arrowCursor = LoadCursorW(nullptr, IDC_ARROW);
+    g_handCursor = LoadCursorW(nullptr, IDC_HAND);
+
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = windowProcedure;
