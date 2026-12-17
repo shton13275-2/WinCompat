@@ -18,7 +18,8 @@ enum class GuiCommandType : std::uint32_t {
     fillRect = 6,
     strokeRect = 7,
     hideWindow = 8,
-    clearWindow = 9
+    clearWindow = 9,
+    setCursor = 10
 };
 
 struct GuiCommand {
