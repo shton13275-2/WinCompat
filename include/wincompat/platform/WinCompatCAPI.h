@@ -18,7 +18,8 @@ typedef enum wc_gui_command_type {
     WC_GUI_FILL_RECT = 6,
     WC_GUI_STROKE_RECT = 7,
     WC_GUI_HIDE_WINDOW = 8,
-    WC_GUI_CLEAR_WINDOW = 9
+    WC_GUI_CLEAR_WINDOW = 9,
+    WC_GUI_SET_CURSOR = 10
 } wc_gui_command_type;
 
 typedef enum wc_gui_input_type {
