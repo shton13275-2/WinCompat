@@ -307,6 +307,28 @@ cpu::ExecutionResult64 run64WithApiDispatch(
             continue;
         }
 
+        if (result.reason == cpu::StopReason64::externalBranch &&
+            (dispatcher.hasHandler(state.rip) ||
+             dispatcher.hasRetryHandler(state.rip))) {
+            // A tail call can JMP directly to an imported API thunk. The
+            // caller's return address is already on the guest stack, so the
+            // normal dispatcher path can execute the thunk and return to it.
+            const auto dispatched = dispatcher.dispatch(
+                state.rip, state, memory, exitAddress);
+            if (!dispatched.success) {
+                return failure(state, cpu::StopReason64::apiDispatchFailed,
+                               totalInstructions, dispatched.error);
+            }
+            if (dispatched.yielded) {
+                cpu::ExecutionResult64 yielded{};
+                yielded.state = state;
+                yielded.reason = cpu::StopReason64::apiYielded;
+                yielded.instructionsExecuted = totalInstructions;
+                return yielded;
+            }
+            continue;
+        }
+
         if (result.reason == cpu::StopReason64::externalBranch ||
             result.reason == cpu::StopReason64::externalReturn ||
             result.reason == cpu::StopReason64::completed) {
