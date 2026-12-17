@@ -168,6 +168,15 @@ int main() {
                      unsignedDivideResult.state.registers[registerIndex(Register64::rdx)] == 1U,
                  "DIV r/m32 produces the unsigned quotient and remainder");
 
+    constexpr std::array<std::uint8_t, 2> cdqe{0x48U, 0x98U};
+    CpuState64 cdqeState{};
+    cdqeState.registers[registerIndex(Register64::rax)] = 0x00000000FFFFFFFEULL;
+    const auto cdqeResult = run64(cdqe, cdqeState);
+    ok &= expect(cdqeResult.completed() &&
+                     cdqeResult.state.registers[registerIndex(Register64::rax)] ==
+                         0xFFFFFFFFFFFFFFFEULL,
+                 "CDQE sign-extends EAX into RAX");
+
     constexpr std::array<std::uint8_t, 4> shrR8By16{
         0x49U, 0xC1U, 0xE8U, 0x10U // shr r8, 16
     };
