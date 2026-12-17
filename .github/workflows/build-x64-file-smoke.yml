@@ -1,0 +1,36 @@
+name: Build x64 File API Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-x64-file-smoke:
+    name: Build x64 file API test executable
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile and link without the C/C++ runtime
+        shell: pwsh
+        run: |
+          cl /nologo /c /Od /GS- /GR- /EHs-c- /Zl /W4 /WX samples\X64FileApiSmokeTest\X64FileApiSmokeTest.cpp /Fo:X64FileApiSmokeTest.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          link /nologo /MACHINE:X64 /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB /OUT:X64FileApiSmokeTest.exe X64FileApiSmokeTest.obj kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload x64 EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: wincompat-x64-file-api-smoke-test
+          path: X64FileApiSmokeTest.exe
+          if-no-files-found: error
+          retention-days: 7
