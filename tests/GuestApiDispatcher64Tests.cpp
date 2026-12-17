@@ -113,6 +113,45 @@ int main() {
     }
 
     {
+        Memory64 memory(0x2000U);
+        constexpr std::uint64_t apiThunk = codeA + 0x200U;
+        constexpr std::array<std::uint8_t, 5U> tailJump{
+            0xE9U, 0xFBU, 0x01U, 0x00U, 0x00U // jmp apiThunk
+        };
+        ok &= expect(installCode(memory, codeA, tailJump),
+                     "installs code that tail-jumps to an API thunk");
+        ok &= expect(memory.map(apiThunk, 0x10U,
+                                MemoryPermissions64{true, false, true}),
+                     "maps executable tail-jump API thunk");
+        ok &= expect(memory.map(stackBase, 0x1000U,
+                                MemoryPermissions64{true, true, false}),
+                     "maps stack for tail-jump API thunk");
+        GuestApiDispatcher64 dispatcher;
+        ok &= expect(dispatcher.registerHandler(
+                         apiThunk,
+                         [](CpuState64& state, Memory64&) {
+                             state.registers[registerIndex(Register64::rax)] = 73U;
+                             return true;
+                         }),
+                     "registers tail-jump API handler");
+        CpuState64 state{};
+        state.registers[registerIndex(Register64::rsp)] = stackBase + 0x800U;
+        ok &= expect(memory.write64(stackBase + 0x800U, codeA + tailJump.size()),
+                     "writes the original caller return address");
+        const GuestCodeRegion64 region{codeA, tailJump.size()};
+        const auto result = run64WithApiDispatch(
+            memory, std::span<const GuestCodeRegion64>(&region, 1U),
+            state, dispatcher, codeA + tailJump.size());
+        ok &= expect(result.completed(),
+                     "dispatches a tail-jump API thunk and returns to its caller");
+        ok &= expect(result.state.registers[registerIndex(Register64::rax)] == 73U,
+                     "preserves the tail-jump API result in RAX");
+        ok &= expect(result.state.registers[registerIndex(Register64::rsp)] ==
+                         stackBase + 0x808U,
+                     "consumes the original return address exactly once");
+    }
+
+    {
         Memory64 memory(0x1000U);
         constexpr std::array<std::uint8_t, 5U> jumpOutside{
             0xE9U, 0xFBU, 0x00U, 0x00U, 0x00U
