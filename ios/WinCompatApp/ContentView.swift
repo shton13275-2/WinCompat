@@ -15,6 +15,7 @@ final class RuntimeController: ObservableObject {
     @Published var isCompleted = false
     @Published var guestWindows: [GuestWindowSnapshot] = []
     @Published var guiCommandDiagnostics = "GUI commands: none received"
+    @Published var preflightReport = "EXE未選択"
     @Published var guestCursorStyle = 0
     @Published private(set) var logFileURL: URL?
 
@@ -124,6 +125,7 @@ final class RuntimeController: ObservableObject {
 
             do {
                 let data = try Data(contentsOf: url)
+            preflightReport = inspectExecutable(data)
                 guard !data.isEmpty else {
                     status = "空のDLLは登録できないよ: " + url.lastPathComponent
                     return
@@ -165,6 +167,73 @@ final class RuntimeController: ObservableObject {
         }
 
         status = "DLLを\(importedDLLNames.count)個登録したよ。続けてEXEを選択してね"
+    }
+
+    private func inspectExecutable(_ data: Data) -> String {
+        func u16(_ offset: Int) -> UInt16? {
+            guard offset >= 0, offset + 2 <= data.count else { return nil }
+            return UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+        }
+        func u32(_ offset: Int) -> UInt32? {
+            guard offset >= 0, offset + 4 <= data.count else { return nil }
+            return UInt32(data[offset]) |
+                (UInt32(data[offset + 1]) << 8) |
+                (UInt32(data[offset + 2]) << 16) |
+                (UInt32(data[offset + 3]) << 24)
+        }
+
+        guard data.count >= 64, u16(0) == 0x5A4D,
+              let peOffsetValue = u32(0x3C),
+              peOffsetValue <= UInt32(Int.max) else {
+            return "検査結果: MZヘッダーが見つからないか、ファイルが短すぎるよ"
+        }
+        let peOffset = Int(peOffsetValue)
+        guard peOffset <= data.count - 24,
+              u32(peOffset) == 0x00004550,
+              let machine = u16(peOffset + 4),
+              let sectionCount = u16(peOffset + 6),
+              let optionalSize = u16(peOffset + 20),
+              let optionalMagic = u16(peOffset + 24) else {
+            return "検査結果: PEヘッダーが壊れているか、読み取れないよ"
+        }
+
+        let bitness: String
+        switch optionalMagic {
+        case 0x20B: bitness = "PE32+ / 64bit"
+        case 0x10B: bitness = "PE32 / 32bit"
+        default: bitness = "不明なOptional Header形式"
+        }
+        let machineName = machine == 0x8664 ? "x64" :
+            (machine == 0x14C ? "x86" : String(format: "不明 (0x%04X)", machine))
+        let optionalOffset = peOffset + 24
+        let subsystemOffset = optionalOffset + 68
+        let subsystem = u16(subsystemOffset).map { value -> String in
+            switch value {
+            case 2: return "Windows GUI"
+            case 3: return "Windows CUI"
+            case 1: return "Native"
+            default: return "不明 (\\(value))"
+            }
+        } ?? "読み取り不可"
+        let headerEnd = optionalOffset + Int(optionalSize)
+        guard headerEnd <= data.count else {
+            return "検査結果: Optional Headerのサイズが不正だよ"
+        }
+
+        var lines = [
+            "PE基本検査: ヘッダー正常",
+            "形式: \\(bitness)",
+            "CPU: \\(machineName)",
+            "セクション数: \\(sectionCount)",
+            "サブシステム: \\(subsystem)"
+        ]
+        if machine == 0x8664 && optionalMagic == 0x20B {
+            lines.append("判定: WinCompatのx64対象形式")
+        } else {
+            lines.append("判定: 現在のx64実行対象とは形式が異なるよ")
+        }
+        lines.append("注意: DLL依存関係・命令/APIの対応までは未検査")
+        return lines.joined(separator: "\\n")
     }
 
     func load(url: URL) {
@@ -926,7 +995,7 @@ struct ContentView: View {
                         .textSelection(.enabled)
                 }
 
-                Section("GUI診断") {
+                Section("起動前互換性チェック") {\n                    Text(model.preflightReport)\n                        .font(.system(.footnote, design: .monospaced))\n                        .textSelection(.enabled)\n                }\n\n                Section("GUI診断") {
                     Text(model.guiCommandDiagnostics)
                         .font(.system(.footnote, design: .monospaced))
                         .textSelection(.enabled)
