@@ -472,11 +472,12 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             return failure(state, StopReason64::truncatedInstruction,
                            executed, "Truncated x64 instruction prefix");
         const auto opcode = code[cursor++];
-        if (opcode == 0xABU) {
-            // STOSD/STOSW/STOSQ: store the accumulator at [RDI], optionally
-            // repeating while RCX is non-zero for REP/REPE/REPNE prefixes.
-            const std::size_t width = hasRex && (rex & 0x08U) != 0U
-                ? 8U : (operandSize16 ? 2U : 4U);
+        if (opcode == 0xAAU || opcode == 0xABU) {
+            // STOSB/STOSD/STOSW/STOSQ: store the accumulator at [RDI],
+            // optionally repeating while RCX is non-zero.
+            const std::size_t width = opcode == 0xAAU ? 1U
+                : (hasRex && (rex & 0x08U) != 0U
+                    ? 8U : (operandSize16 ? 2U : 4U));
             const bool repeat = mandatoryPrefix == 0xF2U ||
                                 mandatoryPrefix == 0xF3U;
             const std::uint64_t count = repeat
