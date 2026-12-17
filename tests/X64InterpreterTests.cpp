@@ -985,6 +985,24 @@ int main() {
                      (cmpImm8Result.state.rflags & flags64::zero) != 0U,
                  "83 CMP updates flags without modifying its destination");
 
+    constexpr std::array<std::uint8_t, 6> cmpEaxImm32{
+        0x3DU, 0x9AU, 0x01U, 0x00U, 0x00U, 0x90U // cmp eax, 0x19a
+    };
+    immediateState.registers[registerIndex(Register64::rax)] = 0x19AU;
+    const auto cmpEaxImm32Result = run64(cmpEaxImm32, immediateState);
+    ok &= expect(cmpEaxImm32Result.completed() &&
+                     cmpEaxImm32Result.state.registers[
+                         registerIndex(Register64::rax)] == 0x19AU &&
+                     (cmpEaxImm32Result.state.rflags & flags64::zero) != 0U,
+                 "3D CMP EAX,imm32 updates flags without changing RAX");
+
+    constexpr std::array<std::uint8_t, 4> truncatedCmpEaxImm32{
+        0x3DU, 0x9AU, 0x01U, 0x00U
+    };
+    ok &= expect(run64(truncatedCmpEaxImm32).reason ==
+                     StopReason64::truncatedInstruction,
+                 "detects a truncated 3D CMP accumulator immediate");
+
     constexpr std::array<std::uint8_t, 4> addImmMemory{
         0x83U, 0x03U, 0x01U, 0x90U // add dword ptr [rbx], 1
     };
