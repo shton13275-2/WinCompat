@@ -252,6 +252,22 @@ int main() {
     }
 
     {
+        const auto file = makeRelocatablePE32Plus();
+        Memory64 memory(0x5000U);
+        constexpr std::uint64_t lowerBase = 0x000000013F000000ULL;
+        const PE32PlusLoadOptions options{ lowerBase };
+        const auto loaded = loadPE32Plus(file, memory, options);
+        std::uint64_t relocatedPointer = 0U;
+        ok &= expect(loaded.valid &&
+                         loaded.imageBase == lowerBase &&
+                         loaded.entryPoint == lowerBase + 0x1000U,
+                     "maps a relocatable PE32+ image below its preferred base");
+        ok &= expect(memory.read64(lowerBase + 0x1010U, relocatedPointer) &&
+                         relocatedPointer == lowerBase + 0x1234U,
+                     "applies a negative PE32+ relocation delta correctly");
+    }
+
+    {
         auto file = makeRelocatablePE32Plus();
         writeU16(file, 0x408U, 0x3010U);
         Memory64 memory(0x5000U);
