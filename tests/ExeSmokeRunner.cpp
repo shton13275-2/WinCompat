@@ -7,7 +7,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -17,25 +19,57 @@ constexpr std::uint64_t kInstructionBudget = 10000ULL;
 constexpr std::size_t kMaximumQuanta = 10000U;
 constexpr std::string_view kStagedDllPath = "C:/app/SampleDependency.dll";
 
-bool readExecutable(const std::string& path, std::vector<std::uint8_t>& bytes) {
+bool readBinaryFile(const std::string& path,
+                    std::vector<std::uint8_t>& bytes,
+                    std::string_view description) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        std::cerr << "Could not open EXE: " << path << '\\n';
+        std::cerr << "Could not open " << description << ": " << path << '\n';
         return false;
     }
     bytes.assign(std::istreambuf_iterator<char>(input),
                  std::istreambuf_iterator<char>());
     if (bytes.empty()) {
-        std::cerr << "EXE is empty: " << path << '\\n';
+        std::cerr << description << " is empty: " << path << '\n';
         return false;
     }
+    return true;
+}
+
+bool stageDependency(wincompat::runtime::VirtualFileSystem& fileSystem,
+                     const std::string& path) {
+    std::vector<std::uint8_t> bytes;
+    if (!readBinaryFile(path, bytes, "dependency DLL")) {
+        return false;
+    }
+
+    std::uint32_t handle = 0U;
+    std::uint32_t error = 0U;
+    if (!fileSystem.createFile(
+            kStagedDllPath, wincompat::runtime::kGenericWrite, 0U,
+            wincompat::runtime::kCreateAlways, handle, error)) {
+        std::cerr << "Could not stage dependency DLL (error " << error << ")\n";
+        return false;
+    }
+
+    std::uint32_t bytesWritten = 0U;
+    const bool written = fileSystem.writeFile(
+        handle, std::span<const std::uint8_t>(bytes), bytesWritten, error);
+    const bool closed = fileSystem.closeHandle(handle, error);
+    if (!written || !closed || bytesWritten != bytes.size()) {
+        std::cerr << "Could not fully stage dependency DLL (error "
+                  << error << ")\n";
+        return false;
+    }
+    std::cout << "Staged dependency DLL: " << kStagedDllPath << '\n';
     return true;
 }
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 4) {
-        std::cerr << "Usage: wincompat_exe_smoke_runner <exe-path> [expected-exit-code]\n";
+    if (argc < 2 || argc > 5) {
+        std::cerr << "Usage: wincompat_exe_smoke_runner <exe-path> "
+                     "[expected-exit-code] [--close-gui | --dll <dll-path>]\n";
         return 2;
     }
 
@@ -44,35 +78,46 @@ int main(int argc, char** argv) {
         try {
             expectedExitCode = std::stoull(argv[2], nullptr, 0);
         } catch (...) {
-            std::cerr << "Invalid expected exit code: " << argv[2] << '\\n';
+            std::cerr << "Invalid expected exit code: " << argv[2] << '\n';
             return 2;
         }
     }
 
-    const bool closeGui = argc == 4 && std::string(argv[3]) == "--close-gui";
-    if (argc == 4 && !closeGui) {
-        std::cerr << "Unknown runner option: " << argv[3] << '\n';
-        return 2;
+    bool closeGui = false;
+    std::string dependencyDllPath;
+    if (argc >= 4) {
+        const std::string option(argv[3]);
+        if (option == "--close-gui" && argc == 4) {
+            closeGui = true;
+        } else if (option == "--dll" && argc == 5) {
+            dependencyDllPath = argv[4];
+        } else {
+            std::cerr << "Invalid runner option: " << option << '\n';
+            return 2;
+        }
     }
 
     std::vector<std::uint8_t> executable;
-    if (!readExecutable(argv[1], executable)) return 2;
+    if (!readBinaryFile(argv[1], executable, "EXE")) {
+        return 2;
+    }
 
     wincompat::cpu::Memory64 memory(kMemoryCapacity);
     wincompat::runtime::VirtualFileSystem fileSystem;
-    if (!dependencyDllPath.empty() && !stageDependency(fileSystem, dependencyDllPath)) {
+    if (!dependencyDllPath.empty() &&
+        !stageDependency(fileSystem, dependencyDllPath)) {
         return 1;
     }
     wincompat::runtime::GuestProcessRuntime64 runtime(memory, fileSystem);
 
     if (!runtime.initialize()) {
-        std::cerr << "Runtime initialization failed: " << runtime.error() << '\\n';
+        std::cerr << "Runtime initialization failed: " << runtime.error() << '\n';
         return 1;
     }
 
     const auto loaded = runtime.loadProcess(executable, "C:/app/smoke.exe");
     if (!loaded.success) {
-        std::cerr << "EXE load failed: " << loaded.error << '\\n';
+        std::cerr << "EXE load failed: " << loaded.error << '\n';
         static_cast<void>(runtime.shutdown());
         return 1;
     }
@@ -102,13 +147,16 @@ int main(int argc, char** argv) {
             }
         }
         if (!step.error.empty() ||
-            step.primary.state == wincompat::runtime::GuestProcessExecutionState64::failed) {
+            step.primary.state ==
+                wincompat::runtime::GuestProcessExecutionState64::failed) {
             std::cerr << "EXE execution failed: "
-                      << (step.error.empty() ? step.primary.error : step.error) << '\\n';
+                      << (step.error.empty() ? step.primary.error : step.error)
+                      << '\n';
             static_cast<void>(runtime.shutdown());
             return 1;
         }
-        if (runtime.state() == wincompat::runtime::GuestProcessRuntimeState64::completed) {
+        if (runtime.state() ==
+            wincompat::runtime::GuestProcessRuntimeState64::completed) {
             completed = true;
             actualExitCode = step.primary.exitCode;
             break;
@@ -130,12 +178,12 @@ int main(int argc, char** argv) {
 
     const auto shutdown = runtime.shutdown();
     if (!shutdown.success) {
-        std::cerr << "Runtime shutdown failed: " << shutdown.error << '\\n';
+        std::cerr << "Runtime shutdown failed: " << shutdown.error << '\n';
         return 1;
     }
 
     std::cout << "EXE completed; exit code=0x" << std::hex << actualExitCode
-              << ", expected=0x" << expectedExitCode << std::dec << '\\n';
+              << ", expected=0x" << expectedExitCode << std::dec << '\n';
     if (actualExitCode != expectedExitCode) {
         std::cerr << "Unexpected EXE exit code\n";
         return 1;
