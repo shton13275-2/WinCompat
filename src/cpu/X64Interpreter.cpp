@@ -1072,9 +1072,10 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 (((rex & 0x01U) != 0U) ? 8U : 0U);
             state.registers[reg] = readU64(code, cursor);
             state.rip = codeBase + static_cast<std::uint64_t>(cursor + 8U);
-        } else if (opcode == 0x05U || opcode == 0x2DU) {
-            // ADD/SUB accumulator, immediate. In 64-bit mode the default
-            // operand width is still 32 bits; only REX.W selects 64 bits.
+        } else if (opcode == 0x05U || opcode == 0x0DU ||
+                   opcode == 0x25U || opcode == 0x2DU ||
+                   opcode == 0x35U || opcode == 0x3DU) {
+            // Accumulator immediate arithmetic/logical operations.
             const std::size_t width =
                 hasRex && (rex & 0x08U) != 0U ? 8U
                 : (operandSize16 ? 2U : 4U);
@@ -1093,19 +1094,31 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             const auto accumulator = registerIndex(Register64::rax);
             const auto left = state.registers[accumulator] & widthMask(width);
             const auto right = immediate & widthMask(width);
-            const auto result = opcode == 0x05U
-                ? (left + right) & widthMask(width)
-                : (left - right) & widthMask(width);
-            if (width == 2U) {
-                state.registers[accumulator] =
-                    (state.registers[accumulator] & ~0xFFFFULL) | result;
-            } else {
-                writeGprWidth(state, accumulator, result, true);
-            }
-            if (opcode == 0x05U)
-                updateWidthAddFlags(state, left, right, result, width);
-            else
+            std::uint64_t result = 0U;
+            if (opcode == 0x05U) {
+                result = (left + right) & widthMask(width);
+                updateWidthAddFlags(state, left, right, left + right, width);
+            } else if (opcode == 0x0DU) {
+                result = left | right;
+                updateWidthLogicFlags(state, result, width);
+            } else if (opcode == 0x25U) {
+                result = left & right;
+                updateWidthLogicFlags(state, result, width);
+            } else if (opcode == 0x2DU || opcode == 0x3DU) {
+                result = (left - right) & widthMask(width);
                 updateWidthSubFlags(state, left, right, result, width);
+            } else {
+                result = left ^ right;
+                updateWidthLogicFlags(state, result, width);
+            }
+            if (opcode != 0x3DU) {
+                if (width == 2U) {
+                    state.registers[accumulator] =
+                        (state.registers[accumulator] & ~0xFFFFULL) | result;
+                } else {
+                    writeGprWidth(state, accumulator, result, true);
+                }
+            }
             state.rip = codeBase +
                 static_cast<std::uint64_t>(cursor + immediateWidth);
         } else if (opcode == 0x3DU) {
