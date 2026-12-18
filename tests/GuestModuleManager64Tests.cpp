@@ -120,6 +120,30 @@ std::vector<std::uint8_t> makeDllWithImport(
     return bytes;
 }
 
+std::vector<std::uint8_t> makeDllWithTwoMissingImports(
+    const std::string& firstDependency,
+    const std::string& secondDependency) {
+    auto bytes = makeDllWithImport(firstDependency);
+    // Extend the import directory with a second descriptor and its
+    // null-terminated lookup/address tables inside the existing .rdata.
+    u32(bytes, kOptional + 124U, 60U);
+    u32(bytes, 0x614U, 0x22A0U); // OriginalFirstThunk
+    u32(bytes, 0x620U, 0x2290U); // Name
+    u32(bytes, 0x624U, 0x22B0U); // FirstThunk
+    for (std::size_t i = 0U; i < secondDependency.size(); ++i) {
+        bytes[0x690U + i] =
+            static_cast<std::uint8_t>(secondDependency[i]);
+    }
+    u64(bytes, 0x6A0U, 0x22C0U);
+    u64(bytes, 0x6A8U, 0U);
+    u16(bytes, 0x6C0U, 0U);
+    const std::string symbol = "SampleData";
+    for (std::size_t i = 0U; i < symbol.size(); ++i) {
+        bytes[0x6C2U + i] = static_cast<std::uint8_t>(symbol[i]);
+    }
+    return bytes;
+}
+
 std::vector<std::uint8_t> makeForwarderDll(
     const std::string& forwarder = "target.SampleData") {
     auto bytes = makeDll();
@@ -193,6 +217,28 @@ int main() {
     }
     ok &= expect(handle == kBase && manager.loadedModuleCount() == 1U,
                  "returns the mapped 64-bit image base and tracks the module");
+    {
+        cpu::Memory64 diagnosticMemory(0x10000U);
+        runtime::VirtualFileSystem diagnosticFs(1024U * 1024U);
+        runtime::ApiRegistry diagnosticRegistry;
+        runtime::GuestModuleManager64 diagnosticManager(
+            diagnosticMemory, diagnosticFs, diagnosticRegistry);
+        const auto imageBytes = makeDllWithTwoMissingImports(
+            "COMCTL32.dll", "OLE32.dll");
+        const auto image = pe::loadPE32Plus(imageBytes, diagnosticMemory);
+        std::string diagnosticError;
+        const bool dependenciesLoaded = image.valid &&
+            diagnosticManager.loadDependenciesForImage(
+                "C:/7zip/7zFM.exe", imageBytes, image, diagnosticError);
+        ok &= expect(!dependenciesLoaded &&
+                         diagnosticError.find("COMCTL32.dll") != std::string::npos &&
+                         diagnosticError.find("OLE32.dll") != std::string::npos &&
+                         diagnosticError.find("Could not locate PE32+ dependencies:") !=
+                             std::string::npos &&
+                         diagnosticManager.loadedModuleCount() == 0U,
+                     "reports every missing PE32+ dependency before loading any of them");
+    }
+
     {
         cpu::Memory64 forwardMemory(0x20000U);
         runtime::VirtualFileSystem forwardFs(1024U * 1024U);
