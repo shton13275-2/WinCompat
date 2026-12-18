@@ -1,4 +1,5 @@
-// A CRT-free PE32+ EXE that imports one function from SampleDependency.dll.
+// A CRT-free PE32+ EXE that imports SampleAdd from SampleDependency.dll.
+// SampleDependency.dll itself imports BaseAdd from BaseDependency.dll.
 extern "C" __declspec(dllimport) int SampleAdd(int left, int right);
 
 // Expected process exit code: 0x5744002A.
