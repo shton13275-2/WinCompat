@@ -130,6 +130,11 @@ int main() {
         cpu::registerIndex(cpu::Register64::rax)];
     ok &= expect(imageListCreated.first.success && imageList != 0U,
                  "ImageList_Create creates a bounded guest image-list handle");
+    const auto initialImageCount = invoke(imageListCountIndex, {imageList, 0U, 0U, 0U});
+    ok &= expect(initialImageCount.first.success &&
+                     initialImageCount.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "ImageList_Create reserves initial capacity without creating images");
     const auto imageAdded = invoke(imageListAddMaskedIndex, {imageList, 0x2200U, 0U, 0U});
     ok &= expect(imageAdded.first.success &&
                      imageAdded.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 0U,
