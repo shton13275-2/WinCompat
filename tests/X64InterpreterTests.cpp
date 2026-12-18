@@ -154,7 +154,8 @@ int main() {
             0x48U, 0xF7U, 0xC0U, 0x00U, 0x00U, 0x00U, 0x80U
         }; // test rax, 0x80000000 (imm32 sign-extended)
         CpuState64 testState{};
-        testState.registers[registerIndex(Register64::rax)] = 0x80000000ULL;
+        testState.registers[registerIndex(Register64::rax)] =
+            0xFFFFFFFF80000000ULL;
         testState.rflags |= flags64::carry | flags64::overflow;
         const auto testResult = run64(testRaxImmediate, testState);
         ok &= expect(testResult.completed() &&
