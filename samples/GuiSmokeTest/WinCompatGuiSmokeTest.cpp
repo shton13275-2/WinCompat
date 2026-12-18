@@ -122,16 +122,18 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     case WM_CHAR:
-        if (g_inputFocused) {
-            if (wParam == 8U) {
-                if (g_inputLength > 0U) g_input[--g_inputLength] = L'\0';
-            } else if (wParam >= 32U && wParam <= 0xffffU &&
-                       g_inputLength + 1U < sizeof(g_input) / sizeof(g_input[0])) {
-                g_input[g_inputLength++] = static_cast<wchar_t>(wParam);
-                g_input[g_inputLength] = L'\0';
-            }
-            InvalidateRect(window, nullptr, FALSE);
+        // This sample draws its input box itself and has no native EDIT child.
+        // The iOS keyboard proxy therefore delivers WM_CHAR to the parent window;
+        // accept it as the active manual-input target even if pointer focus was missed.
+        g_inputFocused = true;
+        if (wParam == 8U) {
+            if (g_inputLength > 0U) g_input[--g_inputLength] = L'\\0';
+        } else if (wParam >= 32U && wParam <= 0xffffU &&
+                   g_inputLength + 1U < sizeof(g_input) / sizeof(g_input[0])) {
+            g_input[g_inputLength++] = static_cast<wchar_t>(wParam);
+            g_input[g_inputLength] = L'\\0';
         }
+        InvalidateRect(window, nullptr, FALSE);
         return 0;
     case WM_RBUTTONDOWN:
         ++g_rightClicks;
