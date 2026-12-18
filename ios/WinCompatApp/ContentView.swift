@@ -31,6 +31,7 @@ final class RuntimeController: ObservableObject {
     @Published var isCompleted = false
     @Published var guestWindows: [GuestWindowSnapshot] = []
     @Published var guiCommandDiagnostics = "GUI commands: none received"
+    @Published var guestInputDiagnostics = "Guest input: waiting"
     @Published var preflightReport = "EXE未選択"
     @Published var memoryStatsReport = "ランタイム未初期化"
     @Published private(set) var appLibraryEntries: [AppLibraryEntry] = []
@@ -731,6 +732,19 @@ final class RuntimeController: ObservableObject {
         }
     }
 
+    func recordGuestInputFocusRequest(windowID: UInt64, requested: Bool) {
+        let matchingControls = guestWindows.flatMap { window in
+            window.editControls
+                .filter { $0.id == windowID }
+                .map { control in
+                    "parent=\(window.id), visible=\(window.isVisible && control.isVisible), editable=\(control.isEditable)"
+                }
+        }
+        let matchText = matchingControls.isEmpty ? "no matching EDIT control" : matchingControls.joined(separator: "; ")
+        guestInputDiagnostics = "tap target=\(windowID), focusRequested=\(requested), \(matchText)"
+        log("Guest input focus: " + guestInputDiagnostics)
+    }
+
     func isTextInputControl(_ windowID: UInt64) -> Bool {
         guestWindows.contains { window in
             window.isVisible && window.editControls.contains { control in
@@ -1035,6 +1049,9 @@ struct ContentView: View {
                     GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
                         let shouldFocusGuestTextInput =
                             type == 4 && model.isTextInputControl(id)
+                        model.recordGuestInputFocusRequest(
+                            windowID: id, requested: shouldFocusGuestTextInput
+                        )
                         model.postGUIInput(type: type, windowID: id, x: x, y: y)
 
                         // UIKit gesture callbacks can arrive during SwiftUI's
@@ -1054,6 +1071,8 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(model.status)
                             Text(model.guiCommandDiagnostics)
+                                .font(.system(size: 10, design: .monospaced))
+                            Text(model.guestInputDiagnostics)
                                 .font(.system(size: 10, design: .monospaced))
                             Text("タップでクリック、1本指ドラッグでマウス移動、2本指操作でスクロール")
                                 .font(.caption2)
