@@ -125,7 +125,7 @@ int main() {
                  "treats ENDBR64 as a no-op landing-pad marker");
 
     constexpr std::array<std::uint8_t, 4> bitTestRaxRcx{
-        0x48U, 0x0FU, 0xA3U, 0xC1U // bt rcx, rax
+        0x48U, 0x0FU, 0xA3U, 0xC8U // bt rax, rcx
     };
     CpuState64 bitTestState{};
     bitTestState.registers[registerIndex(Register64::rax)] = 1ULL << 5U;
