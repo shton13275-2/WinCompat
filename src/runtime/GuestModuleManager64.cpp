@@ -26,6 +26,36 @@ std::string parentDirectory(std::string_view path) {
         std::string(path.substr(0U, slash + 1U));
 }
 
+std::string describeUnresolvedImports(
+    const std::vector<UnresolvedImport64>& unresolved) {
+    std::string result = "Unresolved imports: ";
+    constexpr std::size_t maximumDetails = 12U;
+    const auto count = std::min(unresolved.size(), maximumDetails);
+    for (std::size_t index = 0U; index < count; ++index) {
+        if (index != 0U) result += ", ";
+        const auto& item = unresolved[index];
+        result += item.module;
+        result += "!";
+        if (item.symbol.byOrdinal) {
+            result += "#";
+            result += std::to_string(item.symbol.ordinal);
+        } else {
+            result += item.symbol.name;
+        }
+        if (item.reason == ApiLookupStatus::moduleNotRegistered) {
+            result += " (module unavailable)";
+        } else {
+            result += " (function unavailable)";
+        }
+    }
+    if (unresolved.size() > maximumDetails) {
+        result += ", and ";
+        result += std::to_string(unresolved.size() - maximumDetails);
+        result += " more";
+    }
+    return result;
+}
+
 bool toUtf16(std::string_view input, std::u16string& output) {
     output.clear();
     for (std::size_t i = 0U; i < input.size();) {
@@ -430,7 +460,7 @@ bool GuestModuleManager64::loadLibraryInternal(
     if (!bind.valid) {
         error = bind.error;
         if (!bind.unresolved.empty()) {
-            error += ": unresolved imports remain";
+            error += ": " + describeUnresolvedImports(bind.unresolved);
         }
         return false;
     }
@@ -623,7 +653,7 @@ bool GuestModuleManager64::loadDependenciesForImage(
     if (!binding.valid) {
         error = binding.error;
         if (!binding.unresolved.empty()) {
-            error += ": unresolved imports remain";
+            error += ": " + describeUnresolvedImports(binding.unresolved);
         }
         rollbackTransaction(transaction);
         return false;
