@@ -28,6 +28,7 @@ constexpr std::uint64_t kHwndTag = 0x5743000000000000ULL;
 constexpr std::uint64_t kHdcTag = 0x4443000000000000ULL;
 constexpr std::uint64_t kBrushTag = 0x4243000000000000ULL;
 constexpr std::uint64_t kCursorTag = 0x4355000000000000ULL;
+constexpr std::uint64_t kImageListTag = 0x494c000000000000ULL;
 constexpr std::uint64_t kArrowCursor = kCursorTag | 1U;
 constexpr std::uint64_t kHandCursor = kCursorTag | 2U;
 constexpr std::uint64_t kHwndIdMask = 0x0000ffffffffffffULL;
@@ -409,9 +410,12 @@ public:
     std::map<std::uint64_t, Window> windows;
     std::map<std::uint64_t, std::uint32_t> textColors;
     std::map<std::uint64_t, std::uint32_t> brushes;
+    struct ImageList { std::uint32_t width{0U}; std::uint32_t height{0U}; std::uint32_t count{0U}; };
+    std::map<std::uint64_t, ImageList> imageLists;
     Win32GuiMessageQueue64 messages;
     std::uint64_t nextId{1U};
     std::uint64_t nextBrushId{1U};
+    std::uint64_t nextImageListId{1U};
     std::uint64_t activeWindowId{0U};
     std::uint64_t focusedEditControlId{0U};
 };
@@ -691,7 +695,8 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW",
-        "InitCommonControlsEx"
+        "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
+        "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon"
     };
     const auto moduleForIndex = [](std::size_t index) -> const char* {
         if (index < kUser32GuiWin32Api64Count ||
@@ -1717,6 +1722,120 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 return true;
             }
             ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto width = static_cast<std::int32_t>(arg(cpu, Register64::rcx));
+            const auto height = static_cast<std::int32_t>(arg(cpu, Register64::rdx));
+            const auto initial = static_cast<std::int32_t>(arg(cpu, Register64::r9));
+            std::uint64_t growValue = 0U;
+            if (width <= 0 || height <= 0 || width > 256 || height > 256 ||
+                initial < 0 || initial > 4096 ||
+                !stackArg(cpu, guest, 0x28U, growValue) ||
+                state->nextImageListId > kHwndIdMask) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto id = state->nextImageListId++;
+            try {
+                state->imageLists.emplace(id, GuiWindowState::ImageList{
+                    static_cast<std::uint32_t>(width),
+                    static_cast<std::uint32_t>(height),
+                    static_cast<std::uint32_t>(initial)});
+            } catch (...) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, kImageListTag | id);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            if ((handle & 0xffff000000000000ULL) != kImageListTag ||
+                state->imageLists.erase(handle & kHwndIdMask) == 0U) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            if ((handle & 0xffff000000000000ULL) != kImageListTag) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0xffffffffU);
+                return true;
+            }
+            const auto found = state->imageLists.find(handle & kHwndIdMask);
+            if (found == state->imageLists.end()) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, 0xffffffffU);
+                return true;
+            }
+            ret(cpu, found->second.count);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto bitmap = arg(cpu, Register64::rdx);
+            if ((handle & 0xffff000000000000ULL) != kImageListTag ||
+                bitmap == 0U) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, -1LL);
+                return true;
+            }
+            const auto found = state->imageLists.find(handle & kHwndIdMask);
+            if (found == state->imageLists.end()) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, -1LL);
+                return true;
+            }
+            if (found->second.count >= 4096U) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, -1LL);
+                return true;
+            }
+            const auto index = found->second.count++;
+            ret(cpu, index);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto requestedIndex = static_cast<std::int32_t>(
+                arg(cpu, Register64::rdx));
+            const auto icon = arg(cpu, Register64::r8);
+            if ((handle & 0xffff000000000000ULL) != kImageListTag ||
+                icon == 0U) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, -1LL);
+                return true;
+            }
+            const auto found = state->imageLists.find(handle & kHwndIdMask);
+            if (found == state->imageLists.end()) {
+                environment.setLastError(kErrorInvalidHandle);
+                ret(cpu, -1LL);
+                return true;
+            }
+            std::uint32_t index = 0U;
+            if (requestedIndex == -1) {
+                if (found->second.count >= 4096U) {
+                    environment.setLastError(kErrorNoAccess);
+                    ret(cpu, -1LL);
+                    return true;
+                }
+                index = found->second.count++;
+            } else if (requestedIndex < 0 ||
+                       static_cast<std::uint32_t>(requestedIndex) >= found->second.count) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, -1LL);
+                return true;
+            } else {
+                index = static_cast<std::uint32_t>(requestedIndex);
+            }
+            ret(cpu, index);
             return true;
         }
     }};
