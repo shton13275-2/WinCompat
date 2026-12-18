@@ -367,8 +367,28 @@ final class RuntimeController: ObservableObject {
             }
 
             if let importOffset = fileOffset(forRVA: importRVA) {
-                var importedNames: [String] = []
+                func u64(_ offset: Int) -> UInt64? {
+                    guard offset >= 0, offset <= data.count - 8 else { return nil }
+                    return UInt64(u32(offset) ?? 0) |
+                        (UInt64(u32(offset + 4) ?? 0) << 32)
+                }
+                func readCString(at offset: Int, maximum: Int) -> String? {
+                    guard offset >= 0, offset < data.count else { return nil }
+                    var bytes: [UInt8] = []
+                    for index in 0..<maximum {
+                        let position = offset + index
+                        guard position < data.count else { break }
+                        let byte = data[position]
+                        if byte == 0 { break }
+                        bytes.append(byte)
+                    }
+                    guard !bytes.isEmpty else { return nil }
+                    return String(bytes: bytes, encoding: .ascii)
+                }
+
+                var importedModules: [(name: String, symbols: [String])] = []
                 var foundTerminator = false
+                var totalSymbols = 0
                 for descriptorIndex in 0..<64 {
                     let descriptor = importOffset + descriptorIndex * 20
                     guard descriptor <= data.count - 20,
@@ -379,22 +399,50 @@ final class RuntimeController: ObservableObject {
                         foundTerminator = true
                         break
                     }
-                    guard let nameOffset = fileOffset(forRVA: nameRVA) else { continue }
-                    var nameBytes: [UInt8] = []
-                    for byteIndex in 0..<260 {
-                        let position = nameOffset + byteIndex
-                        guard position < data.count else { break }
-                        let byte = data[position]
-                        if byte == 0 { break }
-                        nameBytes.append(byte)
+                    guard let nameOffset = fileOffset(forRVA: nameRVA),
+                          let moduleName = readCString(at: nameOffset, maximum: 260) else {
+                        continue
                     }
-                    if !nameBytes.isEmpty,
-                       let name = String(bytes: nameBytes, encoding: .ascii) {
-                        importedNames.append(name)
+
+                    var symbols: [String] = []
+                    let thunkRVA = originalThunk != 0 ? originalThunk : firstThunk
+                    if let thunkOffset = fileOffset(forRVA: thunkRVA) {
+                        for thunkIndex in 0..<512 {
+                            let entryOffset = thunkOffset + thunkIndex * 8
+                            guard let thunk = u64(entryOffset), thunk != 0 else { break }
+                            let ordinalFlag: UInt64 = 0x8000000000000000
+                            if (thunk & ordinalFlag) != 0 {
+                                symbols.append("ordinal #\(thunk & 0xFFFF)")
+                            } else if thunk <= UInt64(UInt32.max),
+                                      let symbolOffset = fileOffset(forRVA: UInt32(thunk)),
+                                      let symbolName = readCString(at: symbolOffset + 2, maximum: 256) {
+                                symbols.append(symbolName)
+                            } else {
+                                symbols.append("(関数名を読み取れない)")
+                            }
+                            totalSymbols += 1
+                            if totalSymbols >= 256 { break }
+                        }
                     }
+                    importedModules.append((moduleName, symbols))
+                    if totalSymbols >= 256 { break }
                 }
-                if !importedNames.isEmpty {
-                    lines.append("インポートDLL: \(importedNames.joined(separator: ", "))")
+
+                if !importedModules.isEmpty {
+                    lines.append("インポートDLL: \(importedModules.map(\\.name).joined(separator: ", "))")
+                    lines.append("インポート関数:")
+                    for module in importedModules {
+                        let preview = module.symbols.prefix(12)
+                        if preview.isEmpty {
+                            lines.append("  \(module.name): 関数一覧を読み取れない")
+                        } else {
+                            lines.append("  \(module.name): \(preview.joined(separator: ", "))" +
+                                (module.symbols.count > preview.count ? " ほか\(module.symbols.count - preview.count)件" : ""))
+                        }
+                    }
+                    if totalSymbols >= 256 {
+                        lines.append("  ※安全のため256件で表示を打ち切ったよ")
+                    }
                 } else if foundTerminator {
                     lines.append("インポートDLL: なし")
                 } else {
@@ -406,7 +454,7 @@ final class RuntimeController: ObservableObject {
         } else {
             lines.append("インポートDLL: なし、またはディレクトリ情報なし")
         }
-        lines.append("注意: DLL内の関数/APIやCPU命令の対応までは未検査")
+        lines.append("注意: 関数名は表示のみ。API実装の有無・CPU命令の対応は実行時に確認")
         return lines.joined(separator: "\n")
     }
 
