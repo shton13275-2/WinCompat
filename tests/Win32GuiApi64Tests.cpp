@@ -59,6 +59,43 @@ int main() {
         &executionContext);
     ok &= expect(installed.success && installed.apiCount == runtime::kGuiWin32Api64Count,
                  "registers the bounded user32 GUI API surface");
+    ok &= expect(registry.hasModule("comctl32.dll"),
+                 "registers the built-in COMCTL32 module namespace");
+    ok &= expect(write32(memory, 0x1700U, 8U) &&
+                     write32(memory, 0x1704U, 0x00000100U),
+                 "writes a valid INITCOMMONCONTROLSEX structure");
+    const auto commonControls = [&]() {
+        cpu::CpuState64 state{};
+        state.registers[cpu::registerIndex(cpu::Register64::rsp)] = kStack;
+        state.registers[cpu::registerIndex(cpu::Register64::rcx)] = 0x1700U;
+        static_cast<void>(memory.write64(kStack, kReturnAddress));
+        const auto dispatched = dispatcher.dispatch(
+            kThunkBase + (runtime::kGuiWin32Api64Count - 1U) * 16U,
+            state, memory);
+        return std::pair<runtime::ApiDispatchResult64, cpu::CpuState64>{
+            dispatched, state};
+    }();
+    ok &= expect(commonControls.first.success &&
+                     commonControls.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "InitCommonControlsEx accepts a valid initialization structure");
+    ok &= expect(write32(memory, 0x1704U, 0U),
+                 "writes invalid zero common-control flags");
+    const auto invalidCommonControls = [&]() {
+        cpu::CpuState64 state{};
+        state.registers[cpu::registerIndex(cpu::Register64::rsp)] = kStack;
+        state.registers[cpu::registerIndex(cpu::Register64::rcx)] = 0x1700U;
+        static_cast<void>(memory.write64(kStack, kReturnAddress));
+        const auto dispatched = dispatcher.dispatch(
+            kThunkBase + (runtime::kGuiWin32Api64Count - 1U) * 16U,
+            state, memory);
+        return std::pair<runtime::ApiDispatchResult64, cpu::CpuState64>{
+            dispatched, state};
+    }();
+    ok &= expect(invalidCommonControls.first.success &&
+                     invalidCommonControls.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "InitCommonControlsEx rejects zero initialization flags");
 
     const auto invoke = [&](std::size_t index,
                             std::array<std::uint64_t, 4U> arguments,
