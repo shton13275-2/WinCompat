@@ -690,14 +690,25 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "PostMessageW", "UpdateWindow", "GetDC", "ReleaseDC",
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
-        "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW"
+        "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW",
+        "InitCommonControlsEx"
+    };
+    const auto moduleForIndex = [](std::size_t index) -> const char* {
+        if (index < kUser32GuiWin32Api64Count ||
+            (index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count &&
+             index < kGuiWin32Api64Count - kComctl32GuiWin32Api64Count)) {
+            return "user32.dll";
+        }
+        if (index < kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count) {
+            return "gdi32.dll";
+        }
+        return "comctl32.dll";
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
         symbol.name = names[index];
         const auto address = thunkBase + index * kStride;
-        const auto moduleName = (index < kUser32GuiWin32Api64Count || index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count)
-            ? "user32.dll" : "gdi32.dll";
+        const auto moduleName = moduleForIndex(index);
         if (dispatcher.hasHandler(address) ||
             registry.resolve(moduleName, symbol).status == ApiLookupStatus::found) {
             result.error = "A GUI API name or thunk is already registered";
@@ -1690,11 +1701,29 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             ret(cpu, copied);
             return true;
+        },
+        [&environment](CpuState64& cpu, Memory64& guest) {
+            // INITCOMMONCONTROLSEX contains dwSize and dwICC.
+            // This accepts the initialization request only; concrete common
+            // control creation APIs are still resolved independently.
+            const auto structure = arg(cpu, Register64::rcx);
+            std::uint32_t size = 0U;
+            std::uint32_t flags = 0U;
+            if (structure == 0U || !read32(guest, structure, size) ||
+                size < 8U || !read32(guest, structure + 4U, flags) ||
+                flags == 0U) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, 1U);
+            return true;
         }
     }};
 
     const bool hadUser32 = registry.hasModule("user32.dll");
     const bool hadGdi32 = registry.hasModule("gdi32.dll");
+    const bool hadComctl32 = registry.hasModule("comctl32.dll");
     std::array<bool, kGuiWin32Api64Count> dispatcherAdded{};
     std::array<bool, kGuiWin32Api64Count> registryAdded{};
     const auto rollback = [&]() {
@@ -1704,8 +1733,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 static_cast<void>(dispatcher.unregisterHandler(address));
             }
             if (registryAdded[index]) {
-                const auto moduleName = (index < kUser32GuiWin32Api64Count || index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count)
-                    ? "user32.dll" : "gdi32.dll";
+                const auto moduleName = moduleForIndex(index);
                 static_cast<void>(registry.unregisterFunction(
                     moduleName, names[index], address));
             }
@@ -1715,6 +1743,9 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         }
         if (!hadGdi32) {
             static_cast<void>(registry.unregisterModuleIfEmpty("gdi32.dll"));
+        }
+        if (!hadComctl32) {
+            static_cast<void>(registry.unregisterModuleIfEmpty("comctl32.dll"));
         }
         thunkMapping.active = false;
         static_cast<void>(memory.unmap(
@@ -1727,8 +1758,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ? dispatcher.registerRetryHandler(address, getMessage)
                 : dispatcher.registerHandler(address, handlers[index]);
             if (!dispatcherAdded[index]) throw 0;
-            const auto moduleName = (index < kUser32GuiWin32Api64Count || index >= kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count)
-                ? "user32.dll" : "gdi32.dll";
+            const auto moduleName = moduleForIndex(index);
             registryAdded[index] = registry.registerFunction(
                 moduleName, names[index], address);
             if (!registryAdded[index]) throw 0;
