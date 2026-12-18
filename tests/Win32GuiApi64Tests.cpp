@@ -117,6 +117,34 @@ int main() {
             dispatched, state};
     };
 
+    constexpr std::size_t imageListCreateIndex = runtime::kGuiWin32Api64Count - 5U;
+    constexpr std::size_t imageListDestroyIndex = runtime::kGuiWin32Api64Count - 4U;
+    constexpr std::size_t imageListCountIndex = runtime::kGuiWin32Api64Count - 3U;
+    constexpr std::size_t imageListAddMaskedIndex = runtime::kGuiWin32Api64Count - 2U;
+    constexpr std::size_t imageListReplaceIconIndex = runtime::kGuiWin32Api64Count - 1U;
+    const auto imageListCreated = invoke(imageListCreateIndex, {16U, 16U, 0x21U, 0U},
+                                         {4U});
+    const auto imageList = imageListCreated.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(imageListCreated.first.success && imageList != 0U,
+                 "ImageList_Create creates a bounded guest image-list handle");
+    const auto imageAdded = invoke(imageListAddMaskedIndex, {imageList, 0x2200U, 0U, 0U});
+    ok &= expect(imageAdded.first.success &&
+                     imageAdded.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "ImageList_AddMasked appends an image slot");
+    const auto imageReplaced = invoke(imageListReplaceIconIndex, {imageList, 0xffffffffffffffffULL, 0x2300U, 0U});
+    ok &= expect(imageReplaced.first.success &&
+                     imageReplaced.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "ImageList_ReplaceIcon appends when index is -1");
+    const auto imageCount = invoke(imageListCountIndex, {imageList, 0U, 0U, 0U});
+    ok &= expect(imageCount.first.success &&
+                     imageCount.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 2U,
+                 "ImageList_GetImageCount reports the current image-slot count");
+    const auto imageListDestroyed = invoke(imageListDestroyIndex, {imageList, 0U, 0U, 0U});
+    ok &= expect(imageListDestroyed.first.success &&
+                     imageListDestroyed.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "ImageList_Destroy releases the image-list handle");
+
     constexpr std::uint64_t className = 0x1200U;
     constexpr std::uint64_t title = 0x1300U;
     constexpr std::uint64_t updatedTitle = 0x1400U;
