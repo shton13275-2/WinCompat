@@ -355,6 +355,10 @@ int main() {
                          "C:/binding-rollback/root.dll", bindingRollbackHandle,
                          bindingRollbackError),
                      "fails loading when a mapped dependency lacks the requested import");
+        ok &= expect(bindingRollbackError.find(
+                         "child.dll!MissingData (function unavailable)") !=
+                         std::string::npos,
+                     "reports the exact DLL and missing imported function");
         ok &= expect(bindingRollbackManager.loadedModuleCount() == 0U &&
                          bindingRollbackRegistry.moduleCount() == 0U &&
                          !bindingRollbackMemory.canRead(kBase + 0x1000U, 1U) &&
