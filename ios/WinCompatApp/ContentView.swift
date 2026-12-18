@@ -558,6 +558,7 @@ final class RuntimeController: ObservableObject {
                 if message.contains("Unresolved imports:") {
                     diagnosis = "起動判定: インポート関数が未解決"
                 } else if message.contains("Could not locate PE32+ dependency:") ||
+                            message.contains("Could not locate PE32+ dependencies:") ||
                             message.contains("Could not locate forwarded-export target DLL:") {
                     diagnosis = "起動判定: 必要なDLLが見つからない"
                 } else {
