@@ -15,6 +15,7 @@ constexpr std::uint64_t kDefaultExpectedExitCode = 0x57430001ULL;
 constexpr std::uint64_t kMemoryCapacity = 64ULL * 1024ULL * 1024ULL;
 constexpr std::uint64_t kInstructionBudget = 10000ULL;
 constexpr std::size_t kMaximumQuanta = 10000U;
+constexpr std::string_view kStagedDllPath = "C:/app/SampleDependency.dll";
 
 bool readExecutable(const std::string& path, std::vector<std::uint8_t>& bytes) {
     std::ifstream input(path, std::ios::binary);
@@ -59,6 +60,9 @@ int main(int argc, char** argv) {
 
     wincompat::cpu::Memory64 memory(kMemoryCapacity);
     wincompat::runtime::VirtualFileSystem fileSystem;
+    if (!dependencyDllPath.empty() && !stageDependency(fileSystem, dependencyDllPath)) {
+        return 1;
+    }
     wincompat::runtime::GuestProcessRuntime64 runtime(memory, fileSystem);
 
     if (!runtime.initialize()) {
