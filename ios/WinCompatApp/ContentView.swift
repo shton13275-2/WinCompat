@@ -1,5 +1,71 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
+
+private struct GuestKeyboardTextField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFirstResponder: Bool
+    var onCommit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField(frame: .zero)
+        field.borderStyle = .none
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.returnKeyType = .send
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if field.text != text {
+            field.text = text
+        }
+        if isFirstResponder && !field.isFirstResponder {
+            DispatchQueue.main.async {
+                field.becomeFirstResponder()
+            }
+        } else if !isFirstResponder && field.isFirstResponder {
+            field.resignFirstResponder()
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: GuestKeyboardTextField
+
+        init(_ parent: GuestKeyboardTextField) {
+            self.parent = parent
+        }
+
+        @objc func textChanged(_ sender: UITextField) {
+            parent.text = sender.text ?? ""
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onCommit()
+            return true
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            if !parent.isFirstResponder {
+                parent.isFirstResponder = true
+            }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            if parent.isFirstResponder {
+                parent.isFirstResponder = false
+            }
+        }
+    }
+}
 
 struct AppLibraryEntry: Identifiable, Codable, Equatable {
     let id: UUID
@@ -991,7 +1057,7 @@ struct ContentView: View {
     @State private var guestTextInput = ""
     @State private var appSearchText = ""
     @State private var appSortOrder: AppLibrarySortOrder = .newest
-    @FocusState private var guestTextInputFocused: Bool
+    @State private var guestTextInputFocused = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
@@ -1185,16 +1251,16 @@ struct ContentView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "keyboard")
                                 .foregroundStyle(.secondary)
-                            TextField("ゲストへ文字を入力", text: $guestTextInput)
-                                .textFieldStyle(.plain)
-                                .textInputAutocapitalization(.never)
-                                .focused($guestTextInputFocused)
-                                .submitLabel(.send)
-                                .onSubmit {
-                                    if model.sendTextToGuest(guestTextInput, includeEnter: true) {
-                                        guestTextInput = ""
-                                    }
+                            GuestKeyboardTextField(
+                                text: $guestTextInput,
+                                isFirstResponder: $guestTextInputFocused
+                            ) {
+                                if model.sendTextToGuest(guestTextInput, includeEnter: true) {
+                                    guestTextInput = ""
                                 }
+                            }
+                            .frame(minHeight: 22)
+                            .accessibilityLabel("ゲストへ文字を入力")
                             Button {
                                 if model.sendTextToGuest(guestTextInput) {
                                     guestTextInput = ""
