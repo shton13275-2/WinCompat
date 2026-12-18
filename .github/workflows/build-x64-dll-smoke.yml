@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build-x64-dll-smoke:
-    name: Load a PE32+ DLL and execute its imported export
+    name: Load a PE32+ DLL dependency chain and execute its export
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -29,19 +29,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-x86-64
 
-      - name: Build dependency DLL without the C/C++ runtime
+      - name: Build leaf dependency DLL without the C/C++ runtime
+        run: |
+          x86_64-w64-mingw32-g++ \
+            -std=c++20 -O1 -fno-exceptions -fno-rtti \
+            -fno-stack-protector -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -nostdlib -shared \
+            samples/X64DllSmokeTest/BaseDependency.cpp \
+            -o BaseDependency.dll \
+            -Wl,--entry,BaseDllEntry \
+            -Wl,--disable-dynamicbase \
+            -Wl,--out-implib,libBaseDependency.a
+
+      - name: Build middle dependency DLL that imports the leaf DLL
         run: |
           x86_64-w64-mingw32-g++ \
             -std=c++20 -O1 -fno-exceptions -fno-rtti \
             -fno-stack-protector -fno-asynchronous-unwind-tables \
             -fno-unwind-tables -nostdlib -shared \
             samples/X64DllSmokeTest/SampleDependency.cpp \
+            -L. -lBaseDependency \
             -o SampleDependency.dll \
             -Wl,--entry,SampleDllEntry \
             -Wl,--disable-dynamicbase \
             -Wl,--out-implib,libSampleDependency.a
 
-      - name: Build EXE that imports the dependency export
+      - name: Build EXE that imports the middle DLL export
         run: |
           x86_64-w64-mingw32-g++ \
             -std=c++20 -O1 -fno-exceptions -fno-rtti \
@@ -53,14 +66,19 @@ jobs:
             -Wl,-e,entry -Wl,--subsystem,console \
             -Wl,--disable-dynamicbase
 
-      - name: Verify PE32+ DLL export and EXE import
+      - name: Verify PE32+ dependency chain and imports
         run: |
+          x86_64-w64-mingw32-objdump -f BaseDependency.dll
+          x86_64-w64-mingw32-objdump -p BaseDependency.dll | tee base-dll-headers.txt
           x86_64-w64-mingw32-objdump -f SampleDependency.dll
-          x86_64-w64-mingw32-objdump -p SampleDependency.dll | tee dll-headers.txt
+          x86_64-w64-mingw32-objdump -p SampleDependency.dll | tee middle-dll-headers.txt
           x86_64-w64-mingw32-objdump -f X64DllSmokeTest.exe
           x86_64-w64-mingw32-objdump -p X64DllSmokeTest.exe | tee exe-headers.txt
-          file SampleDependency.dll X64DllSmokeTest.exe
-          grep -q "SampleAdd" dll-headers.txt
+          file BaseDependency.dll SampleDependency.dll X64DllSmokeTest.exe
+          grep -q "BaseAdd" base-dll-headers.txt
+          grep -q "DLL Name: BaseDependency.dll" middle-dll-headers.txt
+          grep -q "BaseAdd" middle-dll-headers.txt
+          grep -q "SampleAdd" middle-dll-headers.txt
           grep -q "DLL Name: SampleDependency.dll" exe-headers.txt
           grep -q "SampleAdd" exe-headers.txt
 
@@ -69,16 +87,18 @@ jobs:
           cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target wincompat_exe_smoke_runner --parallel 2
 
-      - name: Stage DLL in the guest VFS and execute importing EXE
+      - name: Stage both DLLs and execute importing EXE
         run: |
-          ./build/wincompat_exe_smoke_runner X64DllSmokeTest.exe 0x5744002A --dll SampleDependency.dll
+          ./build/wincompat_exe_smoke_runner X64DllSmokeTest.exe 0x5744002A \
+            --dll SampleDependency.dll --dll BaseDependency.dll
 
-      - name: Upload x64 EXE and DLL
+      - name: Upload x64 EXE and dependency chain
         uses: actions/upload-artifact@v4
         with:
-          name: wincompat-x64-dll-smoke-test
+          name: wincompat-x64-dll-chain-smoke-test
           path: |
             X64DllSmokeTest.exe
             SampleDependency.dll
+            BaseDependency.dll
           if-no-files-found: error
           retention-days: 7
