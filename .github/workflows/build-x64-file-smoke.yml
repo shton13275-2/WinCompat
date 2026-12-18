@@ -1,6 +1,16 @@
 name: Build x64 File API Smoke Test
 
 on:
+  push:
+    branches:
+      - wc-132-Codex2
+    paths:
+      - "samples/X64FileApiSmokeTest/**"
+      - "src/**"
+      - "include/**"
+      - "tests/ExeSmokeRunner.cpp"
+      - "CMakeLists.txt"
+      - ".github/workflows/build-x64-file-smoke.yml"
   workflow_dispatch:
 
 permissions:
@@ -25,6 +35,20 @@ jobs:
           cl /nologo /c /Od /GS- /GR- /EHs-c- /Zl /W4 /WX samples\X64FileApiSmokeTest\X64FileApiSmokeTest.cpp /Fo:X64FileApiSmokeTest.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           link /nologo /MACHINE:X64 /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB /OUT:X64FileApiSmokeTest.exe X64FileApiSmokeTest.obj kernel32.lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build WinCompat host-side smoke runner
+        shell: pwsh
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target wincompat_exe_smoke_runner --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Execute the imported Win32 file API EXE through WinCompat
+        shell: pwsh
+        run: |
+          .\build\Release\wincompat_exe_smoke_runner.exe X64FileApiSmokeTest.exe 0x57460001
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload x64 EXE
