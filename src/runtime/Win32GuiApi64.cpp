@@ -1732,6 +1732,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             if (width <= 0 || height <= 0 || width > 256 || height > 256 ||
                 initial < 0 || initial > 4096 ||
                 !stackArg(cpu, guest, 0x28U, growValue) ||
+                growValue > 4096U ||
                 state->nextImageListId > kHwndIdMask) {
                 environment.setLastError(kErrorInvalidParameter);
                 ret(cpu, 0U);
