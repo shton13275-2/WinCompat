@@ -439,6 +439,16 @@ final class RuntimeController: ObservableObject {
 
             guard loadResult == WC_RUNTIME_OK.rawValue else {
                 let message = String(cString: wc_runtime_last_error(runtime))
+                let diagnosis: String
+                if message.contains("Unresolved imports:") {
+                    diagnosis = "起動判定: インポート関数が未解決"
+                } else if message.contains("Could not locate PE32+ dependency:") ||
+                            message.contains("Could not locate forwarded-export target DLL:") {
+                    diagnosis = "起動判定: 必要なDLLが見つからない"
+                } else {
+                    diagnosis = "起動判定: ロード失敗（原因を確認してね）"
+                }
+                preflightReport += "\n\n" + diagnosis + "\n詳細: " + message
                 wc_runtime_destroy(runtime)
                 self.runtime = nil
                 hasRuntime = false
@@ -448,6 +458,7 @@ final class RuntimeController: ObservableObject {
                 return
             }
 
+            preflightReport += "\n\n起動判定: PEロード成功・インポート解決済み"
             selectedFileName = appID.flatMap { id in appLibraryEntries.first(where: { $0.id == id })?.fileName } ?? url.lastPathComponent
             selectedAppID = appID
             log("Loaded EXE: \(url.lastPathComponent), bytes=\(data.count)")
