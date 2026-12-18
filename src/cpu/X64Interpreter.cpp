@@ -1177,9 +1177,10 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                    "MOV moffs destination is unmapped or not writable");
             }
             state.rip = codeBase + static_cast<std::uint64_t>(cursor);
-        } else if (opcode == 0xF7U) {
-            // Unary 16/32/64-bit group. NEG (/3) is needed by common
-            // compiler-generated prologues and integer expressions.
+        } else if (opcode == 0xF6U || opcode == 0xF7U) {
+            // TEST and unary 16/32/64-bit groups. TEST (/0 and the
+            // undocumented /1 alias) is common in compiler-generated
+            // null checks and bit-mask conditions.
             DecodedModRm decoded{};
             std::string decodeError;
             if (!decodeModRm(code, cursor, rex, state, codeBase,
@@ -1187,9 +1188,34 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 return failure(state, StopReason64::truncatedInstruction,
                                executed, decodeError);
             const auto operation = decoded.reg & 7U;
-            const std::size_t width = hasRex && (rex & 0x08U) != 0U
-                ? 8U : (operandSize16 ? 2U : 4U);
-            if (operation == 3U) {
+            const std::size_t width = opcode == 0xF6U ? 1U :
+                (hasRex && (rex & 0x08U) != 0U
+                    ? 8U : (operandSize16 ? 2U : 4U));
+            if (operation == 0U || operation == 1U) {
+                // TEST r/m, immediate updates arithmetic flags without
+                // modifying the destination. In 64-bit mode the immediate
+                // is still imm32 and is sign-extended to 64 bits.
+                const std::size_t immediateWidth = width == 8U ? 4U : width;
+                if (!hasRange(code, decoded.next, immediateWidth))
+                    return failure(state, StopReason64::truncatedInstruction,
+                                   executed, "Truncated TEST immediate");
+                std::uint64_t operand = 0U;
+                if (!readOperandWidth(decoded.rm, state, memory, width,
+                                      hasRex, operand))
+                    return failure(state, StopReason64::memoryFault, executed,
+                                   "TEST source is unmapped or unreadable");
+                std::uint64_t immediate = immediateWidth == 1U
+                    ? code[decoded.next]
+                    : (immediateWidth == 2U
+                        ? readU16(code, decoded.next)
+                        : readU32(code, decoded.next));
+                if (width == 8U)
+                    immediate = static_cast<std::uint64_t>(
+                        static_cast<std::int64_t>(
+                            static_cast<std::int32_t>(immediate)));
+                updateWidthLogicFlags(state, operand & immediate, width);
+                cursor = decoded.next + immediateWidth;
+            } else if (operation == 3U) {
                 // NEG r/m16/32/64.
                 std::uint64_t operand = 0U;
                 if (!readOperandWidth(decoded.rm, state, memory, width,
