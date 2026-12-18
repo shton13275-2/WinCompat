@@ -4,9 +4,13 @@ name: Build WinCompat GUI Smoke EXE
 on:
   push:
     branches:
-      - wc-131-Codex
+      - wc-132-Codex2
     paths:
       - "samples/GuiSmokeTest/**"
+      - "src/**"
+      - "include/**"
+      - "tests/ExeSmokeRunner.cpp"
+      - "CMakeLists.txt"
       - ".github/workflows/build-gui-smoke-exe.yml"
   workflow_dispatch:
 
@@ -41,6 +45,15 @@ jobs:
           x86_64-w64-mingw32-objdump -f WinCompatGuiSmokeTest.exe
           x86_64-w64-mingw32-objdump -p WinCompatGuiSmokeTest.exe
           file WinCompatGuiSmokeTest.exe
+
+      - name: Build WinCompat host-side smoke runner
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target wincompat_exe_smoke_runner --parallel 2
+
+      - name: Execute GUI EXE through WinCompat and close its window
+        run: |
+          ./build/wincompat_exe_smoke_runner WinCompatGuiSmokeTest.exe 0 --close-gui
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
