@@ -18,38 +18,46 @@ permissions:
 
 jobs:
   build-x64-file-smoke:
-    name: Build x64 file API test executable
-    runs-on: windows-2022
+    name: Build and run x64 file API test through WinCompat
+    runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up MSVC x64
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Compile and link without the C/C++ runtime
-        shell: pwsh
+      - name: Install x86-64 MinGW toolchain
         run: |
-          cl /nologo /c /Od /GS- /GR- /EHs-c- /Zl /W4 /WX samples\X64FileApiSmokeTest\X64FileApiSmokeTest.cpp /Fo:X64FileApiSmokeTest.obj
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          link /nologo /MACHINE:X64 /SUBSYSTEM:CONSOLE /ENTRY:entry /NODEFAULTLIB /OUT:X64FileApiSmokeTest.exe X64FileApiSmokeTest.obj kernel32.lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64
+
+      - name: Build Windows x64 file API executable without the C/C++ runtime
+        run: |
+          x86_64-w64-mingw32-g++ \
+            -std=c++20 -O1 -fno-exceptions -fno-rtti \
+            -fno-stack-protector -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -nostdlib \
+            samples/X64FileApiSmokeTest/X64FileApiSmokeTest.cpp \
+            -o X64FileApiSmokeTest.exe \
+            -Wl,-e,entry -Wl,--subsystem,console \
+            -Wl,--disable-dynamicbase -lkernel32
+
+      - name: Verify PE32+ format and required imports
+        run: |
+          x86_64-w64-mingw32-objdump -f X64FileApiSmokeTest.exe
+          x86_64-w64-mingw32-objdump -p X64FileApiSmokeTest.exe | tee pe-headers.txt
+          file X64FileApiSmokeTest.exe
+          grep -q "DLL Name: KERNEL32.dll" pe-headers.txt
+          for api in CreateFileW WriteFile SetFilePointer ReadFile CloseHandle DeleteFileW; do
+            grep -q "$api" pe-headers.txt || { echo "Missing import: $api"; exit 1; }
+          done
 
       - name: Build WinCompat host-side smoke runner
-        shell: pwsh
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target wincompat_exe_smoke_runner --parallel 2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --target wincompat_exe_smoke_runner --parallel 2
 
       - name: Execute the imported Win32 file API EXE through WinCompat
-        shell: pwsh
         run: |
-          .\build\Release\wincompat_exe_smoke_runner.exe X64FileApiSmokeTest.exe 0x57460001
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build/wincompat_exe_smoke_runner X64FileApiSmokeTest.exe 0x57460001
 
       - name: Upload x64 EXE
         uses: actions/upload-artifact@v4
