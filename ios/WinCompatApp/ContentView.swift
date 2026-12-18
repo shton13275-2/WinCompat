@@ -767,8 +767,9 @@ final class RuntimeController: ObservableObject {
         guard let runtime, canRun else { return }
         let clockResult = wc_runtime_advance_virtual_time(runtime, 16)
         guard clockResult == WC_RUNTIME_OK.rawValue else {
-            status = "仮想時間を進められなかったよ: " +
-                String(cString: wc_runtime_last_error(runtime))
+            let message = String(cString: wc_runtime_last_error(runtime))
+            status = "仮想時間を進められなかったよ: " + message
+            preflightReport += "\n\n実行時診断: 仮想時間の更新に失敗\n詳細: " + message
             log("Execution failed: " + status)
             canRun = false
             return
@@ -786,7 +787,12 @@ final class RuntimeController: ObservableObject {
             status = "実行完了。終了コード: \(exitCode)"
             log("Execution completed: exitCode=\(exitCode)")
         } else {
-            status = "実行エラー: " + String(cString: wc_runtime_last_error(runtime))
+            let message = String(cString: wc_runtime_last_error(runtime))
+            let diagnosis = message.contains("Unsupported x64 opcode")
+                ? "実行時診断: 未対応のx64命令"
+                : "実行時診断: ランタイム実行エラー"
+            status = "実行エラー: " + message
+            preflightReport += "\n\n" + diagnosis + "\n詳細: " + message
             log("Execution failed: " + status)
             canRun = false
         }
