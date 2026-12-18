@@ -1033,10 +1033,16 @@ struct ContentView: View {
                     .padding(.vertical, 12)
 
                     GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
-                        if type == 4 {
-                            guestTextInputFocused = model.isTextInputControl(id)
-                        }
+                        let shouldFocusGuestTextInput =
+                            type == 4 && model.isTextInputControl(id)
                         model.postGUIInput(type: type, windowID: id, x: x, y: y)
+
+                        // UIKit gesture callbacks can arrive during SwiftUI's
+                        // update cycle. Apply FocusState on the next main-loop
+                        // turn so the native iOS keyboard is reliably presented.
+                        DispatchQueue.main.async {
+                            guestTextInputFocused = shouldFocusGuestTextInput
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(uiColor: .secondarySystemBackground))
