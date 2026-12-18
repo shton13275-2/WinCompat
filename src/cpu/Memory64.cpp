@@ -18,19 +18,28 @@ bool Memory64::map(std::uint64_t base, std::uint64_t size,
         return false;
     }
     const auto end = base + size;
-    for (const auto& region : regions_) {
-        const auto regionEnd = region.base +
-            static_cast<std::uint64_t>(region.bytes.size());
-        if (base < regionEnd && region.base < end) {
+    const auto insertion = std::lower_bound(
+        regions_.begin(), regions_.end(), base,
+        [](const Region& region, std::uint64_t address) {
+            return region.base < address;
+        });
+    if (insertion != regions_.begin()) {
+        const auto& previous = *std::prev(insertion);
+        const auto previousEnd = previous.base +
+            static_cast<std::uint64_t>(previous.bytes.size());
+        if (previousEnd > base) {
             return false;
         }
+    }
+    if (insertion != regions_.end() && insertion->base < end) {
+        return false;
     }
     try {
         Region region{};
         region.base = base;
         region.bytes.resize(static_cast<std::size_t>(size), 0U);
         region.permissions = permissions;
-        regions_.push_back(std::move(region));
+        regions_.insert(insertion, std::move(region));
     } catch (const std::bad_alloc&) {
         return false;
     } catch (const std::length_error&) {
@@ -123,23 +132,31 @@ bool Memory64::protect(std::uint64_t base, std::uint64_t size,
 }
 
 const Memory64::Region* Memory64::findRegion(std::uint64_t address) const noexcept {
-    for (const auto& region : regions_) {
-        const auto offset = address - region.base;
-        if (address >= region.base && offset < region.bytes.size()) {
-            return &region;
-        }
+    const auto after = std::upper_bound(
+        regions_.begin(), regions_.end(), address,
+        [](std::uint64_t value, const Region& region) {
+            return value < region.base;
+        });
+    if (after == regions_.begin()) {
+        return nullptr;
     }
-    return nullptr;
+    const auto& candidate = *std::prev(after);
+    return address - candidate.base < candidate.bytes.size()
+        ? &candidate : nullptr;
 }
 
 Memory64::Region* Memory64::findRegion(std::uint64_t address) noexcept {
-    for (auto& region : regions_) {
-        const auto offset = address - region.base;
-        if (address >= region.base && offset < region.bytes.size()) {
-            return &region;
-        }
+    const auto after = std::upper_bound(
+        regions_.begin(), regions_.end(), address,
+        [](std::uint64_t value, const Region& region) {
+            return value < region.base;
+        });
+    if (after == regions_.begin()) {
+        return nullptr;
     }
-    return nullptr;
+    auto& candidate = *std::prev(after);
+    return address - candidate.base < candidate.bytes.size()
+        ? &candidate : nullptr;
 }
 
 bool Memory64::checkRange(std::uint64_t address, std::size_t length,
