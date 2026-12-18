@@ -1,9 +1,10 @@
-// A minimal PE32+ DLL used to verify dependency loading and export binding.
-// It intentionally has no CRT or Win32 API imports.
+// This DLL imports BaseAdd from BaseDependency.dll and re-exports a wrapper.
+extern "C" __declspec(dllimport) int BaseAdd(int left, int right);
+
 extern "C" int SampleDllEntry(void*, unsigned long, void*) {
     return 1;
 }
 
 extern "C" __declspec(dllexport) int SampleAdd(int left, int right) {
-    return left + right;
+    return BaseAdd(left, right);
 }
