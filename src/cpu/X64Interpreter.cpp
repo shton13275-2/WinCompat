@@ -9,6 +9,13 @@
 
 namespace wincompat::cpu {
 namespace {
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef unsigned __int128 UInt128;
+__extension__ typedef __int128 Int128;
+#else
+#error "The x64 interpreter requires a compiler with 128-bit integer support"
+#endif
+
 constexpr std::uint64_t kArithmeticFlags =
     flags64::carry | flags64::parity | flags64::auxiliaryCarry |
     flags64::zero | flags64::sign | flags64::overflow;
@@ -54,34 +61,6 @@ struct DecodedModRm {
     byte &= 0x0FU;
     return ((0x9669U >> byte) & 1U) != 0U;
 }
-void updateCommonFlags(CpuState64& state, std::uint64_t result) noexcept {
-    if (result == 0U) state.rflags |= flags64::zero;
-    if ((result & (1ULL << 63U)) != 0U) state.rflags |= flags64::sign;
-    if (evenParity(result)) state.rflags |= flags64::parity;
-}
-void updateAddFlags(CpuState64& state, std::uint64_t left,
-                    std::uint64_t right, std::uint64_t result) noexcept {
-    state.rflags &= ~kArithmeticFlags;
-    state.rflags |= flags64::reserved;
-    updateCommonFlags(state, result);
-    if (result < left) state.rflags |= flags64::carry;
-    if (((left ^ right ^ result) & 0x10U) != 0U)
-        state.rflags |= flags64::auxiliaryCarry;
-    if (((~(left ^ right) & (left ^ result)) & (1ULL << 63U)) != 0U)
-        state.rflags |= flags64::overflow;
-}
-void updateSubFlags(CpuState64& state, std::uint64_t left,
-                    std::uint64_t right, std::uint64_t result) noexcept {
-    state.rflags &= ~kArithmeticFlags;
-    state.rflags |= flags64::reserved;
-    updateCommonFlags(state, result);
-    if (left < right) state.rflags |= flags64::carry;
-    if (((left ^ right ^ result) & 0x10U) != 0U)
-        state.rflags |= flags64::auxiliaryCarry;
-    if ((((left ^ right) & (left ^ result)) & (1ULL << 63U)) != 0U)
-        state.rflags |= flags64::overflow;
-}
-
 [[nodiscard]] std::uint64_t widthMask(std::size_t width) noexcept {
     return width == 8U ? ~0ULL : ((1ULL << (width * 8U)) - 1ULL);
 }
@@ -1237,9 +1216,9 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 const auto rax = state.registers[registerIndex(Register64::rax)] & mask;
                 const auto rdx = state.registers[registerIndex(Register64::rdx)] & mask;
                 const auto bits = static_cast<unsigned int>(width * 8U);
-                const unsigned __int128 dividend =
-                    (static_cast<unsigned __int128>(rdx) << bits) | rax;
-                const unsigned __int128 maximum = mask;
+                const UInt128 dividend =
+                    (static_cast<UInt128>(rdx) << bits) | rax;
+                const UInt128 maximum = mask;
                 if (divisor == 0U)
                     return failure(state, StopReason64::invalidState, executed,
                                    "DIV divide error");
@@ -1275,31 +1254,31 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                 std::uint64_t quotientBits = 0U;
                 std::uint64_t remainderBits = 0U;
                 bool divideError = false;
-                __int128 dividend = 0;
-                __int128 divisor = 0;
+                Int128 dividend = 0;
+                Int128 divisor = 0;
                 if (width == 2U) {
                     const auto dividendBits =
                         ((rdx & 0xffffU) << 16U) | (rax & 0xffffU);
                     const auto high = static_cast<std::int16_t>(
                         (dividendBits >> 16U) & 0xffffU);
-                    dividend = static_cast<__int128>(high) * 65536 +
-                               static_cast<__int128>(dividendBits & 0xffffU);
+                    dividend = static_cast<Int128>(high) * 65536 +
+                               static_cast<Int128>(dividendBits & 0xffffU);
                     divisor = static_cast<std::int16_t>(divisorBits);
                 } else if (width == 4U) {
                     const auto dividendBits =
                         ((rdx & 0xffffffffULL) << 32U) | (rax & 0xffffffffULL);
                     const auto high = static_cast<std::int32_t>(
                         dividendBits >> 32U);
-                    dividend = static_cast<__int128>(high) *
-                               (static_cast<__int128>(1) << 32U) +
-                               static_cast<__int128>(dividendBits & 0xffffffffULL);
+                    dividend = static_cast<Int128>(high) *
+                               (static_cast<Int128>(1) << 32U) +
+                               static_cast<Int128>(dividendBits & 0xffffffffULL);
                     divisor = static_cast<std::int32_t>(divisorBits);
                 } else {
                     dividend =
-                        static_cast<__int128>(
+                        static_cast<Int128>(
                             static_cast<std::int64_t>(rdx)) *
-                            (static_cast<__int128>(1) << 64U) +
-                        static_cast<__int128>(rax);
+                            (static_cast<Int128>(1) << 64U) +
+                        static_cast<Int128>(rax);
                     divisor = static_cast<std::int64_t>(divisorBits);
                 }
                 if (divisor == 0) {
@@ -1308,18 +1287,18 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                     const auto quotient = dividend / divisor;
                     const auto remainder = dividend % divisor;
                     const auto minimum = width == 2U
-                        ? static_cast<__int128>(-32768)
+                        ? static_cast<Int128>(-32768)
                         : (width == 4U
-                            ? static_cast<__int128>(
+                            ? static_cast<Int128>(
                                 std::numeric_limits<std::int32_t>::min())
-                            : static_cast<__int128>(
+                            : static_cast<Int128>(
                                 std::numeric_limits<std::int64_t>::min()));
                     const auto maximum = width == 2U
-                        ? static_cast<__int128>(32767)
+                        ? static_cast<Int128>(32767)
                         : (width == 4U
-                            ? static_cast<__int128>(
+                            ? static_cast<Int128>(
                                 std::numeric_limits<std::int32_t>::max())
-                            : static_cast<__int128>(
+                            : static_cast<Int128>(
                                 std::numeric_limits<std::int64_t>::max()));
                     if (quotient < minimum || quotient > maximum) {
                         divideError = true;
