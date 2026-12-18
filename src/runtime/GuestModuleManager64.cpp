@@ -627,22 +627,39 @@ bool GuestModuleManager64::loadDependenciesForImage(
         return false;
     }
 
-    std::vector<std::string> transaction;
+    struct ResolvedDependency {
+        std::string path;
+        std::vector<std::uint8_t> bytes;
+    };
+    std::vector<ResolvedDependency> resolvedDependencies;
+    std::vector<std::string> missingDependencies;
+    resolvedDependencies.reserve(imports.modules.size());
     for (const auto& dependency : imports.modules) {
         // Built-in API modules are registered without a backing PE file.
         if (registry_->hasModule(dependency.name)) {
             continue;
         }
-        std::string resolvedPath;
-        std::vector<std::uint8_t> dependencyBytes;
+        ResolvedDependency resolved{};
         if (!resolveDependencyPath(importerPath, dependency.name,
-                                   resolvedPath, dependencyBytes)) {
-            error = "Could not locate PE32+ dependency: " + dependency.name;
-            rollbackTransaction(transaction);
-            return false;
+                                   resolved.path, resolved.bytes)) {
+            missingDependencies.push_back(dependency.name);
+            continue;
         }
+        resolvedDependencies.push_back(std::move(resolved));
+    }
+    if (!missingDependencies.empty()) {
+        error = "Could not locate PE32+ dependencies: ";
+        for (std::size_t index = 0U; index < missingDependencies.size(); ++index) {
+            if (index != 0U) error += ", ";
+            error += missingDependencies[index];
+        }
+        return false;
+    }
+
+    std::vector<std::string> transaction;
+    for (const auto& dependency : resolvedDependencies) {
         std::uint64_t dependencyHandle = 0U;
-        if (!loadLibraryInternal(resolvedPath, dependencyHandle, error,
+        if (!loadLibraryInternal(dependency.path, dependencyHandle, error,
                                  transaction)) {
             rollbackTransaction(transaction);
             return false;
