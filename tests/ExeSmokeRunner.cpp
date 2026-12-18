@@ -1,4 +1,5 @@
 #include "wincompat/cpu/Memory64.hpp"
+#include "wincompat/platform/GuiBridge.hpp"
 #include "wincompat/runtime/GuestProcessRuntime64.hpp"
 #include "wincompat/runtime/Win32FileApi.hpp"
 
@@ -32,7 +33,7 @@ bool readExecutable(const std::string& path, std::vector<std::uint8_t>& bytes) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3) {
+    if (argc < 2 || argc > 4) {
         std::cerr << "Usage: wincompat_exe_smoke_runner <exe-path> [expected-exit-code]\n";
         return 2;
     }
@@ -45,6 +46,12 @@ int main(int argc, char** argv) {
             std::cerr << "Invalid expected exit code: " << argv[2] << '\\n';
             return 2;
         }
+    }
+
+    const bool closeGui = argc == 4 && std::string(argv[3]) == "--close-gui";
+    if (argc == 4 && !closeGui) {
+        std::cerr << "Unknown runner option: " << argv[3] << '\n';
+        return 2;
     }
 
     std::vector<std::uint8_t> executable;
@@ -67,9 +74,29 @@ int main(int argc, char** argv) {
     }
 
     bool completed = false;
+    bool sawWindow = false;
+    bool sawDrawing = false;
+    bool closePosted = false;
+    std::uint64_t guiWindowId = 0U;
     std::uint64_t actualExitCode = 0U;
     for (std::size_t quantum = 0U; quantum < kMaximumQuanta; ++quantum) {
         const auto step = runtime.runNextQuantum(kInstructionBudget);
+        if (closeGui) {
+            wincompat::platform::GuiCommand command{};
+            while (runtime.guiBridge().poll(command)) {
+                if (command.type == wincompat::platform::GuiCommandType::createWindow) {
+                    sawWindow = true;
+                    guiWindowId = command.windowId;
+                }
+                if (command.type == wincompat::platform::GuiCommandType::drawText) {
+                    sawDrawing = true;
+                }
+            }
+            if (sawWindow && !closePosted) {
+                closePosted = runtime.guiBridge().postInput({
+                    wincompat::platform::GuiInputType::close, guiWindowId, 0, 0});
+            }
+        }
         if (!step.error.empty() ||
             step.primary.state == wincompat::runtime::GuestProcessExecutionState64::failed) {
             std::cerr << "EXE execution failed: "
@@ -87,6 +114,12 @@ int main(int argc, char** argv) {
     if (!completed) {
         std::cerr << "EXE did not complete within " << kMaximumQuanta
                   << " execution quanta\n";
+        static_cast<void>(runtime.shutdown());
+        return 1;
+    }
+
+    if (closeGui && (!sawWindow || !sawDrawing || !closePosted)) {
+        std::cerr << "GUI smoke test did not create, draw, and close its window\n";
         static_cast<void>(runtime.shutdown());
         return 1;
     }
