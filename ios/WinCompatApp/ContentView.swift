@@ -1259,7 +1259,7 @@ struct ContentView: View {
                                     guestTextInput = ""
                                 }
                             }
-                            .frame(minHeight: 22)
+                            .frame(height: 22)
                             .accessibilityLabel("ゲストへ文字を入力")
                             Button {
                                 if model.sendTextToGuest(guestTextInput) {
