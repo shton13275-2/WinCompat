@@ -149,6 +149,32 @@ int main() {
                          0x1122334455667788ULL,
                  "CMOVZ writes the REX.R-selected R9 destination when ZF is set");
 
+    {
+        constexpr std::array<std::uint8_t, 7> testRaxImmediate{
+            0x48U, 0xF7U, 0xC0U, 0x00U, 0x00U, 0x00U, 0x80U
+        }; // test rax, 0x80000000 (imm32 sign-extended)
+        CpuState64 testState{};
+        testState.registers[registerIndex(Register64::rax)] = 0x80000000ULL;
+        testState.rflags |= flags64::carry | flags64::overflow;
+        const auto testResult = run64(testRaxImmediate, testState);
+        ok &= expect(testResult.completed() &&
+                         (testResult.state.rflags & flags64::sign) != 0U &&
+                         (testResult.state.rflags & flags64::zero) == 0U &&
+                         (testResult.state.rflags &
+                          (flags64::carry | flags64::overflow)) == 0U,
+                     "TEST r/m64,imm32 sets logic flags and clears CF/OF");
+
+        constexpr std::array<std::uint8_t, 3> testAlImmediate{
+            0xF6U, 0xC0U, 0x08U
+        }; // test al, 8
+        CpuState64 byteTestState{};
+        byteTestState.registers[registerIndex(Register64::rax)] = 0x08U;
+        const auto byteTestResult = run64(testAlImmediate, byteTestState);
+        ok &= expect(byteTestResult.completed() &&
+                         (byteTestResult.state.rflags & flags64::zero) == 0U,
+                     "TEST r/m8,imm8 evaluates the selected low-byte bits");
+    }
+
     constexpr std::array<std::uint8_t, 2> negEcx{0xF7U, 0xD9U};
     CpuState64 negState{};
     negState.registers[registerIndex(Register64::rcx)] = 5U;
