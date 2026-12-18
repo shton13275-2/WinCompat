@@ -410,7 +410,13 @@ public:
     std::map<std::uint64_t, Window> windows;
     std::map<std::uint64_t, std::uint32_t> textColors;
     std::map<std::uint64_t, std::uint32_t> brushes;
-    struct ImageList { std::uint32_t width{0U}; std::uint32_t height{0U}; std::uint32_t count{0U}; };
+    struct ImageList {
+        std::uint32_t width{0U};
+        std::uint32_t height{0U};
+        std::uint32_t count{0U};
+        std::uint32_t capacity{0U};
+        std::uint32_t grow{1U};
+    };
     std::map<std::uint64_t, ImageList> imageLists;
     Win32GuiMessageQueue64 messages;
     std::uint64_t nextId{1U};
@@ -1743,7 +1749,9 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 state->imageLists.emplace(id, GuiWindowState::ImageList{
                     static_cast<std::uint32_t>(width),
                     static_cast<std::uint32_t>(height),
-                    static_cast<std::uint32_t>(initial)});
+                    0U,
+                    static_cast<std::uint32_t>(initial),
+                    static_cast<std::uint32_t>(growValue == 0U ? 1U : growValue)});
             } catch (...) {
                 environment.setLastError(kErrorNoAccess);
                 ret(cpu, 0U);
@@ -1799,6 +1807,16 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, -1LL);
                 return true;
             }
+            if (found->second.count >= found->second.capacity) {
+                const auto nextCapacity = std::min<std::uint32_t>(
+                    4096U, found->second.capacity + found->second.grow);
+                if (nextCapacity <= found->second.capacity) {
+                    environment.setLastError(kErrorNoAccess);
+                    ret(cpu, -1LL);
+                    return true;
+                }
+                found->second.capacity = nextCapacity;
+            }
             const auto index = found->second.count++;
             ret(cpu, index);
             return true;
@@ -1826,6 +1844,16 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                     environment.setLastError(kErrorNoAccess);
                     ret(cpu, -1LL);
                     return true;
+                }
+                if (found->second.count >= found->second.capacity) {
+                    const auto nextCapacity = std::min<std::uint32_t>(
+                        4096U, found->second.capacity + found->second.grow);
+                    if (nextCapacity <= found->second.capacity) {
+                        environment.setLastError(kErrorNoAccess);
+                        ret(cpu, -1LL);
+                        return true;
+                    }
+                    found->second.capacity = nextCapacity;
                 }
                 index = found->second.count++;
             } else if (requestedIndex < 0 ||
