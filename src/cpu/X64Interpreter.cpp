@@ -1191,6 +1191,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             const std::size_t width = opcode == 0xF6U ? 1U :
                 (hasRex && (rex & 0x08U) != 0U
                     ? 8U : (operandSize16 ? 2U : 4U));
+            std::size_t nextInstruction = decoded.next;
             if (operation == 0U || operation == 1U) {
                 // TEST r/m, immediate updates arithmetic flags without
                 // modifying the destination. In 64-bit mode the immediate
@@ -1214,7 +1215,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                         static_cast<std::int64_t>(
                             static_cast<std::int32_t>(immediate)));
                 updateWidthLogicFlags(state, operand & immediate, width);
-                cursor = decoded.next + immediateWidth;
+                nextInstruction += immediateWidth;
             } else if (operation == 3U) {
                 // NEG r/m16/32/64.
                 std::uint64_t operand = 0U;
@@ -1354,7 +1355,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                                "Unsupported F7 unary group extension /" +
                                    std::to_string(operation));
             }
-            state.rip = codeBase + static_cast<std::uint64_t>(decoded.next);
+            state.rip = codeBase + static_cast<std::uint64_t>(nextInstruction);
         } else if (opcode == 0xC1U) {
             // Immediate shifts: SHL (/4), SHR (/5), SAR (/7).
             DecodedModRm decoded{};
