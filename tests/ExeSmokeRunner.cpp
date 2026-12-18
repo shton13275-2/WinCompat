@@ -24,13 +24,13 @@ bool readBinaryFile(const std::string& path,
                     std::string_view description) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        std::cerr << "Could not open " << description << ": " << path << '\\n';
+        std::cerr << "Could not open " << description << ": " << path << '\n';
         return false;
     }
     bytes.assign(std::istreambuf_iterator<char>(input),
                  std::istreambuf_iterator<char>());
     if (bytes.empty()) {
-        std::cerr << description << " is empty: " << path << '\\n';
+        std::cerr << description << " is empty: " << path << '\n';
         return false;
     }
     return true;
@@ -41,7 +41,7 @@ bool stageDependency(wincompat::runtime::VirtualFileSystem& fileSystem,
     const std::filesystem::path hostFile(hostPath);
     const std::string fileName = hostFile.filename().string();
     if (fileName.empty() || fileName == "." || fileName == "..") {
-        std::cerr << "Invalid dependency DLL path: " << hostPath << '\\n';
+        std::cerr << "Invalid dependency DLL path: " << hostPath << '\n';
         return false;
     }
 
@@ -57,7 +57,7 @@ bool stageDependency(wincompat::runtime::VirtualFileSystem& fileSystem,
             guestPath, wincompat::runtime::kGenericWrite, 0U,
             wincompat::runtime::kCreateAlways, handle, error)) {
         std::cerr << "Could not stage dependency DLL " << guestPath
-                  << " (error " << error << ")\\n";
+                  << " (error " << error << ")\n";
         return false;
     }
 
@@ -67,10 +67,10 @@ bool stageDependency(wincompat::runtime::VirtualFileSystem& fileSystem,
     const bool closed = fileSystem.closeHandle(handle, error);
     if (!written || !closed || bytesWritten != bytes.size()) {
         std::cerr << "Could not fully stage dependency DLL " << guestPath
-                  << " (error " << error << ")\\n";
+                  << " (error " << error << ")\n";
         return false;
     }
-    std::cout << "Staged dependency DLL: " << guestPath << '\\n';
+    std::cout << "Staged dependency DLL: " << guestPath << '\n';
     return true;
 }
 } // namespace
@@ -78,7 +78,7 @@ bool stageDependency(wincompat::runtime::VirtualFileSystem& fileSystem,
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::cerr << "Usage: wincompat_exe_smoke_runner <exe-path> "
-                     "[expected-exit-code] [--close-gui] [--dll <dll-path> ...]\\n";
+                     "[expected-exit-code] [--close-gui] [--dll <dll-path> ...]\n";
         return 2;
     }
 
@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
             closeGui = true;
         } else if (option == "--dll") {
             if (index + 1 >= argc) {
-                std::cerr << "--dll requires a path\\n";
+                std::cerr << "--dll requires a path\n";
                 return 2;
             }
             dependencyDllPaths.emplace_back(argv[++index]);
@@ -101,11 +101,11 @@ int main(int argc, char** argv) {
                 expectedExitCode = std::stoull(option, nullptr, 0);
                 expectedExitCodeProvided = true;
             } catch (...) {
-                std::cerr << "Invalid expected exit code: " << option << '\\n';
+                std::cerr << "Invalid expected exit code: " << option << '\n';
                 return 2;
             }
         } else {
-            std::cerr << "Invalid runner option: " << option << '\\n';
+            std::cerr << "Invalid runner option: " << option << '\n';
             return 2;
         }
     }
@@ -125,13 +125,13 @@ int main(int argc, char** argv) {
     wincompat::runtime::GuestProcessRuntime64 runtime(memory, fileSystem);
 
     if (!runtime.initialize()) {
-        std::cerr << "Runtime initialization failed: " << runtime.error() << '\\n';
+        std::cerr << "Runtime initialization failed: " << runtime.error() << '\n';
         return 1;
     }
 
     const auto loaded = runtime.loadProcess(executable, "C:/app/smoke.exe");
     if (!loaded.success) {
-        std::cerr << "EXE load failed: " << loaded.error << '\\n';
+        std::cerr << "EXE load failed: " << loaded.error << '\n';
         static_cast<void>(runtime.shutdown());
         return 1;
     }
@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
                 wincompat::runtime::GuestProcessExecutionState64::failed) {
             std::cerr << "EXE execution failed: "
                       << (step.error.empty() ? step.primary.error : step.error)
-                      << '\\n';
+                      << '\n';
             static_cast<void>(runtime.shutdown());
             return 1;
         }
@@ -179,34 +179,34 @@ int main(int argc, char** argv) {
 
     if (!completed) {
         std::cerr << "EXE did not complete within " << kMaximumQuanta
-                  << " execution quanta\\n";
+                  << " execution quanta\n";
         static_cast<void>(runtime.shutdown());
         return 1;
     }
 
     if (closeGui && (!sawWindow || !sawDrawing || !closePosted)) {
-        std::cerr << "GUI smoke test did not create, draw, and close its window\\n";
+        std::cerr << "GUI smoke test did not create, draw, and close its window\n";
         static_cast<void>(runtime.shutdown());
         return 1;
     }
 
     const auto shutdown = runtime.shutdown();
     if (!shutdown.success) {
-        std::cerr << "Runtime shutdown failed: " << shutdown.error << '\\n';
+        std::cerr << "Runtime shutdown failed: " << shutdown.error << '\n';
         return 1;
     }
 
     std::cout << "EXE completed; exit code=0x" << std::hex << actualExitCode
-              << ", expected=0x" << expectedExitCode << std::dec << '\\n';
+              << ", expected=0x" << expectedExitCode << std::dec << '\n';
     if (actualExitCode != expectedExitCode) {
-        std::cerr << "Unexpected EXE exit code\\n";
+        std::cerr << "Unexpected EXE exit code\n";
         return 1;
     }
     if (memory.mappedBytes() != 0U) {
-        std::cerr << "Guest memory was not fully released after shutdown\\n";
+        std::cerr << "Guest memory was not fully released after shutdown\n";
         return 1;
     }
 
-    std::cout << "WinCompat EXE smoke test passed\\n";
+    std::cout << "WinCompat EXE smoke test passed\n";
     return 0;
 }
