@@ -1,6 +1,7 @@
 #include "wincompat/cpu/Memory64.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <stdexcept>
