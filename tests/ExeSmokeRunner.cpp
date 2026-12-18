@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     }
 
     std::uint64_t expectedExitCode = kDefaultExpectedExitCode;
-    if (argc == 3) {
+    if (argc >= 3) {
         try {
             expectedExitCode = std::stoull(argv[2], nullptr, 0);
         } catch (...) {
