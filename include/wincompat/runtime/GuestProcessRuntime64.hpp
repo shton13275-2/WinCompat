@@ -148,6 +148,7 @@ private:
     bool fileThunksMapped_{false};
     bool user32RegistryReleased_{false};
     bool gdi32RegistryReleased_{false};
+    bool comctl32RegistryReleased_{false};
     bool kernel32RegistryReleased_{false};
     bool kernelbaseRegistryReleased_{false};
     GuestProcessRuntimeState64 state_{GuestProcessRuntimeState64::uninitialized};
