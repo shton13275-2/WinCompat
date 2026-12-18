@@ -831,6 +831,21 @@ final class RuntimeController: ObservableObject {
         isExecuting = false
     }
 
+    func restartExecution() {
+        guard let selectedAppID,
+              let entry = appLibraryEntries.first(where: { $0.id == selectedAppID }) else {
+            status = "再起動するアプリをアプリ一覧から読み込んでね"
+            return
+        }
+
+        stop()
+        loadLibraryEntry(entry)
+        guard canRun else { return }
+        toggleExecution()
+        status = "アプリを再起動したよ"
+        log("Application restarted: \(entry.fileName)")
+    }
+
     func stop() {
         pauseExecution()
         if let runtime {
@@ -981,29 +996,42 @@ struct ContentView: View {
                     .padding(.bottom, 10)
 
                     VStack(spacing: 10) {
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
                             Button {
                                 model.toggleExecution()
                             } label: {
-                                Label(model.isExecuting ? "一時停止" : "再開",
+                                Label(model.isExecuting ? "一時停止" : "実行",
                                       systemImage: model.isExecuting ? "pause.fill" : "play.fill")
+                                    .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 42)
+                                    .frame(height: 46)
                                     .background(.blue, in: RoundedRectangle(cornerRadius: 12))
                                     .foregroundStyle(.white)
                             }
                             .disabled(!model.canRun)
 
+                            Button {
+                                model.restartExecution()
+                            } label: {
+                                Label("再起動", systemImage: "arrow.counterclockwise")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 46)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .disabled(model.selectedAppID == nil || !model.hasRuntime)
+
                             Button(role: .destructive) {
                                 model.stop()
                                 showingGuestDisplay = false
                             } label: {
-                                Image(systemName: "stop.fill")
-                                    .frame(width: 46, height: 42)
+                                Label("停止", systemImage: "stop.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 46)
                                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                             }
                             .disabled(!model.hasRuntime)
-                            .accessibilityLabel("実行を停止")
                         }
 
                         HStack(spacing: 10) {
