@@ -745,6 +745,27 @@ final class RuntimeController: ObservableObject {
         log("Guest input focus: " + guestInputDiagnostics)
     }
 
+    func resolveGuestTextInputTarget(
+        parentWindowID: UInt64, x: Int32, y: Int32
+    ) -> (windowID: UInt64, x: Int32, y: Int32)? {
+        guard let window = guestWindows.first(where: { $0.id == parentWindowID && $0.isVisible }) else {
+            return nil
+        }
+        guard let control = window.editControls.reversed().first(where: { control in
+            control.isVisible && control.isEditable &&
+                CGFloat(x) >= control.x && CGFloat(y) >= control.y &&
+                CGFloat(x) < control.x + control.width &&
+                CGFloat(y) < control.y + control.height
+        }) else {
+            return nil
+        }
+        return (
+            windowID: control.id,
+            x: x - Int32(control.x),
+            y: y - Int32(control.y)
+        )
+    }
+
     func isTextInputControl(_ windowID: UInt64) -> Bool {
         guestWindows.contains { window in
             window.isVisible && window.editControls.contains { control in
@@ -1047,12 +1068,28 @@ struct ContentView: View {
                     .padding(.vertical, 12)
 
                     GuestWindowHost(windows: $model.guestWindows, guestCursorStyle: model.guestCursorStyle) { type, id, x, y in
+                        // Keep GuestWindowHost's tap/cursor behavior untouched.
+                        // Resolve a child EDIT target here when the host reports
+                        // the parent window plus client coordinates.
+                        let resolvedEditTarget = type == 4
+                            ? model.resolveGuestTextInputTarget(
+                                parentWindowID: id, x: x, y: y
+                            )
+                            : nil
+                        let inputWindowID = resolvedEditTarget?.windowID ?? id
+                        let inputX = resolvedEditTarget?.x ?? x
+                        let inputY = resolvedEditTarget?.y ?? y
                         let shouldFocusGuestTextInput =
-                            type == 4 && model.isTextInputControl(id)
+                            type == 4 && (
+                                resolvedEditTarget != nil ||
+                                model.isTextInputControl(id)
+                            )
                         model.recordGuestInputFocusRequest(
-                            windowID: id, requested: shouldFocusGuestTextInput
+                            windowID: inputWindowID, requested: shouldFocusGuestTextInput
                         )
-                        model.postGUIInput(type: type, windowID: id, x: x, y: y)
+                        model.postGUIInput(
+                            type: type, windowID: inputWindowID, x: inputX, y: inputY
+                        )
 
                         // UIKit gesture callbacks can arrive during SwiftUI's
                         // update cycle. Apply FocusState on the next main-loop
