@@ -5,9 +5,13 @@ name: Build WinCompat x64 Core Smoke EXE
 on:
   push:
     branches:
-      - wc-131-Codex
+      - wc-132-Codex2
     paths:
       - "samples/X64CoreSmokeTest/**"
+      - "src/**"
+      - "include/**"
+      - "tests/ExeSmokeRunner.cpp"
+      - "CMakeLists.txt"
       - ".github/workflows/build-x64-core-smoke-exe.yml"
   workflow_dispatch:
 
@@ -46,6 +50,15 @@ jobs:
             echo "The core smoke EXE unexpectedly imports a DLL."
             exit 1
           fi
+
+      - name: Build WinCompat host-side smoke runner
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target wincompat_exe_smoke_runner --parallel 2
+
+      - name: Execute the real PE32+ EXE through WinCompat
+        run: |
+          ./build/wincompat_exe_smoke_runner X64CoreSmokeTest.exe 0x57430001
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
