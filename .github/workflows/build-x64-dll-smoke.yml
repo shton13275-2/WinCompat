@@ -1,0 +1,84 @@
+name: Build x64 DLL Dependency Smoke Test
+
+on:
+  push:
+    branches:
+      - wc-132-Codex2
+    paths:
+      - "samples/X64DllSmokeTest/**"
+      - "src/**"
+      - "include/**"
+      - "tests/ExeSmokeRunner.cpp"
+      - "CMakeLists.txt"
+      - ".github/workflows/build-x64-dll-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-x64-dll-smoke:
+    name: Load a PE32+ DLL and execute its imported export
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install x86-64 MinGW toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-x86-64
+
+      - name: Build dependency DLL without the C/C++ runtime
+        run: |
+          x86_64-w64-mingw32-g++ \
+            -std=c++20 -O1 -fno-exceptions -fno-rtti \
+            -fno-stack-protector -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -nostdlib -shared \
+            samples/X64DllSmokeTest/SampleDependency.cpp \
+            -o SampleDependency.dll \
+            -Wl,--entry,SampleDllEntry \
+            -Wl,--disable-dynamicbase \
+            -Wl,--out-implib,libSampleDependency.a
+
+      - name: Build EXE that imports the dependency export
+        run: |
+          x86_64-w64-mingw32-g++ \
+            -std=c++20 -O1 -fno-exceptions -fno-rtti \
+            -fno-stack-protector -fno-asynchronous-unwind-tables \
+            -fno-unwind-tables -nostdlib \
+            samples/X64DllSmokeTest/X64DllSmokeTest.cpp \
+            -L. -lSampleDependency \
+            -o X64DllSmokeTest.exe \
+            -Wl,-e,entry -Wl,--subsystem,console \
+            -Wl,--disable-dynamicbase
+
+      - name: Verify PE32+ DLL export and EXE import
+        run: |
+          x86_64-w64-mingw32-objdump -f SampleDependency.dll
+          x86_64-w64-mingw32-objdump -p SampleDependency.dll | tee dll-headers.txt
+          x86_64-w64-mingw32-objdump -f X64DllSmokeTest.exe
+          x86_64-w64-mingw32-objdump -p X64DllSmokeTest.exe | tee exe-headers.txt
+          file SampleDependency.dll X64DllSmokeTest.exe
+          grep -q "SampleAdd" dll-headers.txt
+          grep -q "DLL Name: SampleDependency.dll" exe-headers.txt
+          grep -q "SampleAdd" exe-headers.txt
+
+      - name: Build WinCompat host-side smoke runner
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target wincompat_exe_smoke_runner --parallel 2
+
+      - name: Stage DLL in the guest VFS and execute importing EXE
+        run: |
+          ./build/wincompat_exe_smoke_runner X64DllSmokeTest.exe 0x5744002A --dll SampleDependency.dll
+
+      - name: Upload x64 EXE and DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: wincompat-x64-dll-smoke-test
+          path: |
+            X64DllSmokeTest.exe
+            SampleDependency.dll
+          if-no-files-found: error
+          retention-days: 7
