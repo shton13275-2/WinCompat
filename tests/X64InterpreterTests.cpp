@@ -1463,6 +1463,41 @@ int main() {
     }
 
     {
+        constexpr std::uint64_t stosBackwardBase = 0x0000000146150000ULL;
+        Memory64 stosBackwardMemory(0x1000U);
+        ok &= expect(stosBackwardMemory.map(
+                         stosBackwardBase, 0x1000U,
+                         MemoryPermissions64{true, true, false}),
+                     "maps guest memory for backward REP STOSB");
+        CpuState64 stosBackwardState{};
+        stosBackwardState.registers[registerIndex(Register64::rax)] = 0xA5U;
+        stosBackwardState.registers[registerIndex(Register64::rcx)] = 3U;
+        stosBackwardState.registers[registerIndex(Register64::rdi)] =
+            stosBackwardBase + 0x203U;
+        stosBackwardState.rflags |= flags64::direction;
+        constexpr std::array<std::uint8_t, 2U> backwardRepStosb{
+            0xF3U, 0xAAU
+        };
+        const auto backwardResult = run64(
+            backwardRepStosb, stosBackwardMemory, stosBackwardState);
+        constexpr std::array<std::uint8_t, 3U> expectedBackwardBytes{
+            0xA5U, 0xA5U, 0xA5U
+        };
+        std::array<std::uint8_t, 3U> storedBackwardBytes{};
+        ok &= expect(backwardResult.completed() &&
+                         stosBackwardMemory.readBytes(
+                             stosBackwardBase + 0x201U, storedBackwardBytes) &&
+                         storedBackwardBytes == expectedBackwardBytes &&
+                         backwardResult.state.registers[
+                             registerIndex(Register64::rcx)] == 0U &&
+                         backwardResult.state.registers[
+                             registerIndex(Register64::rdi)] ==
+                             stosBackwardBase + 0x200U &&
+                         (backwardResult.state.rflags & flags64::direction) != 0U,
+                     "REP STOSB honors DF and decrements RDI");
+    }
+
+    {
         constexpr std::uint64_t sequenceBase = 0x0000000146200000ULL;
         Memory64 sequenceMemory(0x1000U);
         ok &= expect(sequenceMemory.map(
