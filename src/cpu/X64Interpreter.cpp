@@ -1630,7 +1630,9 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
         } else if (
             (opcode == 0x00U || opcode == 0x01U || opcode == 0x02U ||
              opcode == 0x03U || opcode == 0x08U || opcode == 0x09U ||
-             opcode == 0x0AU || opcode == 0x0BU || opcode == 0x20U ||
+             opcode == 0x0AU || opcode == 0x0BU ||
+             opcode == 0x18U || opcode == 0x19U ||
+             opcode == 0x1AU || opcode == 0x1BU || opcode == 0x20U ||
              opcode == 0x21U || opcode == 0x22U || opcode == 0x23U ||
              opcode == 0x28U || opcode == 0x29U || opcode == 0x2AU ||
              opcode == 0x2BU || opcode == 0x30U || opcode == 0x31U ||
@@ -1648,6 +1650,7 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
                  (operandSize16 ? 2U : 4U));
             const bool reverse = opcode == 0x02U || opcode == 0x03U ||
                 opcode == 0x0AU || opcode == 0x0BU ||
+                opcode == 0x1AU || opcode == 0x1BU ||
                 opcode == 0x22U || opcode == 0x23U ||
                 opcode == 0x2AU || opcode == 0x2BU ||
                 opcode == 0x32U || opcode == 0x33U ||
@@ -1674,6 +1677,12 @@ ExecutionResult64 execute(std::span<const std::uint8_t> code, Memory64* memory,
             } else if (opcode >= 0x08U && opcode <= 0x0BU) {
                 result = left | right;
                 updateWidthLogicFlags(state, result, width);
+            } else if (opcode >= 0x18U && opcode <= 0x1BU) {
+                const auto borrowIn =
+                    (state.rflags & flags64::carry) != 0U ? 1ULL : 0ULL;
+                result = (left - right - borrowIn) & mask;
+                updateWidthSbbFlags(state, left, right, borrowIn,
+                                    result, width);
             } else if (opcode >= 0x20U && opcode <= 0x23U) {
                 result = left & right;
                 updateWidthLogicFlags(state, result, width);
