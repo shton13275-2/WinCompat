@@ -7,7 +7,6 @@ constexpr wchar_t kWindowTitle[] = L"WinCompat GUI Input Smoke Test";
 constexpr wchar_t kInitialText[] = L"WinCompat GUI drawing is alive";
 
 bool g_clicked = false;
-bool g_inputFocused = false;
 wchar_t g_input[64] = {};
 unsigned int g_inputLength = 0U;
 unsigned int g_rightClicks = 0U;
@@ -117,15 +116,12 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message,
     }
     case WM_LBUTTONDOWN:
         g_clicked = true;
-        g_inputFocused = (LOWORD(lParam) >= 20U && LOWORD(lParam) <= 430U &&
-                          HIWORD(lParam) >= 48U && HIWORD(lParam) <= 104U);
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     case WM_CHAR:
         // This sample draws its input box itself and has no native EDIT child.
         // The iOS keyboard proxy therefore delivers WM_CHAR to the parent window;
         // accept it as the active manual-input target even if pointer focus was missed.
-        g_inputFocused = true;
         if (wParam == 8U) {
             if (g_inputLength > 0U) g_input[--g_inputLength] = L'\\0';
         } else if (wParam >= 32U && wParam <= 0xffffU &&
