@@ -429,7 +429,7 @@ final class RuntimeController: ObservableObject {
                 }
 
                 if !importedModules.isEmpty {
-                    lines.append("インポートDLL: \(importedModules.map(\\.name).joined(separator: ", "))")
+                    lines.append("インポートDLL: \(importedModules.map(\.name).joined(separator: ", "))")
                     lines.append("インポート関数:")
                     for module in importedModules {
                         let preview = module.symbols.prefix(12)
