@@ -118,8 +118,9 @@ bool readGuestPath(Memory64& memory, std::uint64_t address, bool wide,
             const auto unitAddress = address + static_cast<std::uint64_t>(index) * 2U;
             std::array<std::uint8_t, 2U> bytes{};
             if (!memory.readBytes(unitAddress, bytes)) return false;
-            const auto first = static_cast<std::uint16_t>(bytes[0U]) |
-                (static_cast<std::uint16_t>(bytes[1U]) << 8U);
+            const auto first = static_cast<std::uint16_t>(
+                static_cast<std::uint16_t>(bytes[0U]) |
+                (static_cast<std::uint16_t>(bytes[1U]) << 8U));
             if (first == 0U) return true;
 
             std::uint32_t codePoint = first;
@@ -130,8 +131,9 @@ bool readGuestPath(Memory64& memory, std::uint64_t address, bool wide,
                 }
                 std::array<std::uint8_t, 2U> nextBytes{};
                 if (!memory.readBytes(unitAddress + 2U, nextBytes)) return false;
-                const auto second = static_cast<std::uint16_t>(nextBytes[0U]) |
-                    (static_cast<std::uint16_t>(nextBytes[1U]) << 8U);
+                const auto second = static_cast<std::uint16_t>(
+                    static_cast<std::uint16_t>(nextBytes[0U]) |
+                    (static_cast<std::uint16_t>(nextBytes[1U]) << 8U));
                 if (second < 0xDC00U || second > 0xDFFFU) return false;
                 codePoint = 0x10000U +
                     ((static_cast<std::uint32_t>(first) - 0xD800U) << 10U) +
