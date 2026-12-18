@@ -70,7 +70,8 @@ int main() {
         state.registers[cpu::registerIndex(cpu::Register64::rcx)] = 0x1700U;
         static_cast<void>(memory.write64(kStack, kReturnAddress));
         const auto dispatched = dispatcher.dispatch(
-            kThunkBase + (runtime::kGuiWin32Api64Count - 1U) * 16U,
+            kThunkBase + (runtime::kGuiWin32Api64Count -
+                runtime::kComctl32GuiWin32Api64Count) * 16U,
             state, memory);
         return std::pair<runtime::ApiDispatchResult64, cpu::CpuState64>{
             dispatched, state};
@@ -87,7 +88,8 @@ int main() {
         state.registers[cpu::registerIndex(cpu::Register64::rcx)] = 0x1700U;
         static_cast<void>(memory.write64(kStack, kReturnAddress));
         const auto dispatched = dispatcher.dispatch(
-            kThunkBase + (runtime::kGuiWin32Api64Count - 1U) * 16U,
+            kThunkBase + (runtime::kGuiWin32Api64Count -
+                runtime::kComctl32GuiWin32Api64Count) * 16U,
             state, memory);
         return std::pair<runtime::ApiDispatchResult64, cpu::CpuState64>{
             dispatched, state};
