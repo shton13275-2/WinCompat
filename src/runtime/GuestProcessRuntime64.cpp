@@ -458,6 +458,14 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
         }
         gdi32RegistryReleased_ = true;
     }
+    if (!comctl32RegistryReleased_) {
+        if (registry_.hasModule("comctl32.dll") &&
+            !registry_.unregisterModule("comctl32.dll")) {
+            error = "Could not unregister the process comctl32 API namespace";
+            return false;
+        }
+        comctl32RegistryReleased_ = true;
+    }
     if (!kernel32RegistryReleased_) {
         if (registry_.hasModule("kernel32.dll") &&
             !registry_.unregisterModule("kernel32.dll")) {
