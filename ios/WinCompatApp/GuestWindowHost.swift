@@ -82,12 +82,7 @@ struct GuestWindowHost: View {
                     onPan: { point, state in
                         handlePan(point, state: state, size: geometry.size)
                     },
-                    onLeftTap: { point in
-                        // Use the actual touch location for hit testing. The
-                        // emulated cursor can lag behind a tap and otherwise
-                        // route clicks to a previously selected control.
-                        cursor = clamped(point, to: geometry.size)
-                        cursorIsClickable = isClickableArea(cursor, size: geometry.size)
+                    onLeftTap: { _ in
                         inputTrace = "1本指タップ検出"
                         send(type: 4, at: cursor, size: geometry.size)
                     },
