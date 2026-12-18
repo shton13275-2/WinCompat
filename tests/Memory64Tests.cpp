@@ -71,6 +71,36 @@ int main() {
     ok &= expect(!memory.canRead(highBase),
                  "rejects reads after unmapping");
     {
+        Memory64 ordered(0x300U);
+        constexpr std::uint64_t low = 0x0000001200000000ULL;
+        constexpr std::uint64_t middle = low + 0x1000U;
+        constexpr std::uint64_t high = low + 0x2000U;
+        ok &= expect(ordered.map(high, 0x100U) &&
+                         ordered.map(low, 0x100U) &&
+                         ordered.map(middle, 0x100U),
+                     "accepts mappings inserted in non-address order");
+        ok &= expect(ordered.write64(low, 0x1111222233334444ULL) &&
+                         ordered.write64(middle, 0x5555666677778888ULL) &&
+                         ordered.write64(high, 0x9999AAAABBBBCCCCULL),
+                     "finds sorted guest regions after out-of-order insertion");
+        std::uint64_t lowValue = 0U;
+        std::uint64_t middleValue = 0U;
+        std::uint64_t highValue = 0U;
+        ok &= expect(ordered.read64(low, lowValue) &&
+                         ordered.read64(middle, middleValue) &&
+                         ordered.read64(high, highValue) &&
+                         lowValue == 0x1111222233334444ULL &&
+                         middleValue == 0x5555666677778888ULL &&
+                         highValue == 0x9999AAAABBBBCCCCULL,
+                     "reads from each sorted guest region correctly");
+        ok &= expect(!ordered.map(middle - 8U, 16U) &&
+                         ordered.unmap(middle, 0x100U) &&
+                         !ordered.canRead(middle),
+                     "preserves overlap rejection and lookup after unmapping");
+        ok &= expect(ordered.canRead(low) && ordered.canRead(high),
+                     "keeps neighboring mappings accessible after unmapping");
+    }
+    {
         Memory64 gaps(0x1000U); constexpr std::uint64_t base=0x0000001200002000ULL;
         ok &= expect(gaps.map(base,0x1000U), "maps query test region");
         MemoryRegionInfo64 info{}; bool mapped=true;
