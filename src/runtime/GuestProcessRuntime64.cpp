@@ -150,7 +150,8 @@ bool GuestProcessRuntime64::initialize() {
 
 GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
     std::span<const std::uint8_t> executableFile,
-    std::string_view executablePath) {
+    std::string_view executablePath,
+    std::span<const std::string> commandLineArguments) {
     GuestProcessRuntimeLoadResult64 result{};
     if (state_ != GuestProcessRuntimeState64::initialized) {
         result.error = "Initialize the x64 process runtime before loading an image";
@@ -177,6 +178,8 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
         }
         commandLineBytes.push_back(0U);
         crtExecutionContext_.executablePath.assign(executablePath);
+        crtExecutionContext_.commandLineArguments.assign(
+            commandLineArguments.begin(), commandLineArguments.end());
     } catch (...) {
         result.error = "Could not allocate the CRT command-line buffer";
         fail(result.error);
