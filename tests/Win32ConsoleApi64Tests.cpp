@@ -58,6 +58,10 @@ int main(){
  const auto written=read32(memory,data+0x400U);
  ok &= expect(handle.first&&handle.second==UINT64_MAX-10U&&write.first&&write.second==1U&&written==hello.size()&&output=="ok!\n","captures standard output through WriteConsoleA");
  output.clear();
+ auto writeWide=invoke("WriteConsoleW",{handle.second,data+0x100U,3U,data+0x400U},0U);
+ const auto wideWritten=read32(memory,data+0x400U);
+ ok &= expect(writeWide.first&&writeWide.second==1U&&wideWritten==3U&&output=="hiあ","converts UTF-16 console output to host UTF-8");
+ output.clear();
  auto fileWrite=invoke("WriteFile",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
  const auto fileWritten=read32(memory,data+0x400U);
  ok &= expect(fileWrite.first&&fileWrite.second==1U&&fileWritten==hello.size()&&output=="ok!\\n","routes WriteFile on STD_OUTPUT_HANDLE into the same output sink");
