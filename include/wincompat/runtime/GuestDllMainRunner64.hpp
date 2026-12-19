@@ -11,6 +11,7 @@ namespace wincompat::runtime {
 
 struct GuestFunctionExecutionResult64 {
     bool success{false};
+    std::uint64_t instructionsExecuted{0U};
     std::string error;
 };
 
