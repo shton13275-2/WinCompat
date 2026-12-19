@@ -84,6 +84,22 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
         return result;
     }
 
+    const auto dataBase = thunkBase + kCrtWin32Api64DataOffset;
+    if (dataBase < thunkBase || dataBase > kMaximumUserAddress ||
+        kCrtWin32Api64DataBytes > kMaximumUserAddress + 1U - dataBase) {
+        result.error = "Invalid x64 C runtime data range";
+        return result;
+    }
+    constexpr std::array<const char*, 3U> dataNames{"_acmdln", "_fmode", "_commode"};
+    for (const auto* name : dataNames) {
+        pe::ImportedSymbol symbol{};
+        symbol.name = name;
+        if (registry.resolve("msvcrt.dll", symbol).status == ApiLookupStatus::found) {
+            result.error = "Duplicate x64 C runtime data registration";
+            return result;
+        }
+    }
+
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
         "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
         "strcmp", "wcslen", "wcscmp"
@@ -111,6 +127,29 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             if (active) static_cast<void>(memory.unmap(base, kThunkBytes));
         }
     } mapping{memory, thunkBase};
+
+    struct DataMappingGuard {
+        Memory64& memory;
+        std::uint64_t base;
+        bool active{true};
+        ~DataMappingGuard() {
+            if (active) static_cast<void>(memory.unmap(base, kCrtWin32Api64DataBytes));
+        }
+    } dataMapping{memory, dataBase, false};
+    if (!memory.map(dataBase, kCrtWin32Api64DataBytes,
+                    cpu::MemoryPermissions64{true, true, false})) {
+        result.error = "Could not map x64 C runtime data exports";
+        return result;
+    }
+    dataMapping.active = true;
+    constexpr std::array<std::uint8_t, 1U> emptyCommandLine{0U};
+    if (!memory.write64(dataBase, dataBase + 0x100U) ||
+        !memory.write32(dataBase + 8U, 0U) ||
+        !memory.write32(dataBase + 12U, 0U) ||
+        !memory.writeBytes(dataBase + 0x100U, emptyCommandLine)) {
+        result.error = "Could not initialize x64 C runtime data exports";
+        return result;
+    }
 
     std::vector<std::uint8_t> code;
     try {
@@ -338,6 +377,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
     const bool hadModule = registry.hasModule("msvcrt.dll");
     std::array<bool, kCrtWin32Api64Count> dispatcherAdded{};
     std::array<bool, kCrtWin32Api64Count> registryAdded{};
+    std::array<bool, 3U> dataRegistryAdded{};
     const auto rollback = [&]() {
         for (std::size_t index = 0U; index < names.size(); ++index) {
             const auto address = thunkBase + index * kThunkStride;
@@ -347,6 +387,14 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             if (registryAdded[index]) {
                 static_cast<void>(registry.unregisterFunction(
                     "msvcrt.dll", names[index], address));
+            }
+        }
+        for (std::size_t index = 0U; index < dataNames.size(); ++index) {
+            if (dataRegistryAdded[index]) {
+                const std::array<std::uint64_t, 3U> addresses{
+                    dataBase, dataBase + 8U, dataBase + 12U};
+                static_cast<void>(registry.unregisterFunction(
+                    "msvcrt.dll", dataNames[index], addresses[index]));
             }
         }
         if (!hadModule) {
@@ -365,6 +413,13 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 "msvcrt.dll", definitions[index].name, address);
             if (!registryAdded[index]) throw 0;
         }
+        const std::array<std::uint64_t, 3U> dataAddresses{
+            dataBase, dataBase + 8U, dataBase + 12U};
+        for (std::size_t index = 0U; index < dataNames.size(); ++index) {
+            dataRegistryAdded[index] = registry.registerData(
+                "msvcrt.dll", dataNames[index], dataAddresses[index]);
+            if (!dataRegistryAdded[index]) throw 0;
+        }
     } catch (...) {
         rollback();
         result.error = "Could not register x64 C runtime APIs; changes were rolled back";
@@ -372,6 +427,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
     }
 
     mapping.active = false;
+    dataMapping.active = false;
     result.success = true;
     result.apiCount = definitions.size();
     return result;
