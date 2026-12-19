@@ -222,6 +222,8 @@ public:
 
     [[nodiscard]] std::size_t fileCount() const noexcept;
     [[nodiscard]] std::size_t openHandleCount() const noexcept;
+    [[nodiscard]] std::size_t maximumFileBytes() const noexcept;
+    [[nodiscard]] std::size_t usedFileBytes() const noexcept;
 
 private:
     struct OpenFile {
