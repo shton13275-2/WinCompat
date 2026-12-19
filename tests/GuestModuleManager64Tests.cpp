@@ -235,6 +235,10 @@ int main() {
                          diagnosticError.find("OLE32.dll") != std::string::npos &&
                          diagnosticError.find("Could not locate PE32+ dependencies:") !=
                              std::string::npos &&
+                         diagnosticError.find("COMCTL32.dll [SampleData]") !=
+                             std::string::npos &&
+                         diagnosticError.find("OLE32.dll [SampleData]") !=
+                             std::string::npos &&
                          diagnosticManager.loadedModuleCount() == 0U,
                      "reports every missing PE32+ dependency before loading any of them");
     }
