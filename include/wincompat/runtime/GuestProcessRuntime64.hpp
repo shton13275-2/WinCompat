@@ -94,7 +94,8 @@ public:
     [[nodiscard]] bool initialize();
     [[nodiscard]] GuestProcessRuntimeLoadResult64 loadProcess(
         std::span<const std::uint8_t> executableFile,
-        std::string_view executablePath);
+        std::string_view executablePath,
+        std::span<const std::string> commandLineArguments = {});
     [[nodiscard]] GuestProcessCoordinatorStep64 runNextQuantum(
         std::uint64_t instructionBudget = 1000U);
     [[nodiscard]] bool advanceVirtualTime(
