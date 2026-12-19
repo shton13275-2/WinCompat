@@ -35,7 +35,8 @@ int main() {
     ok &= expect(memory.map(initializerCode, 0x1000U, {true, true, true}) &&
                      memory.map(initializerTeb, 0x1000U) &&
                      memory.map(initializerCounter, 0x1000U) &&
-                     memory.map(initializerTable, 0x1000U),
+                     memory.map(initializerTable, 0x1000U) &&
+                     memory.map(0x60006000ULL, 0x1000U),
                  "maps guest CRT initializer fixtures");
     const std::array<std::uint8_t, 17U> initializerBytes{
         0x48U, 0xB8U, 0x00U, 0x40U, 0x00U, 0x60U, 0x00U, 0x00U, 0x00U, 0x00U,
@@ -48,6 +49,7 @@ int main() {
     runtime::GuestCrtExecutionContext64 crtContext{
         &initializerRegions, initializerTeb, initializerStack, 0x1000U,
         initializerExit, 10000U};
+    crtContext.executablePath = "C:\\7-Zip\\7zFM.exe";
 
     const auto installed = runtime::registerCrtWin32Apis64(
         registry, dispatcher, memory, environment, manager, 0x50003000ULL,
@@ -112,6 +114,25 @@ int main() {
                      initializerResult == std::array<std::uint8_t, 4U>{42U, 0U, 0U, 0U} &&
                      !memory.canRead(initializerStack, 1U),
                  "_initterm executes guest initializer functions and releases its isolated stack");
+
+    const auto mainArgs = invoke("__getmainargs",
+        0x60006000ULL, 0x60006008ULL, 0x60006010ULL);
+    std::array<std::uint8_t, 4U> argcBytes{};
+    std::uint64_t argv = 0U, envp = 0U, argv0 = 0U, argv1 = 1U, envp0 = 1U;
+    std::array<std::uint8_t, 18U> executableName{};
+    ok &= expect(mainArgs.first && mainArgs.second == 0U &&
+                     memory.readBytes(0x60006000ULL, argcBytes) &&
+                     argcBytes == std::array<std::uint8_t, 4U>{1U, 0U, 0U, 0U} &&
+                     memory.read64(0x60006008ULL, argv) &&
+                     memory.read64(0x60006010ULL, envp) &&
+                     memory.read64(argv, argv0) &&
+                     memory.read64(argv + 8U, argv1) && argv1 == 0U &&
+                     memory.read64(envp, envp0) && envp0 == 0U &&
+                     memory.readBytes(argv0, executableName) &&
+                     executableName.back() == 0U &&
+                     std::string(executableName.begin(), executableName.end() - 1) ==
+                         "C:\\7-Zip\\7zFM.exe",
+                 "__getmainargs builds argv[0] and an empty environment for the loaded executable");
 
     const auto allocation = invoke("malloc", 96U, 0U, 0U);
     ok &= expect(allocation.first && allocation.second != 0U,
@@ -182,6 +203,8 @@ int main() {
     }
     ok &= expect(registry.unregisterModule("msvcrt.dll"),
                  "unregisters the MSVCRT namespace");
+    ok &= expect(memory.unmap(0x60006000ULL, 0x1000U),
+                 "unmaps the CRT argument fixture");
     ok &= expect(memory.unmap(0x70000000ULL, 0x1000U),
                  "unmaps the guest call stack");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

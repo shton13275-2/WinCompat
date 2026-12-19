@@ -106,7 +106,8 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
 
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
         "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
-        "strcmp", "wcslen", "wcscmp", "rand", "srand", "_initterm", "wcsstr"
+        "strcmp", "wcslen", "wcscmp", "rand", "srand", "_initterm", "wcsstr",
+        "__getmainargs"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -497,6 +498,69 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     }
                     if (h != n || h == 0U) break;
                 }
+            }
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"__getmainargs", [&environment, &memoryManager, executionContext](
+            CpuState64& state, Memory64& guestMemory) {
+            const auto argcAddress = argument(state, 0U);
+            const auto argvAddress = argument(state, 1U);
+            const auto envpAddress = argument(state, 2U);
+            if (executionContext == nullptr ||
+                executionContext->executablePath.empty() ||
+                argcAddress == 0U || argvAddress == 0U || envpAddress == 0U ||
+                !guestMemory.canWrite(argcAddress, sizeof(std::uint32_t)) ||
+                !guestMemory.canWrite(argvAddress, sizeof(std::uint64_t)) ||
+                !guestMemory.canWrite(envpAddress, sizeof(std::uint64_t)) ||
+                executionContext->executablePath.size() >
+                    kMaximumStringLength - 25U) {
+                environment.setLastError(kCrtErrorNoAccess);
+                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                return true;
+            }
+            const auto stringBytes = executionContext->executablePath.size() + 1U;
+            const auto allocationSize = 24U +
+                static_cast<std::uint64_t>(stringBytes);
+            std::uint64_t block = 0U;
+            std::uint32_t error = 0U;
+            if (!memoryManager.heapAlloc(memoryManager.processHeapHandle(), 0U,
+                    allocationSize, block, error)) {
+                environment.setLastError(error);
+                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                return true;
+            }
+            const auto stringAddress = block + 24U;
+            std::vector<std::uint8_t> pathBytes;
+            try {
+                pathBytes.reserve(stringBytes);
+                for (const char value : executionContext->executablePath) {
+                    pathBytes.push_back(static_cast<std::uint8_t>(
+                        static_cast<unsigned char>(value)));
+                }
+                pathBytes.push_back(0U);
+            } catch (...) {
+                static_cast<void>(memoryManager.heapFree(
+                    memoryManager.processHeapHandle(), 0U, block, error));
+                environment.setLastError(kErrorNotEnoughMemory);
+                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                return true;
+            }
+            constexpr std::array<std::uint8_t, 4U> one{1U, 0U, 0U, 0U};
+            const bool initialized =
+                guestMemory.write64(block, stringAddress) &&
+                guestMemory.write64(block + 8U, 0U) &&
+                guestMemory.write64(block + 16U, 0U) &&
+                guestMemory.writeBytes(stringAddress, pathBytes) &&
+                guestMemory.writeBytes(argcAddress, one) &&
+                guestMemory.write64(argvAddress, block) &&
+                guestMemory.write64(envpAddress, block + 16U);
+            if (!initialized) {
+                static_cast<void>(memoryManager.heapFree(
+                    memoryManager.processHeapHandle(), 0U, block, error));
+                environment.setLastError(kCrtErrorNoAccess);
+                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                return true;
             }
             setReturnValue(state, 0U);
             return true;

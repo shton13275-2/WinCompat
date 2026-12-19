@@ -161,6 +161,33 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
         fail(result.error);
         return result;
     }
+    constexpr std::uint64_t commandLineOffset =
+        kCrtWin32Api64DataOffset + 0x100U;
+    if (executablePath.size() >= kCrtWin32Api64DataBytes - 0x100U) {
+        result.error = "The executable path exceeds the CRT command-line buffer";
+        fail(result.error);
+        return result;
+    }
+    std::vector<std::uint8_t> commandLineBytes;
+    try {
+        commandLineBytes.reserve(executablePath.size() + 1U);
+        for (const char value : executablePath) {
+            commandLineBytes.push_back(static_cast<std::uint8_t>(
+                static_cast<unsigned char>(value)));
+        }
+        commandLineBytes.push_back(0U);
+        crtExecutionContext_.executablePath.assign(executablePath);
+    } catch (...) {
+        result.error = "Could not allocate the CRT command-line buffer";
+        fail(result.error);
+        return result;
+    }
+    if (!memory_->writeBytes(options_.crtThunkBase + commandLineOffset,
+                             commandLineBytes)) {
+        result.error = "Could not publish the executable path to the CRT";
+        fail(result.error);
+        return result;
+    }
 
     bootstrap_ = bootstrapPE32PlusProcess(
         executableFile, executablePath, *memory_, moduleManager_,

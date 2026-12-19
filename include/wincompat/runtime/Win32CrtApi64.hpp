@@ -6,11 +6,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kCrtWin32Api64Count = 14U;
+inline constexpr std::size_t kCrtWin32Api64Count = 15U;
 inline constexpr std::uint64_t kCrtWin32Api64DataOffset = 0x1000U;
 inline constexpr std::uint64_t kCrtWin32Api64DataBytes = 0x1000U;
 struct GuestCrtExecutionContext64 {
@@ -20,6 +21,7 @@ struct GuestCrtExecutionContext64 {
     std::uint64_t stackSize{0U};
     std::uint64_t exitAddress{0U};
     std::uint64_t instructionLimit{100000U};
+    std::string executablePath;
 };
 
 
