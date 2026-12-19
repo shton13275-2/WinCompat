@@ -22,6 +22,7 @@ struct GuestCrtExecutionContext64 {
     std::uint64_t exitAddress{0U};
     std::uint64_t instructionLimit{100000U};
     std::string executablePath;
+    std::vector<std::string> commandLineArguments;
 };
 
 
