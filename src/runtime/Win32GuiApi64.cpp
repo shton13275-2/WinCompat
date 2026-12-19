@@ -152,6 +152,50 @@ void appendUtf8(std::string& output, std::uint32_t codePoint) {
     }
 }
 
+bool writeWideTextUtf8(Memory64& memory, std::uint64_t address,
+                       std::uint32_t capacity, const std::string& input,
+                       std::uint32_t& written) noexcept {
+    written = 0U;
+    if (address == 0U || capacity == 0U) return capacity == 0U;
+    std::size_t index = 0U;
+    while (index < input.size() && written + 1U < capacity) {
+        const auto first = static_cast<std::uint8_t>(input[index++]);
+        std::uint32_t cp = first;
+        if ((first & 0xe0U) == 0xc0U && index < input.size()) {
+            cp = (first & 0x1fU) << 6U;
+            cp |= static_cast<std::uint8_t>(input[index++]) & 0x3fU;
+        } else if ((first & 0xf0U) == 0xe0U && index + 1U < input.size()) {
+            cp = (first & 0x0fU) << 12U;
+            cp |= (static_cast<std::uint8_t>(input[index++]) & 0x3fU) << 6U;
+            cp |= static_cast<std::uint8_t>(input[index++]) & 0x3fU;
+        } else if ((first & 0xf8U) == 0xf0U && index + 2U < input.size()) {
+            cp = (first & 0x07U) << 18U;
+            cp |= (static_cast<std::uint8_t>(input[index++]) & 0x3fU) << 12U;
+            cp |= (static_cast<std::uint8_t>(input[index++]) & 0x3fU) << 6U;
+            cp |= static_cast<std::uint8_t>(input[index++]) & 0x3fU;
+        }
+        if (cp <= 0xffffU) {
+            const auto word = static_cast<std::uint16_t>(cp);
+            const std::array<std::uint8_t, 2U> bytes{
+                static_cast<std::uint8_t>(word), static_cast<std::uint8_t>(word >> 8U)};
+            if (!memory.writeBytes(address + static_cast<std::uint64_t>(written) * 2U, bytes)) return false;
+            ++written;
+        } else {
+            if (written + 2U >= capacity) break;
+            const auto value = cp - 0x10000U;
+            const auto high = static_cast<std::uint16_t>(0xd800U + (value >> 10U));
+            const auto low = static_cast<std::uint16_t>(0xdc00U + (value & 0x3ffU));
+            const std::array<std::uint8_t, 4U> bytes{
+                static_cast<std::uint8_t>(high), static_cast<std::uint8_t>(high >> 8U),
+                static_cast<std::uint8_t>(low), static_cast<std::uint8_t>(low >> 8U)};
+            if (!memory.writeBytes(address + static_cast<std::uint64_t>(written) * 2U, bytes)) return false;
+            written += 2U;
+        }
+    }
+    const std::array<std::uint8_t, 2U> terminator{0U, 0U};
+    return memory.writeBytes(address + static_cast<std::uint64_t>(written) * 2U, terminator);
+}
+
 bool readWideString(const Memory64& memory, std::uint64_t address,
                     std::string& output) {
     output.clear();
@@ -715,7 +759,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW", "GetParent",
-        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "RemoveMenu", "EnableMenuItem", "CheckMenuItem", "GetSubMenu", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
+        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "RemoveMenu", "EnableMenuItem", "CheckMenuItem", "GetSubMenu", "GetMenuItemInfoW", "SetMenuItemInfoW", "InsertMenuItemW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
         "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
         "InitCommonControls"
     };
