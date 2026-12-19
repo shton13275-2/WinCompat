@@ -40,6 +40,37 @@ int main() {
                      "opcode 05 rejects a truncated imm32");
     }
 
+    {
+        // Regression for the real CoreSmokeTest failure at RIP +0x0C:
+        // ADD EAX,imm32 followed by RET. The old diagnostic included
+        // 05 DF 9B 57 13 C3 56 53; PUSH RSI/RBX are checked separately
+        // by the following instructions in the same image.
+        constexpr std::array<std::uint8_t, 8> coreSmokeEntry{
+            0x05U, 0xDFU, 0x9BU, 0x57U, 0x13U, // add eax, 0x13579BDF
+            0xC3U,                             // ret
+            0x56U, 0x53U                       // push rsi; push rbx
+        };
+        Memory64 guestMemory(0x4000U);
+        ok &= expect(guestMemory.map(0x1000U, 0x1000U,
+                                     MemoryPermissions64{true, true, false}),
+                     "maps CoreSmokeTest regression stack");
+        CpuState64 state{};
+        state.registers[registerIndex(Register64::rax)] = 1U;
+        state.registers[registerIndex(Register64::rsp)] = 0x1800U;
+        constexpr std::uint64_t returnAddress = 0x12345678U;
+        ok &= expect(guestMemory.write64(0x1800U, returnAddress),
+                     "writes CoreSmokeTest regression return address");
+        const auto result = run64(coreSmokeEntry, guestMemory, state);
+        ok &= expect(result.reason == StopReason64::externalReturn &&
+                         result.instructionsExecuted == 2U &&
+                         result.state.registers[registerIndex(Register64::rax)] ==
+                             0x13579BE0U &&
+                         result.state.registers[registerIndex(Register64::rsp)] ==
+                             0x1808U &&
+                         result.state.rip == returnAddress,
+                     "executes the previously failing ADD EAX,imm32 and returns cleanly");
+    }
+
     constexpr std::array<std::uint8_t, 29> code{
         0x48U, 0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
         0x00U, 0x00U,
