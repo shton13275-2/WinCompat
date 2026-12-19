@@ -26,9 +26,32 @@ int main() {
     std::uint32_t heapError = 0U;
     ok &= expect(manager.initialize(heapError), "initializes the process heap");
     ok &= expect(memory.map(0x70000000ULL, 0x1000U), "maps the guest call stack");
+    constexpr std::uint64_t initializerCode = 0x60000000ULL;
+    constexpr std::uint64_t initializerTeb = 0x60001000ULL;
+    constexpr std::uint64_t initializerStack = 0x60002000ULL;
+    constexpr std::uint64_t initializerExit = 0x60003000ULL;
+    constexpr std::uint64_t initializerCounter = 0x60004000ULL;
+    constexpr std::uint64_t initializerTable = 0x60005000ULL;
+    ok &= expect(memory.map(initializerCode, 0x1000U, {true, true, true}) &&
+                     memory.map(initializerTeb, 0x1000U) &&
+                     memory.map(initializerCounter, 0x1000U) &&
+                     memory.map(initializerTable, 0x1000U),
+                 "maps guest CRT initializer fixtures");
+    const std::array<std::uint8_t, 17U> initializerBytes{
+        0x48U, 0xB8U, 0x00U, 0x40U, 0x00U, 0x60U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xC7U, 0x00U, 0x2AU, 0x00U, 0x00U, 0x00U, 0xC3U};
+    ok &= expect(memory.writeBytes(initializerCode, initializerBytes) &&
+                     memory.write64(initializerTable, initializerCode),
+                 "writes a guest initializer and its function pointer");
+    const std::vector<runtime::GuestCodeRegion64> initializerRegions{
+        {initializerCode, initializerBytes.size()}};
+    runtime::GuestCrtExecutionContext64 crtContext{
+        &initializerRegions, initializerTeb, initializerStack, 0x1000U,
+        initializerExit, 10000U};
 
     const auto installed = runtime::registerCrtWin32Apis64(
-        registry, dispatcher, memory, environment, manager, 0x50003000ULL);
+        registry, dispatcher, memory, environment, manager, 0x50003000ULL,
+        &crtContext);
     ok &= expect(installed.success && installed.apiCount == runtime::kCrtWin32Api64Count,
                  "registers the supported MSVCRT base functions");
 
@@ -80,6 +103,15 @@ int main() {
             dispatched.success,
             state.registers[cpu::registerIndex(cpu::Register64::rax)]};
     };
+
+    const auto initializer = invoke(
+        "_initterm", initializerTable, initializerTable + sizeof(std::uint64_t), 0U);
+    std::array<std::uint8_t, 4U> initializerResult{};
+    ok &= expect(initializer.first && initializer.second == 0U &&
+                     memory.readBytes(initializerCounter, initializerResult) &&
+                     initializerResult == std::array<std::uint8_t, 4U>{42U, 0U, 0U, 0U} &&
+                     !memory.canRead(initializerStack, 1U),
+                 "_initterm executes guest initializer functions and releases its isolated stack");
 
     const auto allocation = invoke("malloc", 96U, 0U, 0U);
     ok &= expect(allocation.first && allocation.second != 0U,
