@@ -1935,6 +1935,21 @@ std::size_t VirtualFileSystem::openHandleCount() const noexcept {
     return handles_.size();
 }
 
+std::size_t VirtualFileSystem::maximumFileBytes() const noexcept {
+    return maximumFileBytes_;
+}
+
+std::size_t VirtualFileSystem::usedFileBytes() const noexcept {
+    std::size_t total = 0U;
+    for (const auto& file : files_) {
+        if (file.second.size() > maximumFileBytes_ - total) {
+            return maximumFileBytes_;
+        }
+        total += file.second.size();
+    }
+    return total;
+}
+
 Win32ApiInstallResult registerFileWin32Apis(
     ApiRegistry& registry,
     GuestApiDispatcher& dispatcher,
