@@ -76,6 +76,7 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += memoryApis.apiCount;
     memoryThunksMapped_ = true;
+    crtExecutionContext_.codeRegions = &codeRegions_;
     guiExecutionContext_.codeRegions = &codeRegions_;
     guiExecutionContext_.exitAddress = &bootstrap_.exitAddress;
     const auto guiApis = registerGuiWin32Apis64(
@@ -115,7 +116,7 @@ bool GuestProcessRuntime64::initialize() {
     fileThunksMapped_ = true;
     const auto crtApis = registerCrtWin32Apis64(
         registry_, dispatcher_, *memory_, environment_, memoryManager_,
-        options_.crtThunkBase);
+        options_.crtThunkBase, &crtExecutionContext_);
     if (!crtApis.success) {
         std::string cleanupError;
         static_cast<void>(releaseApiSurface(cleanupError));
@@ -237,6 +238,12 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
                 });
             if (duplicate == codeRegions_.end()) codeRegions_.push_back(region);
         }
+
+        crtExecutionContext_.tebBase = bootstrap_.tebBase;
+        crtExecutionContext_.stackBase = options_.crtInvocationStackBase;
+        crtExecutionContext_.stackSize = options_.crtInvocationStackSize;
+        crtExecutionContext_.exitAddress = bootstrap_.exitAddress;
+        crtExecutionContext_.instructionLimit = options_.guestInitializationInstructionLimit;
 
         scheduler_ = std::make_unique<GuestThreadScheduler64>(
             *memory_, dispatcher_, codeRegions_, bootstrap_.exitAddress,
