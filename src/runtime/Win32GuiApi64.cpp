@@ -701,7 +701,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW", "GetParent",
-        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
+        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
         "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
         "InitCommonControls"
     };
@@ -1801,6 +1801,38 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 window.pendingHighSurrogate = 0U;
             }
             ret(cpu, 1U);
+            return true;
+        },
+        [state, &environment, &dispatcher](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto message = static_cast<std::uint32_t>(arg(cpu, Register64::rdx));
+            const auto wParam = arg(cpu, Register64::r8);
+            const auto lParam = static_cast<std::int64_t>(arg(cpu, Register64::r9));
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, handle, window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (window->editControl) {
+                environment.setLastError(kErrorNotSupported);
+                ret(cpu, 0U);
+                return true;
+            }
+            if (window->windowProcedure == 0U) {
+                ret(cpu, 0U);
+                return true;
+            }
+            std::uint64_t resultValue = 0U;
+            std::string diagnostic;
+            if (!invokeWindowProcedure(window->windowProcedure, handle, message,
+                    wParam, lParam, cpu, guest, dispatcher,
+                    state->executionContext, resultValue, &diagnostic)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, resultValue);
             return true;
         },
         [&environment](CpuState64& cpu, Memory64& guest) {
