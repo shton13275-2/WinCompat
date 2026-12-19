@@ -252,7 +252,7 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         "DeleteFileA", "DeleteFileW",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
         "GetFileInformationByHandle", "SetFileTime", "FindClose",
-        "FindFirstFileW", "FindNextFileW"
+        "FindFirstFileW", "FindNextFileW", "GetTempPathW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -873,6 +873,39 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         return true;
     };
 
+    const auto getTempPathW = [&fileSystem, &environment](
+        CpuState64& state, Memory64& guestMemory) {
+        constexpr std::array<std::uint8_t, 18U> kTempPath{
+            'C', 0U, ':', 0U, '\\', 0U, 'T', 0U, 'e', 0U,
+            'm', 0U, 'p', 0U, '\\', 0U, 0U, 0U};
+        constexpr std::uint32_t kRequiredCharacters = 9U;
+        const auto bufferLength = argument(state, 0U);
+        const auto output = argument(state, 1U);
+        if (bufferLength != 0U && output == 0U) {
+            environment.setLastError(kErrorInvalidParameter);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        if (bufferLength >= kRequiredCharacters) {
+            if (!guestMemory.writeBytes(output, kTempPath)) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            std::uint32_t error = 0U;
+            if (!fileSystem.createDirectory("C:/Temp", error) &&
+                error != kErrorAlreadyExists) {
+                environment.setLastError(error);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, kRequiredCharacters - 1U);
+            return true;
+        }
+        setReturnValue(state, kRequiredCharacters);
+        return true;
+    };
+
     const std::array<ApiDefinition, kFileWin32Api64Count> definitions{{
         {"CreateFileA", createFileA}, {"CreateFileW", createFileW},
         {"ReadFile", readFile}, {"WriteFile", writeFile},
@@ -892,7 +925,8 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         {"MoveFileA", moveFileA}, {"MoveFileW", moveFileW},
         {"GetFileInformationByHandle", getFileInformationByHandle},
         {"SetFileTime", setFileTime}, {"FindClose", findClose},
-        {"FindFirstFileW", findFirstFileW}, {"FindNextFileW", findNextFileW}
+        {"FindFirstFileW", findFirstFileW}, {"FindNextFileW", findNextFileW},
+        {"GetTempPathW", getTempPathW}
     }};
 
     const bool hadKernel32 = registry.hasModule("kernel32.dll");
