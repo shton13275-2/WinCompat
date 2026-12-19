@@ -2,15 +2,26 @@
 
 #include "wincompat/cpu/Memory64.hpp"
 #include "wincompat/runtime/Win32MemoryApi64.hpp"
+#include "wincompat/runtime/GuestApiDispatcher64.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kCrtWin32Api64Count = 13U;
+inline constexpr std::size_t kCrtWin32Api64Count = 14U;
 inline constexpr std::uint64_t kCrtWin32Api64DataOffset = 0x1000U;
 inline constexpr std::uint64_t kCrtWin32Api64DataBytes = 0x1000U;
+struct GuestCrtExecutionContext64 {
+    const std::vector<GuestCodeRegion64>* codeRegions{nullptr};
+    std::uint64_t tebBase{0U};
+    std::uint64_t stackBase{0U};
+    std::uint64_t stackSize{0U};
+    std::uint64_t exitAddress{0U};
+    std::uint64_t instructionLimit{100000U};
+};
+
 
 [[nodiscard]] Win32ApiInstallResult64 registerCrtWin32Apis64(
     ApiRegistry& registry,
@@ -18,6 +29,7 @@ inline constexpr std::uint64_t kCrtWin32Api64DataBytes = 0x1000U;
     cpu::Memory64& memory,
     Win32ApiEnvironment64& environment,
     GuestMemoryManager64& memoryManager,
-    std::uint64_t thunkBase);
+    std::uint64_t thunkBase,
+    GuestCrtExecutionContext64* executionContext = nullptr);
 
 } // namespace wincompat::runtime
