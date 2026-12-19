@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - wc-136-command-line-args
+      - wc-138-7za-console-imports
 
 permissions:
   contents: read
