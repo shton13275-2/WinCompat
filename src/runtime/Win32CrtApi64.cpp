@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -102,7 +103,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
 
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
         "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
-        "strcmp", "wcslen", "wcscmp"
+        "strcmp", "wcslen", "wcscmp", "rand", "srand", "wcsstr"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -169,6 +170,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
         return result;
     }
 
+    const auto randomState = std::make_shared<std::uint32_t>(1U);
     const std::array<ApiDefinition, kCrtWin32Api64Count> definitions{{
         {"malloc", [&memoryManager, &environment](CpuState64& state, Memory64&) {
             std::uint64_t address = 0U;
@@ -370,6 +372,75 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             }
             if (!terminated) environment.setLastError(kErrorNoAccess);
             setReturnValue(state, static_cast<std::uint64_t>(static_cast<std::int64_t>(comparison)));
+            return true;
+        }},
+        {"rand", [randomState](CpuState64& state, Memory64&) {
+            *randomState = *randomState * 214013U + 2531011U;
+            setReturnValue(state, (*randomState >> 16U) & 0x7FFFU);
+            return true;
+        }},
+        {"srand", [randomState](CpuState64& state, Memory64&) {
+            *randomState = static_cast<std::uint32_t>(argument(state, 0U));
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"wcsstr", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto haystack = argument(state, 0U);
+            const auto needle = argument(state, 1U);
+            if (haystack == 0U || needle == 0U) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            const auto readUnit = [&guestMemory](std::uint64_t base,
+                                                  std::uint64_t index,
+                                                  std::uint16_t& value) {
+                if (base > kMaximumUserAddress ||
+                    index > (kMaximumUserAddress - base) / 2U) return false;
+                std::array<std::uint8_t, 2U> bytes{};
+                if (!guestMemory.readBytes(base + index * 2U, bytes)) return false;
+                value = static_cast<std::uint16_t>(bytes[0] |
+                    (static_cast<std::uint16_t>(bytes[1]) << 8U));
+                return true;
+            };
+            std::uint16_t firstNeedle = 0U;
+            if (!readUnit(needle, 0U, firstNeedle)) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            if (firstNeedle == 0U) {
+                setReturnValue(state, haystack);
+                return true;
+            }
+            for (std::uint64_t start = 0U; start < kMaximumStringLength; ++start) {
+                std::uint16_t firstHay = 0U;
+                if (!readUnit(haystack, start, firstHay)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setReturnValue(state, 0U);
+                    return true;
+                }
+                if (firstHay == 0U) {
+                    setReturnValue(state, 0U);
+                    return true;
+                }
+                if (firstHay != firstNeedle) continue;
+                for (std::uint64_t offset = 1U; offset < kMaximumStringLength; ++offset) {
+                    std::uint16_t h = 0U, n = 0U;
+                    if (!readUnit(haystack, start + offset, h) ||
+                        !readUnit(needle, offset, n)) {
+                        environment.setLastError(kErrorNoAccess);
+                        setReturnValue(state, 0U);
+                        return true;
+                    }
+                    if (n == 0U) {
+                        setReturnValue(state, haystack + start * 2U);
+                        return true;
+                    }
+                    if (h != n || h == 0U) break;
+                }
+            }
+            setReturnValue(state, 0U);
             return true;
         }}
     }};
