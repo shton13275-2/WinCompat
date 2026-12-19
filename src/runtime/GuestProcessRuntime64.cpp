@@ -124,6 +124,7 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += crtApis.apiCount;
     crtThunksMapped_ = true;
+    crtDataMapped_ = true;
 
     // Register empty system-DLL namespaces so import binding can report the
     // exact unresolved symbols. These are diagnostic namespaces, not stubs:
@@ -458,6 +459,13 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
         mapped = false;
         return true;
     };
+    if (crtDataMapped_ && !memory_->unmap(
+            options_.crtThunkBase + kCrtWin32Api64DataOffset,
+            kCrtWin32Api64DataBytes)) {
+        error = "Could not unmap the process-owned x64 C runtime data range";
+        return false;
+    }
+    crtDataMapped_ = false;
     if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
                       threadThunksMapped_) ||
         !releaseRange(options_.crtThunkBase, kCrtWin32Api64Count,
