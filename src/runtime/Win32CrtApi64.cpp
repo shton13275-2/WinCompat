@@ -1,4 +1,5 @@
 #include "wincompat/runtime/Win32CrtApi64.hpp"
+#include "wincompat/runtime/GuestDllMainRunner64.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -76,7 +77,8 @@ bool readStringLength(Memory64& memory, std::uint64_t address,
 Win32ApiInstallResult64 registerCrtWin32Apis64(
     ApiRegistry& registry, GuestApiDispatcher64& dispatcher,
     cpu::Memory64& memory, Win32ApiEnvironment64& environment,
-    GuestMemoryManager64& memoryManager, std::uint64_t thunkBase) {
+    GuestMemoryManager64& memoryManager, std::uint64_t thunkBase,
+    GuestCrtExecutionContext64* executionContext) {
     Win32ApiInstallResult64 result{};
     result.thunkBase = thunkBase;
     if (thunkBase == 0U || thunkBase % kThunkStride != 0U ||
@@ -104,7 +106,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
 
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
         "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
-        "strcmp", "wcslen", "wcscmp", "rand", "srand", "wcsstr"
+        "strcmp", "wcslen", "wcscmp", "rand", "srand", "wcsstr", "_initterm"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -389,6 +391,46 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
         {"srand", [randomState](CpuState64& state, Memory64&) {
             randomState->store(static_cast<std::uint32_t>(argument(state, 0U)),
                                std::memory_order_relaxed);
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"_initterm", [&environment, &memory, &dispatcher, executionContext](
+            CpuState64& state, Memory64& guestMemory) {
+            const auto begin = argument(state, 0U);
+            const auto end = argument(state, 1U);
+            constexpr std::uint64_t kMaximumInitializers = 1U << 20U;
+            if (begin > end || ((end - begin) % sizeof(std::uint64_t)) != 0U ||
+                (end - begin) / sizeof(std::uint64_t) > kMaximumInitializers ||
+                (begin != end && !guestMemory.canRead(
+                    begin, static_cast<std::size_t>(end - begin))) ||
+                executionContext == nullptr ||
+                executionContext->codeRegions == nullptr ||
+                executionContext->tebBase == 0U ||
+                executionContext->stackBase == 0U ||
+                executionContext->stackSize < 0x1000U ||
+                executionContext->exitAddress == 0U ||
+                executionContext->instructionLimit == 0U) {
+                environment.setLastError(kErrorNoAccess);
+                return false;
+            }
+            for (auto slot = begin; slot < end; slot += sizeof(std::uint64_t)) {
+                std::uint64_t initializer = 0U;
+                if (!guestMemory.read64(slot, initializer)) {
+                    environment.setLastError(kErrorNoAccess);
+                    return false;
+                }
+                if (initializer == 0U) continue;
+                const auto executed = executeGuestFunction64(
+                    memory, initializer, executionContext->tebBase,
+                    *executionContext->codeRegions, dispatcher,
+                    executionContext->stackBase, executionContext->stackSize,
+                    executionContext->exitAddress,
+                    executionContext->instructionLimit);
+                if (!executed.success) {
+                    environment.setLastError(kErrorNoAccess);
+                    return false;
+                }
+            }
             setReturnValue(state, 0U);
             return true;
         }},
