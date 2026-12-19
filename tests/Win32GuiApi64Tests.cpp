@@ -324,7 +324,7 @@ int main() {
 
     const auto comctlBase = runtime::kGuiWin32Api64Count -
         runtime::kComctl32GuiWin32Api64Count;
-    constexpr std::uint64_t toolbarButtons = 0x1800U;
+    constexpr std::uint64_t toolbarButtons = 0x5000U;
     ok &= expect(memory.map(toolbarButtons, 0x1000U, {true, true, false}),
                  "maps toolbar button descriptors");
     const auto toolbar = [&]() {
