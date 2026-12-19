@@ -134,7 +134,13 @@ int main() {
                      getWindowTextLengthInvalid.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 0U,
                  "GetWindowTextLengthW safely rejects an invalid HWND");
-    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW"}) {
+    const auto setDlgItemTextInvalid = invoke(
+        33U, {0U, 1U, 0x1800U, 0U});
+    ok &= expect(setDlgItemTextInvalid.first.success &&
+                     setDlgItemTextInvalid.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "SetDlgItemTextW safely rejects an invalid parent HWND");
+    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW"}) {
         pe::ImportedSymbol symbol{};
         symbol.name = name;
         ok &= expect(registry.resolve("user32.dll", symbol).status ==
