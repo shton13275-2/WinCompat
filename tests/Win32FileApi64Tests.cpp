@@ -89,9 +89,7 @@ int main() {
 
     ok &= expect(writeWide(memory, kData, u"docs/*.txt"),
                  "writes UTF-16 search pattern");
-    auto first = invoke(registry, dispatcher, memory, "FindFirstFileW",
-                        kData, kData + 0x400U);
-    // Invoke directly once more to retain the returned CPU state.
+    ApiDispatchResult64 first{};
     CpuState64 findState{};
     set(findState, Register64::rsp, kStack + 0x100U);
     set(findState, Register64::rcx, kData);
