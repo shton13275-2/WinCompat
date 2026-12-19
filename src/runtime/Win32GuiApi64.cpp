@@ -701,7 +701,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW", "GetParent",
-        "GetDlgItem", "GetWindowTextLengthW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
+        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
         "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
         "InitCommonControls"
     };
@@ -1755,6 +1755,52 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ? window->editText.size()
                 : utf8ToUtf16(window->title).size();
             ret(cpu, static_cast<std::uint64_t>(length));
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            Window* parent = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), parent)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto requestedId = static_cast<std::uint32_t>(
+                arg(cpu, Register64::rdx));
+            auto child = std::find_if(
+                state->windows.begin(), state->windows.end(),
+                [parent, requestedId](const auto& entry) {
+                    return entry.second.parentWindowId == parent->id &&
+                           entry.second.controlId == requestedId;
+                });
+            if (child == state->windows.end()) {
+                ret(cpu, 0U);
+                return true;
+            }
+            std::string title;
+            if (!readWideString(guest, arg(cpu, Register64::r8), title)) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            auto& window = child->second;
+            platform::GuiCommand command{};
+            command.type = window.editControl
+                ? platform::GuiCommandType::updateEditControl
+                : platform::GuiCommandType::setWindowTitle;
+            command.windowId = window.id;
+            command.parentWindowId = window.parentWindowId;
+            command.text = title;
+            if (!state->bridge.publish(std::move(command))) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            window.title = title;
+            if (window.editControl) {
+                window.editText = utf8ToUtf16(title);
+                window.pendingHighSurrogate = 0U;
+            }
+            ret(cpu, 1U);
             return true;
         },
         [&environment](CpuState64& cpu, Memory64& guest) {
