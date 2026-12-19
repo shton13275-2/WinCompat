@@ -803,11 +803,6 @@ final class RuntimeController: ObservableObject {
         }
     }
 
-    func noteGuestManualInputFallback() {
-        guestInputDiagnostics = "manual keyboard fallback: parent window receives WM_CHAR"
-        log("Guest input: manual keyboard fallback enabled")
-    }
-
     func recordGuestInputFocusRequest(windowID: UInt64, requested: Bool) {
         let matchingControls = guestWindows.flatMap { window in
             window.editControls
@@ -847,15 +842,6 @@ final class RuntimeController: ObservableObject {
             window.isVisible && window.editControls.contains { control in
                 control.id == windowID && control.isVisible && control.isEditable
             }
-        }
-    }
-
-    // Some GUI programs draw their own input boxes instead of creating a
-    // native Win32 EDIT child. In that case, use the parent window as the
-    // text target and let the iOS text field act as its keyboard proxy.
-    func usesManualTextInputFallback(_ windowID: UInt64) -> Bool {
-        guestWindows.contains { window in
-            window.id == windowID && window.isVisible && window.editControls.isEmpty
         }
     }
 
@@ -1164,21 +1150,17 @@ struct ContentView: View {
                         let inputWindowID = resolvedEditTarget?.windowID ?? id
                         let inputX = resolvedEditTarget?.x ?? x
                         let inputY = resolvedEditTarget?.y ?? y
-                        let usesManualInput = type == 4 &&
-                            resolvedEditTarget == nil &&
-                            model.usesManualTextInputFallback(id)
+                        // Only real, editable Win32 EDIT controls may request
+                        // the native iOS keyboard. A click elsewhere in a guest
+                        // window must remain a mouse click, not become text focus.
                         let shouldFocusGuestTextInput =
                             type == 4 && (
                                 resolvedEditTarget != nil ||
-                                model.isTextInputControl(id) ||
-                                usesManualInput
+                                model.isTextInputControl(id)
                             )
                         model.recordGuestInputFocusRequest(
                             windowID: inputWindowID, requested: shouldFocusGuestTextInput
                         )
-                        if usesManualInput {
-                            model.noteGuestManualInputFallback()
-                        }
                         model.postGUIInput(
                             type: type, windowID: inputWindowID, x: inputX, y: inputY
                         )
