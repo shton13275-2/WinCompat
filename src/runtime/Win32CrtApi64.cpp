@@ -415,6 +415,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 environment.setLastError(kErrorNoAccess);
                 return false;
             }
+            std::uint64_t instructionsUsed = 0U;
             for (auto slot = begin; slot < end; slot += sizeof(std::uint64_t)) {
                 std::uint64_t initializer = 0U;
                 if (!guestMemory.read64(slot, initializer)) {
@@ -422,12 +423,17 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     return false;
                 }
                 if (initializer == 0U) continue;
+                if (instructionsUsed >= executionContext->instructionLimit) {
+                    environment.setLastError(kErrorNoAccess);
+                    return false;
+                }
                 const auto executed = executeGuestFunction64(
                     memory, initializer, executionContext->tebBase,
                     *executionContext->codeRegions, dispatcher,
                     executionContext->stackBase, executionContext->stackSize,
                     executionContext->exitAddress,
-                    executionContext->instructionLimit);
+                    executionContext->instructionLimit - instructionsUsed);
+                instructionsUsed += executed.instructionsExecuted;
                 if (!executed.success) {
                     environment.setLastError(kErrorNoAccess);
                     return false;
