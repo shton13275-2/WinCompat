@@ -287,7 +287,7 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         const auto bytesReadAddress = argument(state, 3U);
         std::uint64_t overlapped = 0U;
         if (!readStackArgument(state, guestMemory, 0x28U, overlapped) ||
-            rawHandle > std::numeric_limits<std::uint32_t>::max() ||
+            (rawHandle > std::numeric_limits<std::uint32_t>::max() && rawHandle != UINT64_MAX - 10U && rawHandle != UINT64_MAX - 11U) ||
             requested > kMaximumTransferBytes || bytesReadAddress == 0U ||
             !guestMemory.canWrite(bytesReadAddress, sizeof(std::uint32_t)) ||
             (requested != 0U && (buffer == 0U ||
