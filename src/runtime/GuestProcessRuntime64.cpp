@@ -4,6 +4,7 @@
 #include "wincompat/runtime/GuestProcessEnvironment64.hpp"
 #include "wincompat/runtime/GuestTlsStorage64.hpp"
 #include "wincompat/runtime/Win32FileApi64.hpp"
+#include "wincompat/runtime/Win32CrtApi64.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -111,6 +112,17 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += fileApis.apiCount;
     fileThunksMapped_ = true;
+    const auto crtApis = registerCrtWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_, memoryManager_,
+        options_.crtThunkBase);
+    if (!crtApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 C runtime API installation failed: " + crtApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += crtApis.apiCount;
+    crtThunksMapped_ = true;
     state_ = GuestProcessRuntimeState64::initialized;
     return true;
 }
@@ -429,6 +441,8 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
     };
     if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
                       threadThunksMapped_) ||
+        !releaseRange(options_.crtThunkBase, kCrtWin32Api64Count,
+                      crtThunksMapped_) ||
         !releaseRange(options_.fileThunkBase, kFileWin32Api64Count,
                       fileThunksMapped_) ||
         !releaseRange(options_.guiThunkBase, kGuiWin32Api64Count,
@@ -465,6 +479,11 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
             return false;
         }
         comctl32RegistryReleased_ = true;
+    }
+    if (registry_.hasModule("msvcrt.dll") &&
+        !registry_.unregisterModule("msvcrt.dll")) {
+        error = "Could not unregister the process msvcrt API namespace";
+        return false;
     }
     if (!kernel32RegistryReleased_) {
         if (registry_.hasModule("kernel32.dll") &&
