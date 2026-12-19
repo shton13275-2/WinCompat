@@ -90,6 +90,7 @@ final class RuntimeController: ObservableObject {
 
     @Published var status = "EXEファイルを選択してね"
     @Published var selectedFileName: String?
+    @Published var commandLineArguments = ""
     @Published var importedDLLNames: [String] = []
     @Published var hasRuntime = false
     @Published var canRun = false
@@ -543,12 +544,15 @@ final class RuntimeController: ObservableObject {
             preflightReport = inspectExecutable(data)
             let loadResult = data.withUnsafeBytes { rawBuffer in
                 ("C:/WinCompat/" + url.lastPathComponent).withCString { guestPath in
-                    wc_runtime_load_executable(
-                        runtime,
-                        rawBuffer.bindMemory(to: UInt8.self).baseAddress,
-                        rawBuffer.count,
-                        guestPath
-                    )
+                    commandLineArguments.withCString { commandLine in
+                        wc_runtime_load_executable_with_arguments(
+                            runtime,
+                            rawBuffer.bindMemory(to: UInt8.self).baseAddress,
+                            rawBuffer.count,
+                            guestPath,
+                            commandLine
+                        )
+                    }
                 }
             }
 
@@ -1531,6 +1535,16 @@ struct ContentView: View {
     private var fileLibrary: some View {
         NavigationStack {
             List {
+                Section("起動引数（任意）") {
+                    TextField("例: l archive.7z", text: $model.commandLineArguments)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.body, design: .monospaced))
+                    Text("EXEを読み込む前に指定してね。引用符で囲むと空白を含む引数も渡せるよ。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Windows実行ファイル") {
                     if let fileName = model.selectedFileName {
                         Label {

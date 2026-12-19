@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct wc_runtime {
     wincompat::cpu::Memory64 memory;
@@ -53,6 +54,71 @@ std::size_t utf8PrefixLength(std::string_view text,
         : (lead & 0xf8U) == 0xf0U ? 4U : 1U;
     return start + codePointLength <= length ? length : start;
 }
+
+bool parseGuestCommandLine(std::string_view commandLine,
+                           std::vector<std::string>& arguments) {
+    arguments.clear();
+    std::size_t cursor = 0U;
+    while (cursor < commandLine.size()) {
+        while (cursor < commandLine.size() &&
+               (commandLine[cursor] == ' ' || commandLine[cursor] == '\\t' ||
+                commandLine[cursor] == '\\r' || commandLine[cursor] == '\\n')) {
+            ++cursor;
+        }
+        if (cursor == commandLine.size()) break;
+
+        std::string value;
+        bool quoted = false;
+        bool started = false;
+        while (cursor < commandLine.size()) {
+            std::size_t backslashes = 0U;
+            while (cursor < commandLine.size() && commandLine[cursor] == '\\\\') {
+                ++backslashes;
+                ++cursor;
+            }
+
+            if (cursor < commandLine.size() && commandLine[cursor] == '"') {
+                value.append(backslashes / 2U, '\\\\');
+                if ((backslashes & 1U) != 0U) {
+                    value.push_back('"');
+                    ++cursor;
+                } else {
+                    ++cursor;
+                    if (quoted && cursor < commandLine.size() &&
+                        commandLine[cursor] == '"') {
+                        value.push_back('"');
+                        ++cursor;
+                    } else {
+                        quoted = !quoted;
+                    }
+                }
+                started = true;
+                continue;
+            }
+
+            value.append(backslashes, '\\\\');
+            if (cursor == commandLine.size() ||
+                (!quoted && (commandLine[cursor] == ' ' ||
+                             commandLine[cursor] == '\\t' ||
+                             commandLine[cursor] == '\\r' ||
+                             commandLine[cursor] == '\\n'))) {
+                break;
+            }
+            value.push_back(commandLine[cursor++]);
+            started = true;
+        }
+        if (started) {
+            if (arguments.size() >= 4096U) return false;
+            arguments.push_back(std::move(value));
+        }
+        while (cursor < commandLine.size() &&
+               (commandLine[cursor] == ' ' || commandLine[cursor] == '\\t' ||
+                commandLine[cursor] == '\\r' || commandLine[cursor] == '\\n')) {
+            ++cursor;
+        }
+    }
+    return true;
+}
 }
 
 extern "C" wc_runtime* wc_runtime_create(char* error_buffer, size_t error_buffer_size) {
@@ -76,15 +142,34 @@ extern "C" int wc_runtime_load_executable(
     const uint8_t* image_bytes,
     size_t image_size,
     const char* guest_path) {
+    return wc_runtime_load_executable_with_arguments(
+        runtime, image_bytes, image_size, guest_path, "");
+}
+
+extern "C" int wc_runtime_load_executable_with_arguments(
+    wc_runtime* runtime,
+    const uint8_t* image_bytes,
+    size_t image_size,
+    const char* guest_path,
+    const char* command_line_arguments) {
     if (runtime == nullptr || image_bytes == nullptr || image_size == 0U ||
         guest_path == nullptr || guest_path[0] == 0) {
         return WC_RUNTIME_ERROR;
     }
     try {
+        std::vector<std::string> arguments;
+        if (!parseGuestCommandLine(
+                command_line_arguments == nullptr
+                    ? std::string_view{} : std::string_view(command_line_arguments),
+                arguments)) {
+            runtime->lastError = "The command line contains too many arguments";
+            return WC_RUNTIME_ERROR;
+        }
         runtime->hasExitCode = false;
         runtime->exitCode = 0U;
         const auto image = std::span<const std::uint8_t>(image_bytes, image_size);
-        const auto result = runtime->process.loadProcess(image, guest_path);
+        const auto result = runtime->process.loadProcess(
+            image, guest_path, arguments);
         runtime->lastError = result.error;
         return result.success ? WC_RUNTIME_OK : WC_RUNTIME_ERROR;
     } catch (...) {

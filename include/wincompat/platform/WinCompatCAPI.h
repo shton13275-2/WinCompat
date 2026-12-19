@@ -86,6 +86,15 @@ int wc_runtime_load_executable(
     size_t image_size,
     const char* guest_path);
 
+// Loads an executable and parses command_line_arguments using Windows CRT
+// quoting rules. The executable path is supplied separately and becomes argv[0].
+int wc_runtime_load_executable_with_arguments(
+    wc_runtime* runtime,
+    const uint8_t* image_bytes,
+    size_t image_size,
+    const char* guest_path,
+    const char* command_line_arguments);
+
 // Adds a file to the guest virtual filesystem. Parent directories are created
 // as needed. This is used to provide imported DLL dependencies before loading
 // the executable. The path is guest-visible and never maps to a host path.
