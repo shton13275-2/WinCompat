@@ -74,6 +74,32 @@ int main() {
     const auto length = invoke("strlen", allocation.second, 0U, 0U);
     ok &= expect(length.first && length.second == 5U,
                  "strlen reads a bounded guest C string");
+
+    const std::array<std::uint8_t, 4U> alpha{'a', 'l', 'p', 'h'};
+    const std::array<std::uint8_t, 2U> aEnd{'a', 0U};
+    const std::array<std::uint8_t, 2U> bEnd{'b', 0U};
+    ok &= expect(memory.writeBytes(allocation.second + 16U, aEnd) &&
+                     memory.writeBytes(allocation.second + 20U, bEnd),
+                 "writes narrow strings for strcmp");
+    const auto equalText = invoke("strcmp", allocation.second + 16U,
+                                  allocation.second + 16U, 0U);
+    const auto orderedText = invoke("strcmp", allocation.second + 16U,
+                                    allocation.second + 20U, 0U);
+    ok &= expect(equalText.first && static_cast<std::int64_t>(equalText.second) == 0 &&
+                     orderedText.first && static_cast<std::int64_t>(orderedText.second) < 0,
+                 "strcmp compares guest strings with C ordering");
+
+    const std::array<std::uint8_t, 6U> wideA{'A', 0U, 'B', 0U, 0U, 0U};
+    const std::array<std::uint8_t, 4U> wideB{'A', 0U, 0U, 0U};
+    ok &= expect(memory.writeBytes(allocation.second + 32U, wideA) &&
+                     memory.writeBytes(allocation.second + 40U, wideB),
+                 "writes UTF-16 strings for wide CRT APIs");
+    const auto wideLength = invoke("wcslen", allocation.second + 32U, 0U, 0U);
+    const auto wideOrder = invoke("wcscmp", allocation.second + 32U,
+                                  allocation.second + 40U, 0U);
+    ok &= expect(wideLength.first && wideLength.second == 2U &&
+                     wideOrder.first && static_cast<std::int64_t>(wideOrder.second) > 0,
+                 "wcslen and wcscmp handle UTF-16 guest strings");
     const auto freed = invoke("free", allocation.second, 0U, 0U);
     ok &= expect(freed.first && freed.second == 0U,
                  "free releases the guest heap allocation");
