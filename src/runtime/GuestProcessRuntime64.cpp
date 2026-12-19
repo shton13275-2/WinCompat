@@ -124,6 +124,24 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += crtApis.apiCount;
     crtThunksMapped_ = true;
+
+    // Register empty system-DLL namespaces so import binding can report the
+    // exact unresolved symbols. These are diagnostic namespaces, not stubs:
+    // no import is considered resolved until a real export is installed.
+    constexpr std::array<std::string_view, 5U> diagnosticModules{
+        "comdlg32.dll", "oleaut32.dll", "ole32.dll",
+        "advapi32.dll", "shell32.dll"
+    };
+    for (const auto moduleName : diagnosticModules) {
+        if (!registry_.registerModule(moduleName)) {
+            std::string cleanupError;
+            static_cast<void>(releaseApiSurface(cleanupError));
+            return fail("Could not register diagnostic system-DLL namespace: " +
+                std::string(moduleName) +
+                (cleanupError.empty() ? std::string{} :
+                    "; cleanup also failed: " + cleanupError));
+        }
+    }
     state_ = GuestProcessRuntimeState64::initialized;
     return true;
 }
@@ -485,6 +503,18 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
         !registry_.unregisterModule("msvcrt.dll")) {
         error = "Could not unregister the process msvcrt API namespace";
         return false;
+    }
+    constexpr std::array<std::string_view, 5U> diagnosticModules{
+        "comdlg32.dll", "oleaut32.dll", "ole32.dll",
+        "advapi32.dll", "shell32.dll"
+    };
+    for (const auto moduleName : diagnosticModules) {
+        if (registry_.hasModule(moduleName) &&
+            !registry_.unregisterModule(moduleName)) {
+            error = "Could not unregister the process diagnostic API namespace: " +
+                std::string(moduleName);
+            return false;
+        }
     }
     if (!kernel32RegistryReleased_) {
         if (registry_.hasModule("kernel32.dll") &&
