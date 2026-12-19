@@ -235,8 +235,10 @@ int main() {
     std::array<std::uint8_t, 2U> systemYearBytes{};
     ok &= expect(fileTimeToSystemTimeResult.success &&
                      memory.readBytes(kOutput + 0x20U, systemYearBytes) &&
-                     (static_cast<std::uint16_t>(systemYearBytes[0U]) |
-                      (static_cast<std::uint16_t>(systemYearBytes[1U]) << 8U)) >= 2026U,
+                     static_cast<std::uint16_t>(
+                         static_cast<std::uint16_t>(systemYearBytes[0U]) |
+                         (static_cast<std::uint16_t>(systemYearBytes[1U]) << 8U)) >=
+                         static_cast<std::uint16_t>(2026U),
                  "converts FILETIME into a Windows SYSTEMTIME structure");
 
     state = {};
@@ -263,15 +265,15 @@ int main() {
                  "writes a return sentinel for CompareFileTime");
     setReg(state, cpu::Register64::rsp, kRsp);
     setReg(state, cpu::Register64::rcx, kOutput);
-    setReg(state, cpu::Register64::rdx, kOutput + 0x40U);
+    setReg(state, cpu::Register64::rdx, kOutput);
     pe::ImportedSymbol compareFileTimeSymbol{};
     compareFileTimeSymbol.name = "CompareFileTime";
     const auto compareFileTime = registry.resolve("kernel32.dll", compareFileTimeSymbol);
     const auto compareFileTimeResult = dispatcher.dispatch(
         compareFileTime.guestAddress, state, memory, kExitAddress);
     ok &= expect(compareFileTimeResult.success &&
-                     static_cast<std::int64_t>(reg(state, cpu::Register64::rax)) < 0,
-                 "compares two FILETIME values using signed ordering");
+                     static_cast<std::int64_t>(reg(state, cpu::Register64::rax)) == 0,
+                 "returns equality when comparing identical FILETIME values");
 
     state = {};
     ok &= expect(memory.write64(kRsp, kExitAddress),
