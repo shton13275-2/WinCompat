@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <new>
 #include <span>
 #include <string>
 #include <vector>
@@ -21,7 +20,6 @@ constexpr std::uint64_t kThunkBytes =
 constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint64_t kMaximumStringLength = 16U * 1024U * 1024U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
-constexpr std::uint32_t kErrorInvalidParameter = 87U;
 constexpr std::uint32_t kErrorNoAccess = 998U;
 
 std::uint64_t argument(const CpuState64& state, std::size_t index) noexcept {

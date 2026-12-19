@@ -7,6 +7,7 @@
 #include "wincompat/runtime/Win32CrtApi64.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <limits>
 #include <utility>
