@@ -85,7 +85,8 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
     }
 
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
-        "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen"
+        "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
+        "strcmp", "wcslen", "wcscmp"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -262,6 +263,74 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 return true;
             }
             setReturnValue(state, length);
+            return true;
+        }},
+        {"strcmp", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto left = argument(state, 0U);
+            const auto right = argument(state, 1U);
+            int comparison = 0;
+            for (std::uint64_t index = 0U; index < kMaximumStringLength; ++index) {
+                if (left > kMaximumUserAddress - index ||
+                    right > kMaximumUserAddress - index) {
+                    environment.setLastError(kErrorNoAccess);
+                    setReturnValue(state, 0U);
+                    return true;
+                }
+                std::uint8_t a = 0U, b = 0U;
+                if (!guestMemory.readBytes(left + index, std::span<std::uint8_t>(&a, 1U)) ||
+                    !guestMemory.readBytes(right + index, std::span<std::uint8_t>(&b, 1U))) {
+                    environment.setLastError(kErrorNoAccess);
+                    setReturnValue(state, 0U);
+                    return true;
+                }
+                if (a != b) { comparison = a < b ? -1 : 1; break; }
+                if (a == 0U) break;
+                if (index + 1U == kMaximumStringLength) {
+                    environment.setLastError(kErrorNoAccess);
+                }
+            }
+            setReturnValue(state, static_cast<std::uint64_t>(static_cast<std::int64_t>(comparison)));
+            return true;
+        }},
+        {"wcslen", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto address = argument(state, 0U);
+            std::uint64_t length = 0U;
+            if (address == 0U) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            for (; length < kMaximumStringLength; ++length) {
+                if (address > kMaximumUserAddress - length * 2U) break;
+                std::array<std::uint8_t, 2U> unit{};
+                if (!guestMemory.readBytes(address + length * 2U, unit)) break;
+                if (unit[0] == 0U && unit[1] == 0U) {
+                    setReturnValue(state, length);
+                    return true;
+                }
+            }
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"wcscmp", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto left = argument(state, 0U);
+            const auto right = argument(state, 1U);
+            int comparison = 0;
+            bool terminated = false;
+            for (std::uint64_t index = 0U; index < kMaximumStringLength; ++index) {
+                if (left > kMaximumUserAddress - index * 2U ||
+                    right > kMaximumUserAddress - index * 2U) break;
+                std::array<std::uint8_t, 2U> a{}, b{};
+                if (!guestMemory.readBytes(left + index * 2U, a) ||
+                    !guestMemory.readBytes(right + index * 2U, b)) break;
+                const auto av = static_cast<std::uint16_t>(a[0] | (a[1] << 8U));
+                const auto bv = static_cast<std::uint16_t>(b[0] | (b[1] << 8U));
+                if (av != bv) { comparison = av < bv ? -1 : 1; terminated = true; break; }
+                if (av == 0U) { terminated = true; break; }
+            }
+            if (!terminated) environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, static_cast<std::uint64_t>(static_cast<std::int64_t>(comparison)));
             return true;
         }}
     }};
