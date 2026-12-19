@@ -24,7 +24,10 @@ GuestProcessRuntime64::GuestProcessRuntime64(
       moduleManager_(memory, fileSystem, registry_),
       memoryManager_(memory) {
     environment_.setStandardOutputHandler([this](std::string_view text) {
-        standardOutput_.append(text.data(), text.size());
+        constexpr std::size_t maximumCapturedOutput = 4U * 1024U * 1024U;
+        const auto remaining = maximumCapturedOutput - standardOutput_.size();
+        const auto count = std::min(text.size(), remaining);
+        if (count != 0U) standardOutput_.append(text.data(), count);
     });
     options_.bootstrap.processId = options.processId;
     options_.bootstrap.threadId = options.primaryThreadId;
