@@ -29,9 +29,7 @@ std::string parentDirectory(std::string_view path) {
 std::string describeUnresolvedImports(
     const std::vector<UnresolvedImport64>& unresolved) {
     std::string result = "Unresolved imports: ";
-    constexpr std::size_t maximumDetails = 12U;
-    const auto count = std::min(unresolved.size(), maximumDetails);
-    for (std::size_t index = 0U; index < count; ++index) {
+    for (std::size_t index = 0U; index < unresolved.size(); ++index) {
         if (index != 0U) result += ", ";
         const auto& item = unresolved[index];
         result += item.module;
@@ -47,11 +45,6 @@ std::string describeUnresolvedImports(
         } else {
             result += " (function unavailable)";
         }
-    }
-    if (unresolved.size() > maximumDetails) {
-        result += ", and ";
-        result += std::to_string(unresolved.size() - maximumDetails);
-        result += " more";
     }
     return result;
 }
@@ -663,11 +656,8 @@ bool GuestModuleManager64::loadDependenciesForImage(
                 continue;
             }
             error += " [";
-            constexpr std::size_t maximumSymbolsPerModule = 8U;
-            const auto symbolCount = std::min(
-                importedModule->symbols.size(), maximumSymbolsPerModule);
             for (std::size_t symbolIndex = 0U;
-                 symbolIndex < symbolCount; ++symbolIndex) {
+                 symbolIndex < importedModule->symbols.size(); ++symbolIndex) {
                 if (symbolIndex != 0U) error += ", ";
                 const auto& symbol = importedModule->symbols[symbolIndex];
                 if (symbol.byOrdinal) {
@@ -676,12 +666,6 @@ bool GuestModuleManager64::loadDependenciesForImage(
                 } else {
                     error += symbol.name;
                 }
-            }
-            if (importedModule->symbols.size() > maximumSymbolsPerModule) {
-                error += ", +";
-                error += std::to_string(
-                    importedModule->symbols.size() - maximumSymbolsPerModule);
-                error += " more";
             }
             error += "]";
         }
