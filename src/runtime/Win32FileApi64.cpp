@@ -228,7 +228,14 @@ bool writeFindStreamDataW(
         bytes[part] = static_cast<std::uint8_t>(entry.size >> (part * 8U));
     }
     constexpr std::array<char16_t, 8U> kDefaultStreamName{
-        u':', u':', u'
+        u':', u':', u'$', u'D', u'A', u'T', u'A', static_cast<char16_t>(0U)};
+    for (std::size_t index = 0U; index < kDefaultStreamName.size(); ++index) {
+        const auto unit = static_cast<std::uint16_t>(kDefaultStreamName[index]);
+        bytes[8U + index * 2U] = static_cast<std::uint8_t>(unit);
+        bytes[9U + index * 2U] = static_cast<std::uint8_t>(unit >> 8U);
+    }
+    return memory.writeBytes(output, bytes);
+}
 
 } // namespace
 
