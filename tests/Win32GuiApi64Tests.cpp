@@ -322,6 +322,46 @@ int main() {
                      command.text == "GUI smoke test",
                  "CreateWindowExW publishes the native window creation command");
 
+    const auto comctlBase = runtime::kGuiWin32Api64Count -
+        runtime::kComctl32GuiWin32Api64Count;
+    constexpr std::uint64_t toolbarButtons = 0x1800U;
+    ok &= expect(memory.map(toolbarButtons, 0x1000U, {true, true, false}),
+                 "maps toolbar button descriptors");
+    const auto toolbar = [&]() {
+        cpu::CpuState64 state{};
+        state.registers[cpu::registerIndex(cpu::Register64::rsp)] = kStack;
+        state.registers[cpu::registerIndex(cpu::Register64::rcx)] = hwnd;
+        state.registers[cpu::registerIndex(cpu::Register64::rdx)] = 0x00000100U;
+        state.registers[cpu::registerIndex(cpu::Register64::r8)] = 1001U;
+        state.registers[cpu::registerIndex(cpu::Register64::r9)] = 1U;
+        const std::array<std::uint64_t, 9U> stackArgs{
+            0U, 0U, toolbarButtons, 1U, 24U, 24U, 16U, 16U, 32U};
+        static_cast<void>(memory.write64(kStack, kReturnAddress));
+        for (std::size_t i = 0U; i < stackArgs.size(); ++i)
+            static_cast<void>(memory.write64(kStack + 0x28U + i * 8U, stackArgs[i]));
+        const auto dispatched = dispatcher.dispatch(
+            kThunkBase + (comctlBase + 6U) * 16U, state, memory);
+        return std::pair<runtime::ApiDispatchResult64, cpu::CpuState64>{dispatched, state};
+    }();
+    const auto toolbarHwnd = toolbar.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(toolbar.first.success && toolbarHwnd != 0U &&
+                     bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::createWindow &&
+                     command.parentWindowId == (hwnd & 0x0000ffffffffffffULL) &&
+                     command.text == "Toolbar",
+                 "CreateToolbarEx creates a guest-visible child toolbar");
+    const auto status = invoke(comctlBase + 7U,
+        {0x00000100U, title, hwnd, 1002U});
+    const auto statusHwnd = status.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(status.first.success && statusHwnd != 0U &&
+                     bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::createWindow &&
+                     command.parentWindowId == (hwnd & 0x0000ffffffffffffULL) &&
+                     command.text == "GUI smoke test",
+                 "CreateStatusWindowW creates a child status bar with initial text");
+
     const auto shown = invoke(2U, {hwnd, 5U, 0U, 0U});
     ok &= expect(shown.first.success, "ShowWindow accepts the created HWND");
     ok &= expect(bridge.poll(command) &&
