@@ -170,6 +170,35 @@ int main() {
     ok &= expect(removeMenuItem.first.success &&
                      removeMenuItem.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
                  "RemoveMenu removes an item by command ID");
+    ok &= expect(write32(memory, 0x1900U, 80U) &&
+                     write32(memory, 0x1904U, 0x00000103U),
+                 "prepares MENUITEMINFOW for reading state and ID");
+    const auto getMenuItemInfo = invoke(
+        menuApiBase + 10U, {popupHandle, 0U, 1U, 0x1900U});
+    std::uint32_t returnedMenuItemId = 0U;
+    ok &= expect(getMenuItemInfo.first.success &&
+                     memory.read32(0x1910U, returnedMenuItemId) &&
+                     returnedMenuItemId == 123U,
+                 "GetMenuItemInfoW returns the stored command ID");
+    ok &= expect(write32(memory, 0x1904U, 0x1U) &&
+                     write32(memory, 0x190cU, 0x8U),
+                 "prepares checked state for MENUITEMINFOW update");
+    const auto setMenuItemInfo = invoke(
+        menuApiBase + 11U, {popupHandle, 123U, 0U, 0x1900U});
+    ok &= expect(setMenuItemInfo.first.success &&
+                     setMenuItemInfo.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "SetMenuItemInfoW updates an item by command ID");
+    ok &= expect(write32(memory, 0x1900U, 80U) &&
+                     write32(memory, 0x1904U, 0x2U) &&
+                     write32(memory, 0x1910U, 456U),
+                 "prepares a new MENUITEMINFOW item");
+    const auto insertMenuItem = invoke(
+        menuApiBase + 12U, {popupHandle, 1U, 1U, 0x1900U});
+    ok &= expect(insertMenuItem.first.success &&
+                     insertMenuItem.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "InsertMenuItemW inserts an item at a position");
     const auto destroyPopupMenu = invoke(menuApiBase + 1U, {popupHandle, 0U, 0U, 0U});
     ok &= expect(destroyPopupMenu.first.success &&
                      destroyPopupMenu.second.registers[
@@ -181,7 +210,7 @@ int main() {
                      setDlgItemTextInvalid.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 0U,
                  "SetDlgItemTextW safely rejects an invalid parent HWND");
-    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "RemoveMenu", "EnableMenuItem", "CheckMenuItem", "GetSubMenu"}) {
+    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "RemoveMenu", "EnableMenuItem", "CheckMenuItem", "GetSubMenu", "GetMenuItemInfoW", "SetMenuItemInfoW", "InsertMenuItemW"}) {
         pe::ImportedSymbol symbol{};
         symbol.name = name;
         ok &= expect(registry.resolve("user32.dll", symbol).status ==
