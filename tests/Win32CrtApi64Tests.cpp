@@ -58,9 +58,9 @@ int main() {
     };
 
     const auto allocation = invoke("malloc", 96U, 0U, 0U);
-    ok &= expect(allocation.first && grown.second != 0U,
+    ok &= expect(allocation.first && allocation.second != 0U,
                  "malloc returns a guest heap allocation");
-    const auto grown = invoke("realloc", grown.second, 128U, 0U);
+    const auto grown = invoke("realloc", allocation.second, 128U, 0U);
     ok &= expect(grown.first && grown.second != 0U,
                  "realloc grows an existing guest allocation");
     const auto fill = invoke("memset", grown.second, 0x41U, 5U);
