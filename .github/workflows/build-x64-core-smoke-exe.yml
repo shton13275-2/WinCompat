@@ -11,6 +11,7 @@ on:
       - "src/**"
       - "include/**"
       - "tests/ExeSmokeRunner.cpp"
+      - "tests/X64InterpreterTests.cpp"
       - "CMakeLists.txt"
       - ".github/workflows/build-x64-core-smoke-exe.yml"
   workflow_dispatch:
@@ -51,10 +52,13 @@ jobs:
             exit 1
           fi
 
-      - name: Build WinCompat host-side smoke runner
+      - name: Build WinCompat host-side smoke runner and x64 interpreter tests
         run: |
           cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target wincompat_exe_smoke_runner --parallel 2
+          cmake --build build --target wincompat_exe_smoke_runner wincompat_x64_cpu_tests --parallel 2
+
+      - name: Run x64 interpreter regression tests
+        run: ./build/wincompat_x64_cpu_tests
 
       - name: Execute the real PE32+ EXE through WinCompat
         run: |
