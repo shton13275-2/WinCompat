@@ -1,4 +1,6 @@
 #include "wincompat/runtime/Win32Api64.hpp"
+#include "wincompat/runtime/Win32FileApi64.hpp"
+#include "wincompat/runtime/Win32FileApi.hpp"
 
 #include <array>
 #include <cstdint>
@@ -25,6 +27,17 @@ void setReg(wincompat::cpu::CpuState64& state,
     state.registers[wincompat::cpu::registerIndex(index)] = value;
 }
 
+bool read32(wincompat::cpu::Memory64& memory, std::uint64_t address,
+            std::uint32_t& value) {
+    std::array<std::uint8_t, 4U> bytes{};
+    if (!memory.readBytes(address, bytes)) return false;
+    value = static_cast<std::uint32_t>(bytes[0U]) |
+        (static_cast<std::uint32_t>(bytes[1U]) << 8U) |
+        (static_cast<std::uint32_t>(bytes[2U]) << 16U) |
+        (static_cast<std::uint32_t>(bytes[3U]) << 24U);
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -37,6 +50,7 @@ int main() {
     runtime::Win32ApiEnvironment64 environment(42U, 7U);
     constexpr std::uint64_t kCommandLine = 0x0000000060000800ULL;
     constexpr std::uint64_t kThunkBase = 0x0000000050000000ULL;
+    constexpr std::uint64_t kFileThunkBase = 0x0000000050002800ULL;
     constexpr std::uint64_t kStackBase = 0x0000000060000000ULL;
     constexpr std::uint64_t kExitAddress = 0x0000000070000000ULL;
     constexpr std::uint64_t kTebBase = 0x0000000072000000ULL;
@@ -54,6 +68,13 @@ int main() {
                      installed.apiCount == runtime::kCoreWin32Api64Count &&
                      dispatcher.hasHandler(kThunkBase),
                  "installs the initial x64 kernel32 API thunk set");
+
+    runtime::VirtualFileSystem fileSystem(0x10000U);
+    const auto fileApis = runtime::registerFileWin32Apis64(
+        registry, dispatcher, memory, environment, fileSystem, kFileThunkBase);
+    ok &= expect(fileApis.success &&
+                     fileApis.apiCount == runtime::kFileWin32Api64Count,
+                 "installs the x64 file APIs used by 7za");
 
     pe::ImportedSymbol tickSymbol{};
     tickSymbol.name = "GetTickCount64";
@@ -211,6 +232,73 @@ int main() {
     ok &= expect(oemCodePageResult.success &&
                      reg(state, cpu::Register64::rax) == 437U,
                  "reports the configured Windows OEM code page");
+
+    std::uint32_t fileHandle = 0U, fileError = 0U, bytesWritten = 0U;
+    ok &= expect(fileSystem.createFile(
+                     "C:/archive.7z", runtime::kGenericWrite,
+                     runtime::kCreateAlways, fileHandle, fileError),
+                 "creates an archive fixture in the guest VFS");
+    const std::array<std::uint8_t, 3U> archiveBytes{0x37U, 0x7AU, 0xBCU};
+    ok &= expect(fileSystem.writeFile(fileHandle, archiveBytes, bytesWritten, fileError) &&
+                     bytesWritten == archiveBytes.size(),
+                 "writes the archive fixture to the guest VFS");
+    std::uint32_t closeError = 0U;
+    ok &= expect(fileSystem.closeHandle(fileHandle, closeError),
+                 "closes the archive fixture handle");
+
+    constexpr std::uint64_t kFindPattern = kStackBase + 0x800U;
+    constexpr std::uint64_t kFindData = kStackBase + 0x300U;
+    const std::array<std::uint8_t, 28U> findPatternBytes{
+        'C',0U,':',0U,'/',0U,'a',0U,'r',0U,'c',0U,'h',0U,'i',0U,
+        'v',0U,'e',0U,'.',0U,'7',0U,'z',0U,0U,0U};
+    ok &= expect(memory.writeBytes(kFindPattern, findPatternBytes),
+                 "writes the UTF-16 archive search pattern");
+    pe::ImportedSymbol findFirstSymbol{};
+    findFirstSymbol.name = "FindFirstFileW";
+    pe::ImportedSymbol findNextSymbol{};
+    findNextSymbol.name = "FindNextFileW";
+    pe::ImportedSymbol findCloseSymbol{};
+    findCloseSymbol.name = "FindClose";
+    const auto findFirst = registry.resolve("kernel32.dll", findFirstSymbol);
+    const auto findNext = registry.resolve("kernelbase.dll", findNextSymbol);
+    const auto findClose = registry.resolve("kernel32.dll", findCloseSymbol);
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for FindFirstFileW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, kFindPattern);
+    setReg(state, cpu::Register64::rdx, kFindData);
+    const auto findFirstResult = dispatcher.dispatch(
+        findFirst.guestAddress, state, memory, kExitAddress);
+    const auto searchHandle = reg(state, cpu::Register64::rax);
+    std::uint32_t foundAttributes = 0U, foundSize = 0U;
+    ok &= expect(findFirstResult.success && searchHandle != 0xFFFFFFFFU &&
+                     read32(memory, kFindData, foundAttributes) &&
+                     read32(memory, kFindData + 32U, foundSize) &&
+                     foundSize == archiveBytes.size(),
+                 "FindFirstFileW returns archive metadata and a search handle");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for FindNextFileW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, searchHandle);
+    setReg(state, cpu::Register64::rdx, kFindData);
+    const auto findNextResult = dispatcher.dispatch(
+        findNext.guestAddress, state, memory, kExitAddress);
+    ok &= expect(findNextResult.success && reg(state, cpu::Register64::rax) == 0U &&
+                     environment.lastError() == runtime::kErrorNoMoreFiles,
+                 "FindNextFileW reports the end of the search");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for FindClose");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, searchHandle);
+    const auto findCloseResult = dispatcher.dispatch(
+        findClose.guestAddress, state, memory, kExitAddress);
+    ok &= expect(findCloseResult.success && reg(state, cpu::Register64::rax) == 1U,
+                 "FindClose releases the VFS search handle");
 
     // Exercise every partial-registration boundary. Each injected failure must
     // leave no thunk mapping, dispatcher handler, or newly-created module.
