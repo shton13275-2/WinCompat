@@ -120,9 +120,19 @@ int main() {
     const auto wideLength = invoke("wcslen", allocation.second + 32U, 0U, 0U);
     const auto wideOrder = invoke("wcscmp", allocation.second + 32U,
                                   allocation.second + 40U, 0U);
+    const std::array<std::uint8_t, 4U> wideNeedle{'B', 0U, 0U, 0U};
+    ok &= expect(memory.writeBytes(allocation.second + 48U, wideNeedle),
+                 "writes a UTF-16 substring needle");
+    const auto wideSearch = invoke("wcsstr", allocation.second + 32U,
+                                   allocation.second + 48U, 0U);
     ok &= expect(wideLength.first && wideLength.second == 2U &&
-                     wideOrder.first && static_cast<std::int64_t>(wideOrder.second) > 0,
-                 "wcslen and wcscmp handle UTF-16 guest strings");
+                     wideOrder.first && static_cast<std::int64_t>(wideOrder.second) > 0 &&
+                     wideSearch.first && wideSearch.second == allocation.second + 34U,
+                 "wide string length, comparison, and substring search work");
+    const auto seed = invoke("srand", 1U, 0U, 0U);
+    const auto random = invoke("rand", 0U, 0U, 0U);
+    ok &= expect(seed.first && random.first && random.second == 41U,
+                 "MSVCRT rand follows the seeded 15-bit sequence");
     const auto freed = invoke("free", allocation.second, 0U, 0U);
     ok &= expect(freed.first && freed.second == 0U,
                  "free releases the guest heap allocation");
