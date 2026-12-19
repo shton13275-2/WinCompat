@@ -651,7 +651,39 @@ bool GuestModuleManager64::loadDependenciesForImage(
         error = "Could not locate PE32+ dependencies: ";
         for (std::size_t index = 0U; index < missingDependencies.size(); ++index) {
             if (index != 0U) error += ", ";
-            error += missingDependencies[index];
+            const auto& missingName = missingDependencies[index];
+            error += missingName;
+            const auto importedModule = std::find_if(
+                imports.modules.begin(), imports.modules.end(),
+                [&missingName](const pe::ImportedModule& candidate) {
+                    return lowerAscii(candidate.name) == lowerAscii(missingName);
+                });
+            if (importedModule == imports.modules.end() ||
+                importedModule->symbols.empty()) {
+                continue;
+            }
+            error += " [";
+            constexpr std::size_t maximumSymbolsPerModule = 8U;
+            const auto symbolCount = std::min(
+                importedModule->symbols.size(), maximumSymbolsPerModule);
+            for (std::size_t symbolIndex = 0U;
+                 symbolIndex < symbolCount; ++symbolIndex) {
+                if (symbolIndex != 0U) error += ", ";
+                const auto& symbol = importedModule->symbols[symbolIndex];
+                if (symbol.byOrdinal) {
+                    error += "#";
+                    error += std::to_string(symbol.ordinal);
+                } else {
+                    error += symbol.name;
+                }
+            }
+            if (importedModule->symbols.size() > maximumSymbolsPerModule) {
+                error += ", +";
+                error += std::to_string(
+                    importedModule->symbols.size() - maximumSymbolsPerModule);
+                error += " more";
+            }
+            error += "]";
         }
         return false;
     }
