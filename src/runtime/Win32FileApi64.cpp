@@ -9,6 +9,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -358,7 +359,18 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
                 return true;
             }
             std::uint32_t count = 0U, error = 0U;
-            if (!fileSystem.writeFile(static_cast<std::uint32_t>(rawHandle),
+            constexpr std::uint64_t stdoutHandle = UINT64_MAX - 10U;
+            constexpr std::uint64_t stderrHandle = UINT64_MAX - 11U;
+            if (rawHandle == stdoutHandle || rawHandle == stderrHandle) {
+                const std::string_view output(
+                    reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                if (!environment.writeStandardOutput(output)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setReturnValue(state, 0U);
+                    return true;
+                }
+                count = static_cast<std::uint32_t>(bytes.size());
+            } else if (!fileSystem.writeFile(static_cast<std::uint32_t>(rawHandle),
                     bytes, count, error)) {
                 environment.setLastError(error);
                 setReturnValue(state, 0U);
