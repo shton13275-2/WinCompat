@@ -71,6 +71,7 @@ GuestFunctionExecutionResult64 executeGuestFunction64(
     initialState.registers[cpu::registerIndex(cpu::Register64::rsp)] = initialRsp;
     const auto execution = run64WithApiDispatch(
         memory, codeRegions, initialState, dispatcher, exitAddress, instructionLimit);
+    result.instructionsExecuted = execution.instructionsExecuted;
     if (!memory.unmap(stackBase, stackSize)) {
         result.error = "Could not release the guest function stack";
         return result;
