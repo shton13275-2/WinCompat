@@ -141,6 +141,19 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             setReturnValue(state, address);
             return true;
         }},
+        {"free", [&memoryManager, &environment](CpuState64& state, Memory64&) {
+            const auto address = argument(state, 0U);
+            if (address == 0U) {
+                setReturnValue(state, 0U);
+                return true;
+            }
+            std::uint32_t error = 0U;
+            const bool success = memoryManager.heapFree(
+                memoryManager.processHeapHandle(), 0U, address, error);
+            if (!success) environment.setLastError(error);
+            setReturnValue(state, 0U);
+            return true;
+        }},
         {"realloc", [&memoryManager, &environment](CpuState64& state, Memory64&) {
             const auto address = argument(state, 0U);
             const auto size = argument(state, 1U);
@@ -159,19 +172,6 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             }
             if (!success) environment.setLastError(error);
             setReturnValue(state, success ? output : 0U);
-            return true;
-        }},
-        {"free", [&memoryManager, &environment](CpuState64& state, Memory64&) {
-            const auto address = argument(state, 0U);
-            if (address == 0U) {
-                setReturnValue(state, 0U);
-                return true;
-            }
-            std::uint32_t error = 0U;
-            const bool success = memoryManager.heapFree(
-                memoryManager.processHeapHandle(), 0U, address, error);
-            if (!success) environment.setLastError(error);
-            setReturnValue(state, 0U);
             return true;
         }},
         {"memcpy", [&environment](CpuState64& state, Memory64& guestMemory) {
