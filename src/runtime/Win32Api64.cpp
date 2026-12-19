@@ -18,6 +18,7 @@ constexpr std::uint64_t kThunkBytes =
 constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint64_t kFileTimeUnixEpochOffset = 116444736000000000ULL;
 constexpr std::uint64_t kPerformanceFrequency = 1000000000ULL;
+constexpr std::uint32_t kWindows10Version19045 = 0x4A61000AU;
 
 using cpu::CpuState64;
 using cpu::Memory64;
@@ -312,7 +313,13 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         "GetSystemInfo",
         "GetNativeSystemInfo",
         "VirtualQuery",
-        "GetCommandLineW"
+        "GetCommandLineW",
+        "GetSystemTimeAsFileTime",
+        "GetCurrentProcess",
+        "GetOEMCP",
+        "GetLargePageMinimum",
+        "GetVersion",
+        "IsProcessorFeaturePresent"
     };
     for (std::size_t index = 0U; index < kNames.size(); ++index) {
         const auto address = thunkBase +
@@ -469,6 +476,39 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         }},
         {"GetCommandLineW", [&environment](CpuState64& state, Memory64&) {
             setReturnValue(state, environment.commandLineAddress());
+            return true;
+        }},
+        {"GetSystemTimeAsFileTime", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto output = argument(state, 0U);
+            if (output == 0U ||
+                !guestMemory.write64(output, Win32ApiEnvironment64::systemTimeAsFileTime())) {
+                environment.setLastError(kWin32ErrorNoAccess64);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"GetCurrentProcess", [](CpuState64& state, Memory64&) {
+            setReturnValue(state, 0xFFFFFFFFFFFFFFFFULL);
+            return true;
+        }},
+        {"GetOEMCP", [](CpuState64& state, Memory64&) {
+            setReturnValue(state, 437U);
+            return true;
+        }},
+        {"GetLargePageMinimum", [](CpuState64& state, Memory64&) {
+            setReturnValue(state, 0U);
+            return true;
+        }},
+        {"GetVersion", [](CpuState64& state, Memory64&) {
+            setReturnValue(state, kWindows10Version19045);
+            return true;
+        }},
+        {"IsProcessorFeaturePresent", [](CpuState64& state, Memory64&) {
+            const auto feature = argument(state, 0U);
+            const bool supported = feature == 6U || feature == 10U;
+            setReturnValue(state, supported ? 1U : 0U);
             return true;
         }}
     }};
