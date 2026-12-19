@@ -361,6 +361,15 @@ int main() {
                      command.parentWindowId == (hwnd & 0x0000ffffffffffffULL) &&
                      command.text == "GUI smoke test",
                  "CreateStatusWindowW creates a child status bar with initial text");
+    const auto statusText = invoke(34U,
+        {statusHwnd, 0x040bU, 0U, updatedTitle});
+    ok &= expect(statusText.first.success &&
+                     statusText.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U &&
+                     bridge.poll(command) &&
+                     command.type == platform::GuiCommandType::setWindowTitle &&
+                     command.text == "Updated title",
+                 "SendMessageW handles the Unicode SB_SETTEXTW status-bar message");
 
     const auto shown = invoke(2U, {hwnd, 5U, 0U, 0U});
     ok &= expect(shown.first.success, "ShowWindow accepts the created HWND");
