@@ -170,6 +170,48 @@ int main() {
                      reg(state, cpu::Register64::rax) == kCommandLine,
                  "returns the process-owned UTF-16 command line from GetCommandLineW");
 
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetCurrentProcess");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    pe::ImportedSymbol currentProcessSymbol{};
+    currentProcessSymbol.name = "GetCurrentProcess";
+    const auto getCurrentProcess = registry.resolve("kernel32.dll", currentProcessSymbol);
+    const auto currentProcessResult = dispatcher.dispatch(
+        getCurrentProcess.guestAddress, state, memory, kExitAddress);
+    ok &= expect(currentProcessResult.success &&
+                     reg(state, cpu::Register64::rax) == 0xFFFFFFFFFFFFFFFFULL,
+                 "returns the documented current-process pseudo handle");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetSystemTimeAsFileTime");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, kOutput);
+    pe::ImportedSymbol systemTimeSymbol{};
+    systemTimeSymbol.name = "GetSystemTimeAsFileTime";
+    const auto getSystemTime = registry.resolve("kernel32.dll", systemTimeSymbol);
+    const auto systemTimeResult = dispatcher.dispatch(
+        getSystemTime.guestAddress, state, memory, kExitAddress);
+    std::uint64_t fileTime = 0U;
+    ok &= expect(systemTimeResult.success &&
+                     memory.read64(kOutput, fileTime) &&
+                     fileTime > 116444736000000000ULL,
+                 "writes a Windows FILETIME value for the current system time");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetOEMCP");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    pe::ImportedSymbol oemCodePageSymbol{};
+    oemCodePageSymbol.name = "GetOEMCP";
+    const auto getOemCodePage = registry.resolve("kernel32.dll", oemCodePageSymbol);
+    const auto oemCodePageResult = dispatcher.dispatch(
+        getOemCodePage.guestAddress, state, memory, kExitAddress);
+    ok &= expect(oemCodePageResult.success &&
+                     reg(state, cpu::Register64::rax) == 437U,
+                 "reports the configured Windows OEM code page");
+
     // Exercise every partial-registration boundary. Each injected failure must
     // leave no thunk mapping, dispatcher handler, or newly-created module.
     for (std::size_t failAt = 0U; failAt < runtime::kCoreWin32Api64Count * 3U; ++failAt) {
