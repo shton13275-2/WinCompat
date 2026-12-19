@@ -64,6 +64,8 @@ struct GuestProcessRuntimeOptions64 {
     std::uint64_t tebMinimumAddress{0x0000000076000000ULL};
     std::uint64_t tebMaximumAddressExclusive{0x000000007F000000ULL};
     std::uint64_t guestInitializationInstructionLimit{100000U};
+    std::uint64_t crtInvocationStackBase{0x0000000075000000ULL};
+    std::uint64_t crtInvocationStackSize{64U * 1024U};
 };
 
 struct GuestProcessRuntimeLoadResult64 {
@@ -123,6 +125,7 @@ private:
     Win32ApiEnvironment64 environment_;
     GuestModuleManager64 moduleManager_;
     GuestMemoryManager64 memoryManager_;
+    GuestCrtExecutionContext64 crtExecutionContext_;
     platform::GuiBridge guiBridge_;
     Win32GuiExecutionContext64 guiExecutionContext_{};
     GuestProcessStartup64 processStartup_;
