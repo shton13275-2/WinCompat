@@ -174,26 +174,6 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             setReturnValue(state, 0U);
             return true;
         }},
-        {"realloc", [&memoryManager, &environment](CpuState64& state, Memory64&) {
-            const auto address = argument(state, 0U);
-            const auto size = argument(state, 1U);
-            std::uint64_t output = 0U;
-            std::uint32_t error = 0U;
-            bool success = false;
-            if (address == 0U) {
-                success = memoryManager.heapAlloc(memoryManager.processHeapHandle(),
-                    0U, size, output, error);
-            } else if (size == 0U) {
-                success = memoryManager.heapFree(memoryManager.processHeapHandle(),
-                    0U, address, error);
-            } else {
-                success = memoryManager.heapReAlloc(memoryManager.processHeapHandle(),
-                    0U, address, size, output, error);
-            }
-            if (!success) environment.setLastError(error);
-            setReturnValue(state, success ? output : 0U);
-            return true;
-        }},
         {"memcpy", [&environment](CpuState64& state, Memory64& guestMemory) {
             const auto destination = argument(state, 0U);
             const auto source = argument(state, 1U);
