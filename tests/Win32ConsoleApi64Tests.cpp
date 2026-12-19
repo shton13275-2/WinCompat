@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
 
 namespace {
 bool expect(bool value,const char* message){if(!value)std::cerr<<"FAIL: "<<message<<'\n';return value;}
