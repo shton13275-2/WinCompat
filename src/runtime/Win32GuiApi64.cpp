@@ -702,7 +702,8 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW",
         "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
-        "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon"
+        "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
+        "InitCommonControls"
     };
     const auto moduleForIndex = [](std::size_t index) -> const char* {
         if (index < kUser32GuiWin32Api64Count ||
@@ -1866,6 +1867,11 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             }
             ret(cpu, index);
             return true;
+        },
+        [](CpuState64&, Memory64&) {
+            // InitCommonControls has no parameters or return value. The
+            // built-in common-control classes are provided by this runtime.
+            return true;
         }
     }};
 
@@ -1874,7 +1880,13 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
     const bool hadComctl32 = registry.hasModule("comctl32.dll");
     std::array<bool, kGuiWin32Api64Count> dispatcherAdded{};
     std::array<bool, kGuiWin32Api64Count> registryAdded{};
+    bool initCommonControlsOrdinalAdded = false;
     const auto rollback = [&]() {
+        if (initCommonControlsOrdinalAdded) {
+            static_cast<void>(registry.unregisterOrdinal(
+                "comctl32.dll", 17U,
+                thunkBase + (kGuiWin32Api64Count - 1U) * kStride));
+        }
         for (std::size_t index = 0U; index < names.size(); ++index) {
             const auto address = thunkBase + index * kStride;
             if (dispatcherAdded[index]) {
@@ -1910,6 +1922,10 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             registryAdded[index] = registry.registerFunction(
                 moduleName, names[index], address);
             if (!registryAdded[index]) throw 0;
+            if (index == names.size() - 1U) {
+                if (!registry.registerOrdinal("comctl32.dll", 17U, address)) throw 0;
+                initCommonControlsOrdinalAdded = true;
+            }
         }
     } catch (...) {
         rollback();
