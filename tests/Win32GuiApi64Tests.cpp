@@ -141,14 +141,14 @@ int main() {
                          cpu::registerIndex(cpu::Register64::rax)] == 0U,
                  "SendMessageW safely rejects an invalid HWND");
     constexpr std::size_t menuApiBase =
-        runtime::kGuiWin32Api64Count - runtime::kComctl32GuiWin32Api64Count - 6U;
+        runtime::kGuiWin32Api64Count - runtime::kComctl32GuiWin32Api64Count - runtime::kAdditionalUser32GuiWin32Api64Count + 6U;
     const auto popupMenu = invoke(menuApiBase, {0U, 0U, 0U, 0U});
     const auto popupHandle = popupMenu.second.registers[
         cpu::registerIndex(cpu::Register64::rax)];
     ok &= expect(popupMenu.first.success && popupHandle != 0U,
                  "CreatePopupMenu returns a valid menu handle");
     const auto appendSeparator = invoke(
-        menuApiBase + 2U, {popupHandle, 0x0800U, 0U, 0U});
+        menuApiBase + 2U, {popupHandle, 0U, 123U, 0U});
     ok &= expect(appendSeparator.first.success &&
                      appendSeparator.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 1U,
@@ -158,6 +158,18 @@ int main() {
                      menuItemCount.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 1U,
                  "GetMenuItemCount reports stored menu items");
+    const auto disableMenuItem = invoke(menuApiBase + 7U, {popupHandle, 123U, 0x0002U, 0U});
+    ok &= expect(disableMenuItem.first.success &&
+                     disableMenuItem.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "EnableMenuItem returns the previous enabled state");
+    const auto checkMenuItem = invoke(menuApiBase + 8U, {popupHandle, 123U, 0x0008U, 0U});
+    ok &= expect(checkMenuItem.first.success &&
+                     checkMenuItem.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "CheckMenuItem updates the checked state");
+    const auto removeMenuItem = invoke(menuApiBase + 6U, {popupHandle, 123U, 0U, 0U});
+    ok &= expect(removeMenuItem.first.success &&
+                     removeMenuItem.second.registers[cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "RemoveMenu removes an item by command ID");
     const auto destroyPopupMenu = invoke(menuApiBase + 1U, {popupHandle, 0U, 0U, 0U});
     ok &= expect(destroyPopupMenu.first.success &&
                      destroyPopupMenu.second.registers[
@@ -169,7 +181,7 @@ int main() {
                      setDlgItemTextInvalid.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 0U,
                  "SetDlgItemTextW safely rejects an invalid parent HWND");
-    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu"}) {
+    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "RemoveMenu", "EnableMenuItem", "CheckMenuItem", "GetSubMenu"}) {
         pe::ImportedSymbol symbol{};
         symbol.name = name;
         ok &= expect(registry.resolve("user32.dll", symbol).status ==
