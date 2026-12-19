@@ -5,6 +5,7 @@
 #include "wincompat/runtime/GuestTlsStorage64.hpp"
 #include "wincompat/runtime/Win32FileApi64.hpp"
 #include "wincompat/runtime/Win32CrtApi64.hpp"
+#include "wincompat/runtime/Win32ConsoleApi64.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,9 @@ GuestProcessRuntime64::GuestProcessRuntime64(
       environment_(options.processId, options.primaryThreadId),
       moduleManager_(memory, fileSystem, registry_),
       memoryManager_(memory) {
+    environment_.setStandardOutputHandler([this](std::string_view text) {
+        standardOutput_.append(text.data(), text.size());
+    });
     options_.bootstrap.processId = options.processId;
     options_.bootstrap.threadId = options.primaryThreadId;
 }
@@ -124,6 +128,17 @@ bool GuestProcessRuntime64::initialize() {
     }
     registeredApiCount_ += crtApis.apiCount;
     crtThunksMapped_ = true;
+    const auto consoleApis = registerConsoleWin32Apis64(
+        registry_, dispatcher_, *memory_, environment_,
+        options_.consoleThunkBase);
+    if (!consoleApis.success) {
+        std::string cleanupError;
+        static_cast<void>(releaseApiSurface(cleanupError));
+        return fail("x64 console API installation failed: " + consoleApis.error +
+            (cleanupError.empty() ? std::string{} : "; cleanup also failed: " + cleanupError));
+    }
+    registeredApiCount_ += consoleApis.apiCount;
+    consoleThunksMapped_ = true;
 
     // Register empty system-DLL namespaces so import binding can report the
     // exact unresolved symbols. These are diagnostic namespaces, not stubs:
@@ -460,6 +475,8 @@ bool GuestProcessRuntime64::releaseApiSurface(std::string& error) {
     };
     if (!releaseRange(options_.threadThunkBase, kThreadWin32Api64Count,
                       threadThunksMapped_) ||
+        !releaseRange(options_.consoleThunkBase, kConsoleWin32Api64Count,
+                      consoleThunksMapped_) ||
         !releaseRange(options_.crtThunkBase, kCrtWin32Api64Count,
                       crtThunksMapped_) ||
         !releaseRange(options_.fileThunkBase, kFileWin32Api64Count,
@@ -545,6 +562,12 @@ std::size_t GuestProcessRuntime64::registeredApiCount() const noexcept {
 ApiRegistry& GuestProcessRuntime64::apiRegistry() noexcept { return registry_; }
 GuestApiDispatcher64& GuestProcessRuntime64::dispatcher() noexcept { return dispatcher_; }
 Win32ApiEnvironment64& GuestProcessRuntime64::environment() noexcept { return environment_; }
+const std::string& GuestProcessRuntime64::standardOutput() const noexcept {
+    return standardOutput_;
+}
+void GuestProcessRuntime64::clearStandardOutput() noexcept {
+    standardOutput_.clear();
+}
 GuestModuleManager64& GuestProcessRuntime64::moduleManager() noexcept { return moduleManager_; }
 platform::GuiBridge& GuestProcessRuntime64::guiBridge() noexcept { return guiBridge_; }
 const GuestProcessBootstrapResult64& GuestProcessRuntime64::bootstrap() const noexcept {
