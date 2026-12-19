@@ -1,3 +1,4 @@
+#include "wincompat/pe/PEImage.hpp"
 #include "wincompat/platform/GuiBridge.hpp"
 #include "wincompat/runtime/Win32GuiApi64.hpp"
 #include "wincompat/runtime/Win32GuiMessage64.hpp"
@@ -61,6 +62,15 @@ int main() {
                  "registers the bounded user32 GUI API surface");
     ok &= expect(registry.hasModule("comctl32.dll"),
                  "registers the built-in COMCTL32 module namespace");
+    pe::ImportedSymbol initCommonControlsOrdinal{};
+    initCommonControlsOrdinal.byOrdinal = true;
+    initCommonControlsOrdinal.ordinal = 17U;
+    const auto ordinal17 = registry.resolve("COMCTL32.dll", initCommonControlsOrdinal);
+    ok &= expect(ordinal17.status == runtime::ApiLookupStatus::found &&
+                     ordinal17.guestAddress == kThunkBase +
+                         (runtime::kGuiWin32Api64Count - 1U) * 16U &&
+                     ordinal17.executable,
+                 "resolves COMCTL32 ordinal #17 to InitCommonControls");
     ok &= expect(write32(memory, 0x1700U, 8U) &&
                      write32(memory, 0x1704U, 0x00000100U),
                  "writes a valid INITCOMMONCONTROLSEX structure");
