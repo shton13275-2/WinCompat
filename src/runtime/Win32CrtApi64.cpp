@@ -399,7 +399,9 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             const auto begin = argument(state, 0U);
             const auto end = argument(state, 1U);
             constexpr std::uint64_t kMaximumInitializers = 1U << 20U;
-            if (begin > end || ((end - begin) % sizeof(std::uint64_t)) != 0U ||
+            if (begin > end || (begin % alignof(std::uint64_t)) != 0U ||
+                (end % alignof(std::uint64_t)) != 0U ||
+                ((end - begin) % sizeof(std::uint64_t)) != 0U ||
                 (end - begin) / sizeof(std::uint64_t) > kMaximumInitializers ||
                 (begin != end && !guestMemory.canRead(
                     begin, static_cast<std::size_t>(end - begin))) ||
