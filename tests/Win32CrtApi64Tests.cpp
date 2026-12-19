@@ -121,7 +121,7 @@ int main() {
     std::array<std::uint8_t, 4U> argcBytes{};
     std::uint64_t argv = 0U, envp = 0U, argv0 = 0U, argv1 = 0U, argv2 = 0U;
     std::uint64_t argvEnd = 1U, envp0 = 1U;
-    std::array<std::uint8_t, 18U> executableName{};
+    std::array<std::uint8_t, 17U> executableName{};
     std::array<std::uint8_t, 2U> listArgument{};
     std::array<std::uint8_t, 11U> archiveArgument{};
     ok &= expect(mainArgs.first && mainArgs.second == 0U &&
