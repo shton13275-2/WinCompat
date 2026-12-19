@@ -447,6 +447,10 @@ struct Window {
     char16_t pendingHighSurrogate{0U};
     bool visible{false};
     bool editControl{false};
+    bool toolbarControl{false};
+    bool statusBarControl{false};
+    std::uint32_t toolbarButtonCount{0U};
+    std::uint32_t toolbarButtonStructSize{0U};
     bool invalidated{false};
     bool destroying{false};
     std::uint64_t cursor{kArrowCursor};
@@ -761,7 +765,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW", "GetParent",
         "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "RemoveMenu", "EnableMenuItem", "CheckMenuItem", "GetSubMenu", "GetMenuItemInfoW", "SetMenuItemInfoW", "InsertMenuItemW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
         "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
-        "InitCommonControls"
+        "CreateToolbarEx", "CreateStatusWindowW", "InitCommonControls"
     };
     const auto moduleForIndex = [](std::size_t index) -> const char* {
         if (index < kUser32GuiWin32Api64Count ||
@@ -1872,6 +1876,67 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
+            if (window->statusBarControl && message == 0x0401U) {
+                std::string text;
+                if (lParam <= 0 || !readWideString(
+                        guest, static_cast<std::uint64_t>(lParam), text)) {
+                    environment.setLastError(kErrorNoAccess);
+                    ret(cpu, 0U);
+                    return true;
+                }
+                platform::GuiCommand command{};
+                command.type = platform::GuiCommandType::setWindowTitle;
+                command.windowId = window->id;
+                command.parentWindowId = window->parentWindowId;
+                command.text = text;
+                if (!state->bridge.publish(std::move(command))) {
+                    environment.setLastError(kErrorNoAccess);
+                    ret(cpu, 0U);
+                    return true;
+                }
+                window->title = std::move(text);
+                ret(cpu, 1U);
+                return true;
+            }
+            if (window->toolbarControl) {
+                if (message == 0x041eU) {
+                    if (wParam != 32U) {
+                        environment.setLastError(kErrorInvalidParameter);
+                        ret(cpu, 0U);
+                    } else {
+                        window->toolbarButtonStructSize = 32U;
+                        ret(cpu, 1U);
+                    }
+                    return true;
+                }
+                if (message == 0x0418U) {
+                    ret(cpu, window->toolbarButtonCount);
+                    return true;
+                }
+                if (message == 0x0421U) {
+                    ret(cpu, 1U);
+                    return true;
+                }
+                if (message == 0x0414U || message == 0x0444U) {
+                    const auto count = static_cast<std::uint32_t>(wParam);
+                    const auto stride = window->toolbarButtonStructSize == 0U
+                        ? 32U : window->toolbarButtonStructSize;
+                    if (count > 256U - std::min<std::uint32_t>(
+                            window->toolbarButtonCount, 256U) ||
+                        (count != 0U && (lParam <= 0 || !guest.canRead(
+                            static_cast<std::uint64_t>(lParam),
+                            static_cast<std::size_t>(count) * stride)))) {
+                        environment.setLastError(kErrorInvalidParameter);
+                        ret(cpu, 0U);
+                    } else {
+                        window->toolbarButtonCount += count;
+                        ret(cpu, 1U);
+                    }
+                    return true;
+                }
+                ret(cpu, 0U);
+                return true;
+            }
             if (window->editControl) {
                 environment.setLastError(kErrorNotSupported);
                 ret(cpu, 0U);
@@ -2391,6 +2456,133 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 index = static_cast<std::uint32_t>(requestedIndex);
             }
             ret(cpu, index);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            // x64 TBBUTTON is 32 bytes. The guest-visible control is created
+            // here; bitmap rendering remains the host bridge's responsibility.
+            const auto parentHandle = arg(cpu, Register64::rcx);
+            const auto style = static_cast<std::uint32_t>(arg(cpu, Register64::rdx));
+            const auto controlId = static_cast<std::uint32_t>(arg(cpu, Register64::r8));
+            std::uint64_t ignored = 0U, buttons = 0U, count = 0U;
+            std::uint64_t buttonWidth = 0U, buttonHeight = 0U, structSize = 0U;
+            Window* parent = nullptr;
+            if (!windowFromHandle(*state, parentHandle, parent) ||
+                !stackArg(cpu, guest, 0x28U, ignored) ||
+                !stackArg(cpu, guest, 0x30U, ignored) ||
+                !stackArg(cpu, guest, 0x38U, buttons) ||
+                !stackArg(cpu, guest, 0x40U, count) ||
+                !stackArg(cpu, guest, 0x48U, buttonWidth) ||
+                !stackArg(cpu, guest, 0x50U, buttonHeight) ||
+                !stackArg(cpu, guest, 0x58U, ignored) ||
+                !stackArg(cpu, guest, 0x60U, ignored) ||
+                !stackArg(cpu, guest, 0x68U, structSize) ||
+                count > 256U || buttonWidth == 0U || buttonHeight == 0U ||
+                buttonWidth > 512U || buttonHeight > 512U || structSize != 32U ||
+                (count != 0U && (buttons == 0U || !guest.canRead(
+                    buttons, static_cast<std::size_t>(count * 32U)))) ||
+                state->nextId > kHwndIdMask) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto id = state->nextId;
+            const auto width = static_cast<std::int32_t>(std::min<std::uint64_t>(
+                4096U, std::max<std::uint64_t>(120U, buttonWidth *
+                    std::max<std::uint64_t>(1U, count))));
+            const auto height = static_cast<std::int32_t>(
+                std::min<std::uint64_t>(4096U, buttonHeight + 8U));
+            platform::GuiCommand command{};
+            command.type = platform::GuiCommandType::createWindow;
+            command.windowId = id;
+            command.parentWindowId = parent->id;
+            command.style = style | kWsChild;
+            command.width = width;
+            command.height = height;
+            command.text = "Toolbar";
+            if (!state->bridge.publish(std::move(command))) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            try {
+                Window window{};
+                window.id = id;
+                window.parentWindowId = parent->id;
+                window.controlId = controlId;
+                window.style = style | kWsChild;
+                window.width = width;
+                window.height = height;
+                window.toolbarControl = true;
+                window.toolbarButtonCount = static_cast<std::uint32_t>(count);
+                window.toolbarButtonStructSize = 32U;
+                state->windows.emplace(id, std::move(window));
+                ++state->nextId;
+            } catch (...) {
+                platform::GuiCommand rollback{};
+                rollback.type = platform::GuiCommandType::destroyWindow;
+                rollback.windowId = id;
+                static_cast<void>(state->bridge.publish(std::move(rollback)));
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, kHwndTag | id);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            // CreateStatusWindowW(style, text, parent, controlId).
+            const auto style = static_cast<std::uint32_t>(arg(cpu, Register64::rcx));
+            const auto textAddress = arg(cpu, Register64::rdx);
+            const auto parentHandle = arg(cpu, Register64::r8);
+            const auto controlId = static_cast<std::uint32_t>(arg(cpu, Register64::r9));
+            Window* parent = nullptr;
+            std::string initialText;
+            if (!windowFromHandle(*state, parentHandle, parent) ||
+                (textAddress != 0U && !readWideString(guest, textAddress, initialText)) ||
+                state->nextId > kHwndIdMask) {
+                environment.setLastError(kErrorInvalidParameter);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto id = state->nextId;
+            platform::GuiCommand command{};
+            command.type = platform::GuiCommandType::createWindow;
+            command.windowId = id;
+            command.parentWindowId = parent->id;
+            command.style = style | kWsChild;
+            command.y = std::max(0, parent->height - 24);
+            command.width = parent->width;
+            command.height = 24;
+            command.text = initialText;
+            if (!state->bridge.publish(std::move(command))) {
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            try {
+                Window window{};
+                window.id = id;
+                window.parentWindowId = parent->id;
+                window.controlId = controlId;
+                window.style = style | kWsChild;
+                window.y = std::max(0, parent->height - 24);
+                window.width = parent->width;
+                window.height = 24;
+                window.title = initialText;
+                window.statusBarControl = true;
+                state->windows.emplace(id, std::move(window));
+                ++state->nextId;
+            } catch (...) {
+                platform::GuiCommand rollback{};
+                rollback.type = platform::GuiCommandType::destroyWindow;
+                rollback.windowId = id;
+                static_cast<void>(state->bridge.publish(std::move(rollback)));
+                environment.setLastError(kErrorNoAccess);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, kHwndTag | id);
             return true;
         },
         [](CpuState64&, Memory64&) {
