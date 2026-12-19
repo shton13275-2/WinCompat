@@ -32,6 +32,30 @@ int main() {
     ok &= expect(installed.success && installed.apiCount == runtime::kCrtWin32Api64Count,
                  "registers the supported MSVCRT base functions");
 
+    pe::ImportedSymbol commandLineSymbol{};
+    commandLineSymbol.name = "_acmdln";
+    pe::ImportedSymbol fileModeSymbol{};
+    fileModeSymbol.name = "_fmode";
+    pe::ImportedSymbol commitModeSymbol{};
+    commitModeSymbol.name = "_commode";
+    const auto commandLine = registry.resolve("msvcrt.dll", commandLineSymbol);
+    const auto fileMode = registry.resolve("msvcrt.dll", fileModeSymbol);
+    const auto commitMode = registry.resolve("msvcrt.dll", commitModeSymbol);
+    ok &= expect(commandLine.status == runtime::ApiLookupStatus::found &&
+                     !commandLine.executable &&
+                     fileMode.status == runtime::ApiLookupStatus::found &&
+                     !fileMode.executable &&
+                     commitMode.status == runtime::ApiLookupStatus::found &&
+                     !commitMode.executable,
+                 "registers MSVCRT data imports as readable data, not executable thunks");
+    std::uint64_t commandLinePointer = 0U;
+    std::array<std::uint8_t, 1U> commandTerminator{};
+    ok &= expect(memory.read64(commandLine.guestAddress, commandLinePointer) &&
+                     commandLinePointer == 0x50004100ULL &&
+                     memory.readBytes(commandLinePointer, commandTerminator) &&
+                     commandTerminator[0] == 0U,
+                 "initializes the MSVCRT command-line data pointer");
+
     const auto invoke = [&](const char* name, std::uint64_t first,
                             std::uint64_t second, std::uint64_t third) {
         pe::ImportedSymbol symbol{};
@@ -105,6 +129,8 @@ int main() {
 
     std::string cleanupError;
     ok &= expect(manager.release(cleanupError), "releases the guest heap");
+    ok &= expect(memory.unmap(0x50004000ULL, runtime::kCrtWin32Api64DataBytes),
+                 "unmaps the C runtime data range");
     ok &= expect(memory.unmap(0x50003000ULL,
                      runtime::kCrtWin32Api64Count * 16U),
                  "unmaps the C runtime thunk range");
