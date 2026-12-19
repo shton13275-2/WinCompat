@@ -54,13 +54,20 @@ int main() {
         ok &= expect(guestMemory.map(0x1000U, 0x1000U,
                                      MemoryPermissions64{true, true, false}),
                      "maps CoreSmokeTest regression stack");
+        constexpr std::uint64_t codeBase = 0x2000U;
+        ok &= expect(guestMemory.map(codeBase, 0x1000U,
+                                     MemoryPermissions64{true, true, true}) &&
+                         guestMemory.writeBytes(codeBase, coreSmokeEntry),
+                     "maps and writes the CoreSmokeTest executable region");
         CpuState64 state{};
+        state.rip = codeBase;
         state.registers[registerIndex(Register64::rax)] = 1U;
         state.registers[registerIndex(Register64::rsp)] = 0x1800U;
         constexpr std::uint64_t returnAddress = 0x12345678U;
         ok &= expect(guestMemory.write64(0x1800U, returnAddress),
                      "writes CoreSmokeTest regression return address");
-        const auto result = run64(coreSmokeEntry, guestMemory, state);
+        const auto result = run64FromMemory(
+            guestMemory, codeBase, coreSmokeEntry.size(), state);
         ok &= expect(result.reason == StopReason64::externalReturn &&
                          result.instructionsExecuted == 2U &&
                          result.state.registers[registerIndex(Register64::rax)] ==
