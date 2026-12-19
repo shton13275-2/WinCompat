@@ -8,7 +8,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kCrtWin32Api64Count = 10U;
+inline constexpr std::size_t kCrtWin32Api64Count = 13U;
 inline constexpr std::uint64_t kCrtWin32Api64DataOffset = 0x1000U;
 inline constexpr std::uint64_t kCrtWin32Api64DataBytes = 0x1000U;
 
