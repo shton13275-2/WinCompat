@@ -2088,7 +2088,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             std::uint32_t size = 0U, mask = 0U;
             if ((handle & 0xffff000000000000ULL) != kMenuTag ||
                 info == 0U || !read32At(guest, info, 0U, size) ||
-                !read32At(guest, info, 4U, mask) || size < 48U ||
+                !read32At(guest, info, 4U, mask) || size < 80U ||
                 !guest.canWrite(info, size)) {
                 environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
             }
