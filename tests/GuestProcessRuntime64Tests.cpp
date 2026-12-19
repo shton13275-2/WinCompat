@@ -221,6 +221,12 @@ int main() {
     ok &= expect(dependencyObserverThunkMapped,
                  "maps the dependency DLL notification observer thunk");
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
+    ok &= expect(process.apiRegistry().hasModule("comdlg32.dll") &&
+                     process.apiRegistry().hasModule("oleaut32.dll") &&
+                     process.apiRegistry().hasModule("ole32.dll") &&
+                     process.apiRegistry().hasModule("advapi32.dll") &&
+                     process.apiRegistry().hasModule("shell32.dll"),
+                 "registers diagnostic namespaces without pretending their imports are implemented");
     std::vector<DllNotification> dllNotifications;
     ok &= expect(process.dispatcher().registerHandler(
                      kDllMainObserverThunk,
@@ -539,6 +545,12 @@ int main() {
     const auto loaderDataBase = process.bootstrap().loaderDataBase;
     const auto shutdown = process.shutdown();
     if (!shutdown.success) std::cerr << "shutdown error: " << shutdown.error << '\n';
+    ok &= expect(!process.apiRegistry().hasModule("comdlg32.dll") &&
+                     !process.apiRegistry().hasModule("oleaut32.dll") &&
+                     !process.apiRegistry().hasModule("ole32.dll") &&
+                     !process.apiRegistry().hasModule("advapi32.dll") &&
+                     !process.apiRegistry().hasModule("shell32.dll"),
+                 "releases diagnostic system-DLL namespaces during shutdown");
     const bool observerThunkUnmapped = memory.unmap(
         kDllMainObserverThunk, 0x1000U);
     const bool dependencyObserverThunkUnmapped = memory.unmap(
