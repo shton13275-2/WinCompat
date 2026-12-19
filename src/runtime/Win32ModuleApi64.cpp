@@ -155,7 +155,7 @@ Win32ApiInstallResult64 registerModuleWin32Apis64(ApiRegistry& registry,
    return true;
   },
   [&modules,&env](CpuState64& s,Memory64& m){std::string path;std::uint64_t handle=0U;std::string error;
-   if(!readString(m,arg(s,0),kMaximumModulePathCharacters,path,true) ||
+   if(!readString(m,arg(s,0),32768U,path,true) ||
       !modules.loadLibrary(path,handle,error)) {
     env.setLastError(kErrorModuleNotFound64);
     ret(s,0U);
