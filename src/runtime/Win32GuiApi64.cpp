@@ -1876,7 +1876,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 ret(cpu, 0U);
                 return true;
             }
-            if (window->statusBarControl && message == 0x0401U) {
+            if (window->statusBarControl && (message == 0x040bU || message == 0x0401U)) {
                 std::string text;
                 if (lParam <= 0 || !readWideString(
                         guest, static_cast<std::uint64_t>(lParam), text)) {
