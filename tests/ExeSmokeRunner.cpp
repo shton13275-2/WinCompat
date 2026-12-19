@@ -78,7 +78,8 @@ bool stageDependency(wincompat::runtime::VirtualFileSystem& fileSystem,
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::cerr << "Usage: wincompat_exe_smoke_runner <exe-path> "
-                     "[expected-exit-code] [--close-gui] [--dll <dll-path> ...]\n";
+                     "[expected-exit-code] [--close-gui] [--dll <dll-path> ...] "
+                     "[--arg <guest-argument> ...]\n";
         return 2;
     }
 
@@ -86,6 +87,7 @@ int main(int argc, char** argv) {
     bool expectedExitCodeProvided = false;
     bool closeGui = false;
     std::vector<std::string> dependencyDllPaths;
+    std::vector<std::string> guestArguments;
     for (int index = 2; index < argc; ++index) {
         const std::string option(argv[index]);
         if (option == "--close-gui") {
@@ -96,6 +98,12 @@ int main(int argc, char** argv) {
                 return 2;
             }
             dependencyDllPaths.emplace_back(argv[++index]);
+        } else if (option == "--arg") {
+            if (index + 1 >= argc) {
+                std::cerr << "--arg requires a guest argument\n";
+                return 2;
+            }
+            guestArguments.emplace_back(argv[++index]);
         } else if (!expectedExitCodeProvided && option.rfind("--", 0U) != 0U) {
             try {
                 expectedExitCode = std::stoull(option, nullptr, 0);
@@ -129,7 +137,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const auto loaded = runtime.loadProcess(executable, "C:/app/smoke.exe");
+    const auto loaded = runtime.loadProcess(
+        executable, "C:/app/smoke.exe", guestArguments);
     if (!loaded.success) {
         std::cerr << "EXE load failed: " << loaded.error << '\n';
         static_cast<void>(runtime.shutdown());
