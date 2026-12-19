@@ -2080,6 +2080,165 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             const auto submenuId = menu->second.items[static_cast<std::size_t>(position)].submenuId;
             ret(cpu, submenuId == 0U ? 0U : (kMenuTag | submenuId)); return true;
         },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto itemValue = arg(cpu, Register64::rdx);
+            const bool byPosition = arg(cpu, Register64::r8) != 0U;
+            const auto info = arg(cpu, Register64::r9);
+            std::uint32_t size = 0U, mask = 0U;
+            if ((handle & 0xffff000000000000ULL) != kMenuTag ||
+                info == 0U || !read32At(guest, info, 0U, size) ||
+                !read32At(guest, info, 4U, mask) || size < 48U ||
+                !guest.canWrite(info, size)) {
+                environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+            }
+            const auto menu = state->menus.find(handle & kHwndIdMask);
+            if (menu == state->menus.end()) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+            }
+            auto item = menu->second.items.end();
+            if (byPosition) {
+                if (itemValue < menu->second.items.size())
+                    item = menu->second.items.begin() + static_cast<std::ptrdiff_t>(itemValue);
+            } else {
+                item = std::find_if(menu->second.items.begin(), menu->second.items.end(),
+                    [itemValue](const auto& entry) { return entry.itemId == itemValue; });
+            }
+            if (item == menu->second.items.end()) {
+                environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+            }
+            bool ok = true;
+            if ((mask & 0x1U) != 0U) ok &= write32At(guest, info, 12U, item->flags & (kMfDisabled | kMfGrayed | kMfChecked));
+            if ((mask & 0x2U) != 0U) ok &= write32At(guest, info, 16U, static_cast<std::uint32_t>(item->itemId));
+            if ((mask & 0x4U) != 0U) ok &= guest.write64(info + 24U, item->submenuId == 0U ? 0U : (kMenuTag | item->submenuId));
+            if ((mask & (0x10U | 0x100U)) != 0U) ok &= write32At(guest, info, 8U, item->flags);
+            if ((mask & 0x20U) != 0U) ok &= guest.write64(info + 48U, 0U);
+            if ((mask & 0x40U) != 0U) {
+                std::uint64_t textAddress = 0U; std::uint32_t capacity = 0U, written = 0U;
+                ok &= readAt64(guest, info, 56U, textAddress) && read32At(guest, info, 64U, capacity);
+                if (ok && textAddress != 0U) ok &= writeWideTextUtf8(guest, textAddress, capacity, item->text, written);
+                if (ok) ok &= write32At(guest, info, 64U, written);
+            }
+            ret(cpu, ok ? 1U : 0U);
+            if (!ok) environment.setLastError(kErrorNoAccess);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto itemValue = arg(cpu, Register64::rdx);
+            const bool byPosition = arg(cpu, Register64::r8) != 0U;
+            const auto info = arg(cpu, Register64::r9);
+            std::uint32_t size = 0U, mask = 0U, type = 0U, itemState = 0U, id = 0U;
+            std::uint64_t submenu = 0U, textAddress = 0U;
+            if ((handle & 0xffff000000000000ULL) != kMenuTag ||
+                info == 0U || !read32At(guest, info, 0U, size) ||
+                !read32At(guest, info, 4U, mask) || size < 48U ||
+                !guest.canRead(info, size)) {
+                environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+            }
+            const auto menu = state->menus.find(handle & kHwndIdMask);
+            if (menu == state->menus.end()) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+            }
+            auto item = menu->second.items.end();
+            if (byPosition) {
+                if (itemValue < menu->second.items.size())
+                    item = menu->second.items.begin() + static_cast<std::ptrdiff_t>(itemValue);
+            } else {
+                item = std::find_if(menu->second.items.begin(), menu->second.items.end(),
+                    [itemValue](const auto& entry) { return entry.itemId == itemValue; });
+            }
+            if (item == menu->second.items.end()) {
+                environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+            }
+            if ((mask & (0x10U | 0x100U)) != 0U) {
+                if (!read32At(guest, info, 8U, type)) { ret(cpu, 0U); return true; }
+                item->flags = (item->flags & ~(kMfPopup | kMfSeparator)) | (type & (kMfPopup | kMfSeparator));
+            }
+            if ((mask & 0x1U) != 0U) {
+                if (!read32At(guest, info, 12U, itemState)) { ret(cpu, 0U); return true; }
+                item->flags = (item->flags & ~(kMfDisabled | kMfGrayed | kMfChecked)) |
+                              (itemState & (kMfDisabled | kMfGrayed | kMfChecked));
+            }
+            if ((mask & 0x2U) != 0U) {
+                if (!read32At(guest, info, 16U, id)) { ret(cpu, 0U); return true; }
+                item->itemId = id;
+            }
+            if ((mask & 0x4U) != 0U) {
+                if (!readAt64(guest, info, 24U, submenu)) { ret(cpu, 0U); return true; }
+                if (submenu != 0U && ((submenu & 0xffff000000000000ULL) != kMenuTag ||
+                    !state->menus.contains(submenu & kHwndIdMask))) {
+                    environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+                }
+                item->submenuId = submenu == 0U ? 0U : submenu & kHwndIdMask;
+            }
+            if ((mask & 0x40U) != 0U) {
+                if (!readAt64(guest, info, 56U, textAddress) ||
+                    (textAddress != 0U && !readWideString(guest, textAddress, item->text))) {
+                    environment.setLastError(kErrorNoAccess); ret(cpu, 0U); return true;
+                }
+            }
+            if ((mask & (0x8U | 0x20U | 0x80U)) != 0U) {
+                environment.setLastError(kErrorNotSupported); ret(cpu, 0U); return true;
+            }
+            ret(cpu, 1U); return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto itemValue = arg(cpu, Register64::rdx);
+            const bool byPosition = arg(cpu, Register64::r8) != 0U;
+            const auto info = arg(cpu, Register64::r9);
+            std::uint32_t size = 0U, mask = 0U, type = 0U, itemState = 0U, id = 0U;
+            std::uint64_t submenu = 0U, textAddress = 0U;
+            if ((handle & 0xffff000000000000ULL) != kMenuTag ||
+                info == 0U || !read32At(guest, info, 0U, size) ||
+                !read32At(guest, info, 4U, mask) || size < 48U ||
+                !guest.canRead(info, size)) {
+                environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+            }
+            const auto menu = state->menus.find(handle & kHwndIdMask);
+            if (menu == state->menus.end() || menu->second.items.size() >= 4096U) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+            }
+            auto insertion = menu->second.items.end();
+            if (byPosition) {
+                if (itemValue > menu->second.items.size()) {
+                    environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+                }
+                insertion = menu->second.items.begin() + static_cast<std::ptrdiff_t>(itemValue);
+            } else {
+                insertion = std::find_if(menu->second.items.begin(), menu->second.items.end(),
+                    [itemValue](const auto& entry) { return entry.itemId == itemValue; });
+                if (insertion == menu->second.items.end()) {
+                    environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
+                }
+            }
+            GuiWindowState::MenuItem value{};
+            if ((mask & (0x10U | 0x100U)) != 0U && read32At(guest, info, 8U, type)) value.flags = type;
+            if ((mask & 0x1U) != 0U && read32At(guest, info, 12U, itemState))
+                value.flags = (value.flags & ~(kMfDisabled | kMfGrayed | kMfChecked)) |
+                              (itemState & (kMfDisabled | kMfGrayed | kMfChecked));
+            if ((mask & 0x2U) != 0U && read32At(guest, info, 16U, id)) value.itemId = id;
+            if ((mask & 0x4U) != 0U) {
+                if (!readAt64(guest, info, 24U, submenu) ||
+                    (submenu != 0U && ((submenu & 0xffff000000000000ULL) != kMenuTag ||
+                    !state->menus.contains(submenu & kHwndIdMask)))) {
+                    environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+                }
+                value.submenuId = submenu == 0U ? 0U : submenu & kHwndIdMask;
+            }
+            if ((mask & 0x40U) != 0U) {
+                if (!readAt64(guest, info, 56U, textAddress) ||
+                    (textAddress != 0U && !readWideString(guest, textAddress, value.text))) {
+                    environment.setLastError(kErrorNoAccess); ret(cpu, 0U); return true;
+                }
+            }
+            if ((mask & (0x8U | 0x20U | 0x80U)) != 0U) {
+                environment.setLastError(kErrorNotSupported); ret(cpu, 0U); return true;
+            }
+            menu->second.items.insert(insertion, std::move(value));
+            ret(cpu, 1U); return true;
+        },
         [&environment](CpuState64& cpu, Memory64& guest) {
             // INITCOMMONCONTROLSEX contains dwSize and dwICC.
             // This accepts the initialization request only; concrete common
