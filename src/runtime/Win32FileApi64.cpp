@@ -152,6 +152,72 @@ bool readGuestPath(Memory64& memory, std::uint64_t address, bool wide,
     return false;
 }
 
+bool utf8ToUtf16(std::string_view input, std::u16string& output) {
+    output.clear();
+    try {
+        for (std::size_t index = 0U; index < input.size();) {
+            const auto first = static_cast<std::uint8_t>(input[index]);
+            std::uint32_t codePoint = 0U;
+            std::size_t count = 0U;
+            if (first < 0x80U) { codePoint = first; count = 1U; }
+            else if ((first & 0xE0U) == 0xC0U) { codePoint = first & 0x1FU; count = 2U; }
+            else if ((first & 0xF0U) == 0xE0U) { codePoint = first & 0x0FU; count = 3U; }
+            else if ((first & 0xF8U) == 0xF0U) { codePoint = first & 0x07U; count = 4U; }
+            else return false;
+            if (index + count > input.size()) return false;
+            for (std::size_t part = 1U; part < count; ++part) {
+                const auto next = static_cast<std::uint8_t>(input[index + part]);
+                if ((next & 0xC0U) != 0x80U) return false;
+                codePoint = (codePoint << 6U) | (next & 0x3FU);
+            }
+            if ((count == 2U && codePoint < 0x80U) ||
+                (count == 3U && codePoint < 0x800U) ||
+                (count == 4U && codePoint < 0x10000U) ||
+                codePoint == 0U || codePoint > 0x10FFFFU ||
+                (codePoint >= 0xD800U && codePoint <= 0xDFFFU)) return false;
+            if (codePoint <= 0xFFFFU) {
+                output.push_back(static_cast<char16_t>(codePoint));
+            } else {
+                codePoint -= 0x10000U;
+                output.push_back(static_cast<char16_t>(0xD800U + (codePoint >> 10U)));
+                output.push_back(static_cast<char16_t>(0xDC00U + (codePoint & 0x3FFU)));
+            }
+            index += count;
+        }
+    } catch (...) {
+        output.clear();
+        return false;
+    }
+    return true;
+}
+
+bool writeFindDataW(
+    Memory64& memory, std::uint64_t output,
+    const VirtualFileEntry& entry) noexcept {
+    constexpr std::size_t kFindDataSize = 592U;
+    constexpr std::size_t kFileNameOffset = 44U;
+    if (output == 0U || !memory.canWrite(output, kFindDataSize)) return false;
+    std::u16string fileName;
+    if (!utf8ToUtf16(entry.name, fileName)) return false;
+    if (fileName.size() > 259U) fileName.resize(259U);
+    std::array<std::uint8_t, kFindDataSize> bytes{};
+    const auto store32 = [&bytes](std::size_t offset, std::uint32_t value) {
+        for (std::size_t part = 0U; part < 4U; ++part) {
+            bytes[offset + part] = static_cast<std::uint8_t>(value >> (part * 8U));
+        }
+    };
+    store32(0U, entry.attributes);
+    store32(28U, static_cast<std::uint32_t>(entry.size >> 32U));
+    store32(32U, static_cast<std::uint32_t>(entry.size));
+    for (std::size_t index = 0U; index < fileName.size(); ++index) {
+        const auto unit = static_cast<std::uint16_t>(fileName[index]);
+        bytes[kFileNameOffset + index * 2U] = static_cast<std::uint8_t>(unit);
+        bytes[kFileNameOffset + index * 2U + 1U] =
+            static_cast<std::uint8_t>(unit >> 8U);
+    }
+    return memory.writeBytes(output, bytes);
+}
+
 struct ApiDefinition {
     const char* name;
     GuestApiHandler64 handler;
@@ -184,7 +250,9 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         "CreateDirectoryA", "CreateDirectoryW",
         "RemoveDirectoryA", "RemoveDirectoryW",
         "DeleteFileA", "DeleteFileW",
-        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW"
+        "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
+        "GetFileInformationByHandle", "SetFileTime", "FindClose",
+        "FindFirstFileW", "FindNextFileW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -654,6 +722,157 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
     const auto moveFileA = makeMoveFile(false);
     const auto moveFileW = makeMoveFile(true);
 
+    const auto getFileInformationByHandle =
+        [&fileSystem, &environment](CpuState64& state, Memory64& guestMemory) {
+            const auto rawHandle = argument(state, 0U);
+            const auto output = argument(state, 1U);
+            if (rawHandle > std::numeric_limits<std::uint32_t>::max() ||
+                output == 0U || !guestMemory.canWrite(output, 52U)) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            VirtualFileInformation information{};
+            std::uint32_t error = 0U;
+            if (!fileSystem.getFileInformation(
+                    static_cast<std::uint32_t>(rawHandle), information, error)) {
+                environment.setLastError(error);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            std::array<std::uint8_t, 52U> bytes{};
+            const auto store32 = [&bytes](std::size_t offset, std::uint32_t value) {
+                for (std::size_t part = 0U; part < 4U; ++part) {
+                    bytes[offset + part] =
+                        static_cast<std::uint8_t>(value >> (part * 8U));
+                }
+            };
+            const auto store64 = [&bytes](std::size_t offset, std::uint64_t value) {
+                for (std::size_t part = 0U; part < 8U; ++part) {
+                    bytes[offset + part] =
+                        static_cast<std::uint8_t>(value >> (part * 8U));
+                }
+            };
+            store32(0U, information.attributes);
+            store64(4U, information.creationTime);
+            store64(12U, information.lastAccessTime);
+            store64(20U, information.lastWriteTime);
+            store32(28U, 0x57434F4DU);
+            store32(32U, static_cast<std::uint32_t>(information.size >> 32U));
+            store32(36U, static_cast<std::uint32_t>(information.size));
+            store32(40U, 1U);
+            store32(44U, static_cast<std::uint32_t>(information.fileIndex >> 32U));
+            store32(48U, static_cast<std::uint32_t>(information.fileIndex));
+            if (!guestMemory.writeBytes(output, bytes)) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            setReturnValue(state, 1U);
+            return true;
+        };
+
+    const auto setFileTime = [&fileSystem, &environment](
+        CpuState64& state, Memory64& guestMemory) {
+        const auto rawHandle = argument(state, 0U);
+        const auto creationAddress = argument(state, 1U);
+        const auto accessAddress = argument(state, 2U);
+        const auto writeAddress = argument(state, 3U);
+        if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
+            environment.setLastError(kErrorInvalidHandle);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        std::uint64_t creation = 0U, access = 0U, write = 0U;
+        if ((creationAddress != 0U && !guestMemory.read64(creationAddress, creation)) ||
+            (accessAddress != 0U && !guestMemory.read64(accessAddress, access)) ||
+            (writeAddress != 0U && !guestMemory.read64(writeAddress, write))) {
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool success = fileSystem.setFileTimes(
+            static_cast<std::uint32_t>(rawHandle),
+            creationAddress != 0U, creation,
+            accessAddress != 0U, access,
+            writeAddress != 0U, write, error);
+        if (!success) environment.setLastError(error);
+        setReturnValue(state, success ? 1U : 0U);
+        return true;
+    };
+
+    const auto findFirstFileW = [&fileSystem, &environment](
+        CpuState64& state, Memory64& guestMemory) {
+        std::string pattern;
+        const auto output = argument(state, 1U);
+        if (!readGuestPath(guestMemory, argument(state, 0U), true, pattern) ||
+            output == 0U || !guestMemory.canWrite(output, 592U)) {
+            environment.setLastError(kErrorInvalidParameter);
+            setReturnValue(state, 0xFFFFFFFFU);
+            return true;
+        }
+        std::uint32_t searchHandle = 0U, error = 0U;
+        VirtualFileEntry entry{};
+        if (!fileSystem.findFirstFile(pattern, searchHandle, entry, error)) {
+            environment.setLastError(error);
+            setReturnValue(state, 0xFFFFFFFFU);
+            return true;
+        }
+        if (!writeFindDataW(guestMemory, output, entry)) {
+            std::uint32_t closeError = 0U;
+            static_cast<void>(fileSystem.closeFindHandle(searchHandle, closeError));
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0xFFFFFFFFU);
+            return true;
+        }
+        setReturnValue(state, searchHandle);
+        return true;
+    };
+
+    const auto findNextFileW = [&fileSystem, &environment](
+        CpuState64& state, Memory64& guestMemory) {
+        const auto rawHandle = argument(state, 0U);
+        const auto output = argument(state, 1U);
+        if (rawHandle > std::numeric_limits<std::uint32_t>::max() ||
+            output == 0U || !guestMemory.canWrite(output, 592U)) {
+            environment.setLastError(kErrorInvalidParameter);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        VirtualFileEntry entry{};
+        std::uint32_t error = 0U;
+        if (!fileSystem.findNextFile(
+                static_cast<std::uint32_t>(rawHandle), entry, error)) {
+            environment.setLastError(error);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        if (!writeFindDataW(guestMemory, output, entry)) {
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        setReturnValue(state, 1U);
+        return true;
+    };
+
+    const auto findClose = [&fileSystem, &environment](
+        CpuState64& state, Memory64&) {
+        const auto rawHandle = argument(state, 0U);
+        if (rawHandle > std::numeric_limits<std::uint32_t>::max()) {
+            environment.setLastError(kErrorInvalidHandle);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        std::uint32_t error = 0U;
+        const bool success = fileSystem.closeFindHandle(
+            static_cast<std::uint32_t>(rawHandle), error);
+        if (!success) environment.setLastError(error);
+        setReturnValue(state, success ? 1U : 0U);
+        return true;
+    };
+
     const std::array<ApiDefinition, kFileWin32Api64Count> definitions{{
         {"CreateFileA", createFileA}, {"CreateFileW", createFileW},
         {"ReadFile", readFile}, {"WriteFile", writeFile},
@@ -670,7 +889,10 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         {"RemoveDirectoryW", removeDirectoryW},
         {"DeleteFileA", deleteFileA}, {"DeleteFileW", deleteFileW},
         {"CopyFileA", copyFileA}, {"CopyFileW", copyFileW},
-        {"MoveFileA", moveFileA}, {"MoveFileW", moveFileW}
+        {"MoveFileA", moveFileA}, {"MoveFileW", moveFileW},
+        {"GetFileInformationByHandle", getFileInformationByHandle},
+        {"SetFileTime", setFileTime}, {"FindClose", findClose},
+        {"FindFirstFileW", findFirstFileW}, {"FindNextFileW", findNextFileW}
     }};
 
     const bool hadKernel32 = registry.hasModule("kernel32.dll");
