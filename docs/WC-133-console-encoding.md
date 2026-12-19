@@ -26,7 +26,7 @@ and uses the Windows two-call size-query pattern. Strict invalid-character
 flags are accepted. Other legacy code pages and best-fit/default-character
 substitution are not implemented.
 
-Console writes are bounded to 1 MiB per call. `WriteConsoleA` expects UTF-8
+Console writes are bounded to 1 MiB per call, and the process runtime retains at most 4 MiB of captured output. `WriteConsoleA` expects UTF-8
 bytes; `WriteConsoleW` accepts UTF-16 code units. Output is normalized to UTF-8
 before it reaches the host sink. Standard input and interactive console input
 are not implemented in this milestone.
