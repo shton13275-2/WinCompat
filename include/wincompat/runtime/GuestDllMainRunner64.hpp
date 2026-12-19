@@ -9,6 +9,20 @@
 
 namespace wincompat::runtime {
 
+struct GuestFunctionExecutionResult64 {
+    bool success{false};
+    std::string error;
+};
+
+// Executes a no-argument guest function using an isolated temporary stack.
+[[nodiscard]] GuestFunctionExecutionResult64 executeGuestFunction64(
+    cpu::Memory64& memory, std::uint64_t entryPoint, std::uint64_t tebBase,
+    std::span<const GuestCodeRegion64> codeRegions,
+    const GuestApiDispatcher64& dispatcher,
+    std::uint64_t stackBase, std::uint64_t stackSize,
+    std::uint64_t exitAddress,
+    std::uint64_t instructionLimit = 100000U);
+
 struct GuestDllMainExecutionResult64 {
     bool success{false};
     bool invoked{false};
