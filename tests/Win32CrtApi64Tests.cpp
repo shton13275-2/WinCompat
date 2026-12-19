@@ -48,7 +48,7 @@ int main() {
         {initializerCode, initializerBytes.size()}};
     runtime::GuestCrtExecutionContext64 crtContext{
         &initializerRegions, initializerTeb, initializerStack, 0x1000U,
-        initializerExit, 10000U};
+        initializerExit, 10000U, {}, {}};
     crtContext.executablePath = "C:\\7-Zip\\7za.exe";
     crtContext.commandLineArguments = {"l", "archive.7z"};
 
