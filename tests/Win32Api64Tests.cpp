@@ -222,6 +222,59 @@ int main() {
 
     state = {};
     ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for FileTimeToSystemTime");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, kOutput);
+    setReg(state, cpu::Register64::rdx, kOutput + 0x20U);
+    pe::ImportedSymbol fileTimeToSystemTimeSymbol{};
+    fileTimeToSystemTimeSymbol.name = "FileTimeToSystemTime";
+    const auto fileTimeToSystemTime = registry.resolve(
+        "kernel32.dll", fileTimeToSystemTimeSymbol);
+    const auto fileTimeToSystemTimeResult = dispatcher.dispatch(
+        fileTimeToSystemTime.guestAddress, state, memory, kExitAddress);
+    std::array<std::uint8_t, 2U> systemYearBytes{};
+    ok &= expect(fileTimeToSystemTimeResult.success &&
+                     memory.readBytes(kOutput + 0x20U, systemYearBytes) &&
+                     (static_cast<std::uint16_t>(systemYearBytes[0U]) |
+                      (static_cast<std::uint16_t>(systemYearBytes[1U]) << 8U)) >= 2026U,
+                 "converts FILETIME into a Windows SYSTEMTIME structure");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for DosDateTimeToFileTime");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, static_cast<std::uint64_t>((2026U - 1980U) << 9U | (12U << 5U) | 19U));
+    setReg(state, cpu::Register64::rdx, static_cast<std::uint64_t>((20U << 11U) | (30U << 5U) | 14U));
+    setReg(state, cpu::Register64::r8, kOutput + 0x40U);
+    pe::ImportedSymbol dosDateTimeSymbol{};
+    dosDateTimeSymbol.name = "DosDateTimeToFileTime";
+    const auto dosDateTime = registry.resolve("kernel32.dll", dosDateTimeSymbol);
+    const auto dosDateTimeResult = dispatcher.dispatch(
+        dosDateTime.guestAddress, state, memory, kExitAddress);
+    std::uint64_t dosFileTime = 0U;
+    ok &= expect(dosDateTimeResult.success &&
+                     reg(state, cpu::Register64::rax) == 1U &&
+                     memory.read64(kOutput + 0x40U, dosFileTime) &&
+                     dosFileTime > 116444736000000000ULL,
+                 "converts DOS date/time values into FILETIME");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for CompareFileTime");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, kOutput);
+    setReg(state, cpu::Register64::rdx, kOutput + 0x40U);
+    pe::ImportedSymbol compareFileTimeSymbol{};
+    compareFileTimeSymbol.name = "CompareFileTime";
+    const auto compareFileTime = registry.resolve("kernel32.dll", compareFileTimeSymbol);
+    const auto compareFileTimeResult = dispatcher.dispatch(
+        compareFileTime.guestAddress, state, memory, kExitAddress);
+    ok &= expect(compareFileTimeResult.success &&
+                     static_cast<std::int64_t>(reg(state, cpu::Register64::rax)) < 0,
+                 "compares two FILETIME values using signed ordering");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
                  "writes a return sentinel for GetOEMCP");
     setReg(state, cpu::Register64::rsp, kRsp);
     pe::ImportedSymbol oemCodePageSymbol{};
