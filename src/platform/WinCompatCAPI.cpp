@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct wc_runtime {
@@ -61,8 +62,8 @@ bool parseGuestCommandLine(std::string_view commandLine,
     std::size_t cursor = 0U;
     while (cursor < commandLine.size()) {
         while (cursor < commandLine.size() &&
-               (commandLine[cursor] == ' ' || commandLine[cursor] == '\\t' ||
-                commandLine[cursor] == '\\r' || commandLine[cursor] == '\\n')) {
+               (commandLine[cursor] == ' ' || commandLine[cursor] == '\t' ||
+                commandLine[cursor] == '\r' || commandLine[cursor] == '\n')) {
             ++cursor;
         }
         if (cursor == commandLine.size()) break;
@@ -72,13 +73,13 @@ bool parseGuestCommandLine(std::string_view commandLine,
         bool started = false;
         while (cursor < commandLine.size()) {
             std::size_t backslashes = 0U;
-            while (cursor < commandLine.size() && commandLine[cursor] == '\\\\') {
+            while (cursor < commandLine.size() && commandLine[cursor] == '\\') {
                 ++backslashes;
                 ++cursor;
             }
 
             if (cursor < commandLine.size() && commandLine[cursor] == '"') {
-                value.append(backslashes / 2U, '\\\\');
+                value.append(backslashes / 2U, '\\');
                 if ((backslashes & 1U) != 0U) {
                     value.push_back('"');
                     ++cursor;
@@ -96,12 +97,12 @@ bool parseGuestCommandLine(std::string_view commandLine,
                 continue;
             }
 
-            value.append(backslashes, '\\\\');
+            value.append(backslashes, '\\');
             if (cursor == commandLine.size() ||
                 (!quoted && (commandLine[cursor] == ' ' ||
-                             commandLine[cursor] == '\\t' ||
-                             commandLine[cursor] == '\\r' ||
-                             commandLine[cursor] == '\\n'))) {
+                             commandLine[cursor] == '\t' ||
+                             commandLine[cursor] == '\r' ||
+                             commandLine[cursor] == '\n'))) {
                 break;
             }
             value.push_back(commandLine[cursor++]);
@@ -112,8 +113,8 @@ bool parseGuestCommandLine(std::string_view commandLine,
             arguments.push_back(std::move(value));
         }
         while (cursor < commandLine.size() &&
-               (commandLine[cursor] == ' ' || commandLine[cursor] == '\\t' ||
-                commandLine[cursor] == '\\r' || commandLine[cursor] == '\\n')) {
+               (commandLine[cursor] == ' ' || commandLine[cursor] == '\t' ||
+                commandLine[cursor] == '\r' || commandLine[cursor] == '\n')) {
             ++cursor;
         }
     }
