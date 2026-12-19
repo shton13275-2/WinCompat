@@ -23,7 +23,7 @@ constexpr std::uint64_t kThunkBytes =
 constexpr std::uint64_t kMaximumUserAddress = 0x00007FFFFFFFFFFFULL;
 constexpr std::uint64_t kMaximumStringLength = 16U * 1024U * 1024U;
 constexpr std::uint32_t kErrorNotEnoughMemory = 8U;
-constexpr std::uint32_t kErrorNoAccess = 998U;
+constexpr std::uint32_t kCrtErrorNoAccess = 998U;
 
 std::uint64_t argument(const CpuState64& state, std::size_t index) noexcept {
     constexpr std::array<Register64, 4U> registers{
@@ -208,7 +208,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     (size != 0U && !guestMemory.canWrite(
                         destination, static_cast<std::size_t>(size))) ||
                     !writeRange(guestMemory, destination, bytes)) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
@@ -230,7 +230,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     (size != 0U && !guestMemory.canWrite(
                         destination, static_cast<std::size_t>(size))) ||
                     !writeRange(guestMemory, destination, bytes)) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
@@ -250,7 +250,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     std::numeric_limits<std::size_t>::max()) ||
                 (size != 0U && !guestMemory.canWrite(
                     destination, static_cast<std::size_t>(size)))) {
-                environment.setLastError(kErrorNoAccess);
+                environment.setLastError(kCrtErrorNoAccess);
                 setReturnValue(state, 0U);
                 return true;
             }
@@ -258,7 +258,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 std::vector<std::uint8_t> bytes(
                     static_cast<std::size_t>(size), value);
                 if (!writeRange(guestMemory, destination, bytes)) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
@@ -279,7 +279,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             try {
                 if (!readRange(guestMemory, first, size, left) ||
                     !readRange(guestMemory, second, size, right)) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
@@ -302,7 +302,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
         {"strlen", [&environment](CpuState64& state, Memory64& guestMemory) {
             std::uint64_t length = 0U;
             if (!readStringLength(guestMemory, argument(state, 0U), length)) {
-                environment.setLastError(kErrorNoAccess);
+                environment.setLastError(kCrtErrorNoAccess);
                 setReturnValue(state, 0U);
                 return true;
             }
@@ -316,21 +316,21 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             for (std::uint64_t index = 0U; index < kMaximumStringLength; ++index) {
                 if (left > kMaximumUserAddress - index ||
                     right > kMaximumUserAddress - index) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
                 std::uint8_t a = 0U, b = 0U;
                 if (!guestMemory.readBytes(left + index, std::span<std::uint8_t>(&a, 1U)) ||
                     !guestMemory.readBytes(right + index, std::span<std::uint8_t>(&b, 1U))) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
                 if (a != b) { comparison = a < b ? -1 : 1; break; }
                 if (a == 0U) break;
                 if (index + 1U == kMaximumStringLength) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                 }
             }
             setReturnValue(state, static_cast<std::uint64_t>(static_cast<std::int64_t>(comparison)));
@@ -340,7 +340,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             const auto address = argument(state, 0U);
             std::uint64_t length = 0U;
             if (address == 0U) {
-                environment.setLastError(kErrorNoAccess);
+                environment.setLastError(kCrtErrorNoAccess);
                 setReturnValue(state, 0U);
                 return true;
             }
@@ -353,7 +353,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     return true;
                 }
             }
-            environment.setLastError(kErrorNoAccess);
+            environment.setLastError(kCrtErrorNoAccess);
             setReturnValue(state, 0U);
             return true;
         }},
@@ -373,7 +373,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 if (av != bv) { comparison = av < bv ? -1 : 1; terminated = true; break; }
                 if (av == 0U) { terminated = true; break; }
             }
-            if (!terminated) environment.setLastError(kErrorNoAccess);
+            if (!terminated) environment.setLastError(kCrtErrorNoAccess);
             setReturnValue(state, static_cast<std::uint64_t>(static_cast<std::int64_t>(comparison)));
             return true;
         }},
@@ -412,19 +412,19 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 executionContext->stackSize < 0x1000U ||
                 executionContext->exitAddress == 0U ||
                 executionContext->instructionLimit == 0U) {
-                environment.setLastError(kErrorNoAccess);
+                environment.setLastError(kCrtErrorNoAccess);
                 return false;
             }
             std::uint64_t instructionsUsed = 0U;
             for (auto slot = begin; slot < end; slot += sizeof(std::uint64_t)) {
                 std::uint64_t initializer = 0U;
                 if (!guestMemory.read64(slot, initializer)) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     return false;
                 }
                 if (initializer == 0U) continue;
                 if (instructionsUsed >= executionContext->instructionLimit) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     return false;
                 }
                 const auto executed = executeGuestFunction64(
@@ -435,7 +435,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     executionContext->instructionLimit - instructionsUsed);
                 instructionsUsed += executed.instructionsExecuted;
                 if (!executed.success) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     return false;
                 }
             }
@@ -446,7 +446,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             const auto haystack = argument(state, 0U);
             const auto needle = argument(state, 1U);
             if (haystack == 0U || needle == 0U) {
-                environment.setLastError(kErrorNoAccess);
+                environment.setLastError(kCrtErrorNoAccess);
                 setReturnValue(state, 0U);
                 return true;
             }
@@ -463,7 +463,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             };
             std::uint16_t firstNeedle = 0U;
             if (!readUnit(needle, 0U, firstNeedle)) {
-                environment.setLastError(kErrorNoAccess);
+                environment.setLastError(kCrtErrorNoAccess);
                 setReturnValue(state, 0U);
                 return true;
             }
@@ -474,7 +474,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             for (std::uint64_t start = 0U; start < kMaximumStringLength; ++start) {
                 std::uint16_t firstHay = 0U;
                 if (!readUnit(haystack, start, firstHay)) {
-                    environment.setLastError(kErrorNoAccess);
+                    environment.setLastError(kCrtErrorNoAccess);
                     setReturnValue(state, 0U);
                     return true;
                 }
@@ -487,7 +487,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                     std::uint16_t h = 0U, n = 0U;
                     if (!readUnit(haystack, start + offset, h) ||
                         !readUnit(needle, offset, n)) {
-                        environment.setLastError(kErrorNoAccess);
+                        environment.setLastError(kCrtErrorNoAccess);
                         setReturnValue(state, 0U);
                         return true;
                     }
