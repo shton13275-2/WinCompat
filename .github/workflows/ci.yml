@@ -2,6 +2,9 @@ name: C++ CI (manual only)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - wc-136-command-line-args
 
 permissions:
   contents: read
