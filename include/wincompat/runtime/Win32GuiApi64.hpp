@@ -11,7 +11,7 @@ inline constexpr std::size_t kUser32GuiWin32Api64Count = 22U;
 inline constexpr std::size_t kGdi32GuiWin32Api64Count = 5U;
 inline constexpr std::size_t kCursorGuiWin32Api64Count = 2U;
 inline constexpr std::size_t kAdditionalUser32GuiWin32Api64Count = 1U;
-inline constexpr std::size_t kComctl32GuiWin32Api64Count = 6U;
+inline constexpr std::size_t kComctl32GuiWin32Api64Count = 7U;
 inline constexpr std::size_t kGuiWin32Api64Count =
     kUser32GuiWin32Api64Count + kGdi32GuiWin32Api64Count +
     kCursorGuiWin32Api64Count + kAdditionalUser32GuiWin32Api64Count +
