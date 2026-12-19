@@ -252,7 +252,9 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         "DeleteFileA", "DeleteFileW",
         "CopyFileA", "CopyFileW", "MoveFileA", "MoveFileW",
         "GetFileInformationByHandle", "SetFileTime", "FindClose",
-        "FindFirstFileW", "FindNextFileW", "GetTempPathW"
+        "FindFirstFileW", "FindNextFileW", "GetTempPathW",
+        "GetDiskFreeSpaceExW", "GetDiskFreeSpaceW",
+        "GetLogicalDriveStringsW"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -906,6 +908,95 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         return true;
     };
 
+    const auto getDiskFreeSpaceExW = [&fileSystem, &environment](
+        CpuState64& state, Memory64& guestMemory) {
+        const auto pathAddress = argument(state, 0U);
+        if (pathAddress != 0U) {
+            std::string path;
+            if (!readGuestPath(guestMemory, pathAddress, true, path)) {
+                environment.setLastError(kErrorInvalidParameter);
+                setReturnValue(state, 0U);
+                return true;
+            }
+        }
+        const auto capacity = static_cast<std::uint64_t>(fileSystem.maximumFileBytes());
+        const auto used = static_cast<std::uint64_t>(fileSystem.usedFileBytes());
+        const auto available = capacity > used ? capacity - used : 0U;
+        const std::array<std::uint64_t, 3U> outputs{
+            argument(state, 1U), argument(state, 2U), argument(state, 3U)};
+        const std::array<std::uint64_t, 3U> values{available, capacity, available};
+        for (std::size_t index = 0U; index < outputs.size(); ++index) {
+            if (outputs[index] != 0U &&
+                !guestMemory.write64(outputs[index], values[index])) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+        }
+        setReturnValue(state, 1U);
+        return true;
+    };
+
+    const auto getDiskFreeSpaceW = [&fileSystem, &environment](
+        CpuState64& state, Memory64& guestMemory) {
+        std::uint64_t totalClustersAddress = 0U;
+        if (!readStackArgument(state, guestMemory, 0x28U, totalClustersAddress)) {
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        const auto pathAddress = argument(state, 0U);
+        if (pathAddress != 0U) {
+            std::string path;
+            if (!readGuestPath(guestMemory, pathAddress, true, path)) {
+                environment.setLastError(kErrorInvalidParameter);
+                setReturnValue(state, 0U);
+                return true;
+            }
+        }
+        constexpr std::uint32_t sectorsPerCluster = 8U;
+        constexpr std::uint32_t bytesPerSector = 512U;
+        constexpr std::uint64_t bytesPerCluster =
+            static_cast<std::uint64_t>(sectorsPerCluster) * bytesPerSector;
+        const auto capacity = static_cast<std::uint64_t>(fileSystem.maximumFileBytes());
+        const auto used = static_cast<std::uint64_t>(fileSystem.usedFileBytes());
+        const auto available = capacity > used ? capacity - used : 0U;
+        const auto totalClusters = static_cast<std::uint32_t>(capacity / bytesPerCluster);
+        const auto freeClusters = static_cast<std::uint32_t>(available / bytesPerCluster);
+        if (argument(state, 1U) == 0U || argument(state, 2U) == 0U ||
+            argument(state, 3U) == 0U || totalClustersAddress == 0U ||
+            !write32(guestMemory, argument(state, 1U), sectorsPerCluster) ||
+            !write32(guestMemory, argument(state, 2U), bytesPerSector) ||
+            !write32(guestMemory, argument(state, 3U), freeClusters) ||
+            !write32(guestMemory, totalClustersAddress, totalClusters)) {
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        setReturnValue(state, 1U);
+        return true;
+    };
+
+    const auto getLogicalDriveStringsW = [&environment](
+        CpuState64& state, Memory64& guestMemory) {
+        constexpr std::array<std::uint8_t, 10U> drives{
+            'C', 0U, ':', 0U, '\\\\', 0U, 0U, 0U, 0U, 0U};
+        constexpr std::uint64_t requiredCharacters = 5U;
+        const auto capacity = argument(state, 0U);
+        const auto output = argument(state, 1U);
+        if (capacity < requiredCharacters) {
+            setReturnValue(state, requiredCharacters);
+            return true;
+        }
+        if (output == 0U || !guestMemory.writeBytes(output, drives)) {
+            environment.setLastError(kErrorNoAccess);
+            setReturnValue(state, 0U);
+            return true;
+        }
+        setReturnValue(state, 4U);
+        return true;
+    };
+
     const std::array<ApiDefinition, kFileWin32Api64Count> definitions{{
         {"CreateFileA", createFileA}, {"CreateFileW", createFileW},
         {"ReadFile", readFile}, {"WriteFile", writeFile},
@@ -926,7 +1017,10 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         {"GetFileInformationByHandle", getFileInformationByHandle},
         {"SetFileTime", setFileTime}, {"FindClose", findClose},
         {"FindFirstFileW", findFirstFileW}, {"FindNextFileW", findNextFileW},
-        {"GetTempPathW", getTempPathW}
+        {"GetTempPathW", getTempPathW},
+        {"GetDiskFreeSpaceExW", getDiskFreeSpaceExW},
+        {"GetDiskFreeSpaceW", getDiskFreeSpaceW},
+        {"GetLogicalDriveStringsW", getLogicalDriveStringsW}
     }};
 
     const bool hadKernel32 = registry.hasModule("kernel32.dll");
