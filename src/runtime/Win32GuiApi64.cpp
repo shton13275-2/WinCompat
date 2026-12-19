@@ -1964,17 +1964,9 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             if (item == menu->second.items.end()) {
                 environment.setLastError(kErrorInvalidParameter); ret(cpu, 0U); return true;
             }
-            const auto childId = item->submenuId;
+            // RemoveMenu detaches the item; unlike DeleteMenu it does not
+            // destroy an attached submenu.
             menu->second.items.erase(item);
-            if (childId != 0U) {
-                bool referenced = false;
-                for (const auto& [menuId, parent] : state->menus) {
-                    static_cast<void>(menuId);
-                    for (const auto& candidate : parent.items)
-                        if (candidate.submenuId == childId) referenced = true;
-                }
-                if (!referenced) state->menus.erase(childId);
-            }
             ret(cpu, 1U); return true;
         },
         [state, &environment](CpuState64& cpu, Memory64&) {
