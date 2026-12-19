@@ -527,7 +527,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 arguments.push_back(executionContext->executablePath);
                 for (const auto& value : executionContext->commandLineArguments) {
                     if (value.find('\0') != std::string::npos ||
-                        value.size() > kMaximumStringLength ||
+                        value.size() >= kMaximumStringLength ||
                         stringBytes > kMaximumStringLength - value.size() - 1U) {
                         environment.setLastError(kCrtErrorNoAccess);
                         setReturnValue(state, static_cast<std::uint64_t>(-1LL));
@@ -588,8 +588,13 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             }
             const auto envpPointer = block +
                 (static_cast<std::uint64_t>(argc) + 1U) * sizeof(std::uint64_t);
+            const std::array<std::uint8_t, sizeof(std::uint32_t)> argcBytes{
+                static_cast<std::uint8_t>(argc),
+                static_cast<std::uint8_t>(argc >> 8U),
+                static_cast<std::uint8_t>(argc >> 16U),
+                static_cast<std::uint8_t>(argc >> 24U)};
             initialized = initialized &&
-                guestMemory.write64(argcAddress, argc) &&
+                guestMemory.writeBytes(argcAddress, argcBytes) &&
                 guestMemory.write64(argvAddress, block) &&
                 guestMemory.write64(envpAddress, envpPointer);
             if (!initialized) {
