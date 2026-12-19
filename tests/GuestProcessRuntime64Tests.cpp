@@ -221,6 +221,20 @@ int main() {
     ok &= expect(dependencyObserverThunkMapped,
                  "maps the dependency DLL notification observer thunk");
     ok &= expect(process.initialize(), "registers the core x64 Win32 API surface");
+    {
+        pe::ImportedSymbol commonControlsOrdinal{};
+        commonControlsOrdinal.byOrdinal = true;
+        commonControlsOrdinal.ordinal = 17U;
+        const auto resolution = process.apiRegistry().resolve(
+            "COMCTL32.dll", commonControlsOrdinal);
+        const auto thunk = kGuestProcessRuntime64GuiThunkBase +
+            (kGuiWin32Api64Count - 1U) * 16U;
+        ok &= expect(resolution.status == ApiLookupStatus::found &&
+                         resolution.guestAddress == thunk &&
+                         process.dispatcher().hasHandler(thunk) &&
+                         memory.canExecute(thunk, 2U),
+                     "full runtime initialization registers and maps COMCTL32 ordinal 17");
+    }
     ok &= expect(process.apiRegistry().hasModule("comdlg32.dll") &&
                      process.apiRegistry().hasModule("oleaut32.dll") &&
                      process.apiRegistry().hasModule("ole32.dll") &&
