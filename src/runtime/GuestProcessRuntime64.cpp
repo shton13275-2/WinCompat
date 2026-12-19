@@ -164,12 +164,15 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
     }
     constexpr std::uint64_t commandLineOffset =
         kCrtWin32Api64DataOffset + 0x100U;
-    if (executablePath.size() >= kCrtWin32Api64DataBytes - 0x100U) {
+    constexpr std::uint64_t wideCommandLineOffset =
+        kCrtWin32Api64DataOffset + 0x200U;
+    if (executablePath.size() >= kCrtWin32Api64DataBytes - 0x200U) {
         result.error = "The executable path exceeds the CRT command-line buffer";
         fail(result.error);
         return result;
     }
     std::vector<std::uint8_t> commandLineBytes;
+    std::vector<std::uint8_t> wideCommandLineBytes;
     try {
         commandLineBytes.reserve(executablePath.size() + 1U);
         for (const char value : executablePath) {
@@ -177,6 +180,34 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
                 static_cast<unsigned char>(value)));
         }
         commandLineBytes.push_back(0U);
+        const auto quoteArgument = [](std::string_view value) {
+            const bool quote = value.empty() || value.find_first_of(" \t\n\v\"") != std::string_view::npos;
+            if (!quote) return std::string(value);
+            std::string result(1U, '"');
+            for (const char ch : value) {
+                if (ch == '"') result.push_back(static_cast<char>(92));
+                result.push_back(ch);
+            }
+            result.push_back('"');
+            return result;
+        };
+        std::string rawCommandLine = quoteArgument(executablePath);
+        for (const auto& value : commandLineArguments) {
+            rawCommandLine.push_back(' ');
+            rawCommandLine += quoteArgument(value);
+        }
+        for (const auto& character : rawCommandLine) {
+            const auto codepoint = static_cast<std::uint32_t>(character);
+            wideCommandLineBytes.push_back(static_cast<std::uint8_t>(codepoint));
+            wideCommandLineBytes.push_back(static_cast<std::uint8_t>(codepoint >> 8U));
+        }
+        wideCommandLineBytes.push_back(0U);
+        wideCommandLineBytes.push_back(0U);
+        if (wideCommandLineBytes.size() > kCrtWin32Api64DataBytes - 0x200U) {
+            result.error = "The Windows command line exceeds the guest CRT data buffer";
+            fail(result.error);
+            return result;
+        }
         crtExecutionContext_.executablePath.assign(executablePath);
         crtExecutionContext_.commandLineArguments.assign(
             commandLineArguments.begin(), commandLineArguments.end());
@@ -186,11 +217,15 @@ GuestProcessRuntimeLoadResult64 GuestProcessRuntime64::loadProcess(
         return result;
     }
     if (!memory_->writeBytes(options_.crtThunkBase + commandLineOffset,
-                             commandLineBytes)) {
-        result.error = "Could not publish the executable path to the CRT";
+                             commandLineBytes) ||
+        !memory_->writeBytes(options_.crtThunkBase + wideCommandLineOffset,
+                             wideCommandLineBytes)) {
+        result.error = "Could not publish the command line to the guest CRT";
         fail(result.error);
         return result;
     }
+    environment_.setCommandLineAddress(
+        options_.crtThunkBase + wideCommandLineOffset);
 
     bootstrap_ = bootstrapPE32PlusProcess(
         executableFile, executablePath, *memory_, moduleManager_,
