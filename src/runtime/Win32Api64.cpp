@@ -244,6 +244,14 @@ void Win32ApiEnvironment64::setThreadId(std::uint32_t value) noexcept {
     threadId_ = value == 0U ? 1U : value;
 }
 
+void Win32ApiEnvironment64::setCommandLineAddress(std::uint64_t guestAddress) noexcept {
+    commandLineAddress_ = guestAddress;
+}
+
+std::uint64_t Win32ApiEnvironment64::commandLineAddress() const noexcept {
+    return commandLineAddress_;
+}
+
 std::uint64_t Win32ApiEnvironment64::elapsedMilliseconds() const noexcept {
     const auto elapsed = std::chrono::steady_clock::now() - startTime_;
     const auto milliseconds =
@@ -303,7 +311,8 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
         "QueryPerformanceFrequency",
         "GetSystemInfo",
         "GetNativeSystemInfo",
-        "VirtualQuery"
+        "VirtualQuery",
+        "GetCommandLineW"
     };
     for (std::size_t index = 0U; index < kNames.size(); ++index) {
         const auto address = thunkBase +
@@ -456,6 +465,10 @@ Win32ApiInstallResult64 registerCoreWin32Apis64(
                 return true;
             }
             setReturnValue(state, kMemoryBasicInformationSize);
+            return true;
+        }},
+        {"GetCommandLineW", [&environment](CpuState64& state, Memory64&) {
+            setReturnValue(state, environment.commandLineAddress());
             return true;
         }}
     }};
