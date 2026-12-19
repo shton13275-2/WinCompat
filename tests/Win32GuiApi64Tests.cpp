@@ -140,13 +140,36 @@ int main() {
                      sendMessageInvalid.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 0U,
                  "SendMessageW safely rejects an invalid HWND");
+    constexpr std::size_t menuApiBase =
+        runtime::kGuiWin32Api64Count - runtime::kComctl32GuiWin32Api64Count - 6U;
+    const auto popupMenu = invoke(menuApiBase, {0U, 0U, 0U, 0U});
+    const auto popupHandle = popupMenu.second.registers[
+        cpu::registerIndex(cpu::Register64::rax)];
+    ok &= expect(popupMenu.first.success && popupHandle != 0U,
+                 "CreatePopupMenu returns a valid menu handle");
+    const auto appendSeparator = invoke(
+        menuApiBase + 2U, {popupHandle, 0x0800U, 0U, 0U});
+    ok &= expect(appendSeparator.first.success &&
+                     appendSeparator.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "AppendMenuW appends a separator item");
+    const auto menuItemCount = invoke(menuApiBase + 3U, {popupHandle, 0U, 0U, 0U});
+    ok &= expect(menuItemCount.first.success &&
+                     menuItemCount.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "GetMenuItemCount reports stored menu items");
+    const auto destroyPopupMenu = invoke(menuApiBase + 1U, {popupHandle, 0U, 0U, 0U});
+    ok &= expect(destroyPopupMenu.first.success &&
+                     destroyPopupMenu.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 1U,
+                 "DestroyMenu releases a created menu");
     const auto setDlgItemTextInvalid = invoke(
         33U, {0U, 1U, 0x1800U, 0U});
     ok &= expect(setDlgItemTextInvalid.first.success &&
                      setDlgItemTextInvalid.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 0U,
                  "SetDlgItemTextW safely rejects an invalid parent HWND");
-    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW"}) {
+    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu"}) {
         pe::ImportedSymbol symbol{};
         symbol.name = name;
         ok &= expect(registry.resolve("user32.dll", symbol).status ==
