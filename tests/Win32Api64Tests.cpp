@@ -300,6 +300,68 @@ int main() {
     ok &= expect(findCloseResult.success && reg(state, cpu::Register64::rax) == 1U,
                  "FindClose releases the VFS search handle");
 
+    pe::ImportedSymbol diskSpaceExSymbol{};
+    diskSpaceExSymbol.name = "GetDiskFreeSpaceExW";
+    pe::ImportedSymbol tempPathSymbol{};
+    tempPathSymbol.name = "GetTempPathW";
+    pe::ImportedSymbol driveStringsSymbol{};
+    driveStringsSymbol.name = "GetLogicalDriveStringsW";
+    const auto diskSpaceEx = registry.resolve("kernel32.dll", diskSpaceExSymbol);
+    const auto tempPath = registry.resolve("kernelbase.dll", tempPathSymbol);
+    const auto driveStrings = registry.resolve("kernel32.dll", driveStringsSymbol);
+    constexpr std::uint64_t kDiskSpaceOutput = kStackBase + 0x600U;
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetDiskFreeSpaceExW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rdx, kDiskSpaceOutput);
+    setReg(state, cpu::Register64::r8, kDiskSpaceOutput + 8U);
+    setReg(state, cpu::Register64::r9, kDiskSpaceOutput + 16U);
+    const auto diskSpaceResult = dispatcher.dispatch(
+        diskSpaceEx.guestAddress, state, memory, kExitAddress);
+    std::uint64_t freeAvailable = 0U, totalBytes = 0U, totalFree = 0U;
+    ok &= expect(diskSpaceResult.success &&
+                     memory.read64(kDiskSpaceOutput, freeAvailable) &&
+                     memory.read64(kDiskSpaceOutput + 8U, totalBytes) &&
+                     memory.read64(kDiskSpaceOutput + 16U, totalFree) &&
+                     totalBytes == 0x10000U && freeAvailable == totalFree &&
+                     totalFree == 0x10000U - archiveBytes.size(),
+                 "GetDiskFreeSpaceExW reports bounded VFS capacity and remaining space");
+
+    constexpr std::uint64_t kTempPathOutput = kStackBase + 0x700U;
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetTempPathW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, 16U);
+    setReg(state, cpu::Register64::rdx, kTempPathOutput);
+    const auto tempPathResult = dispatcher.dispatch(
+        tempPath.guestAddress, state, memory, kExitAddress);
+    const std::array<std::uint8_t, 18U> expectedTempPath{
+        'C',0U,':',0U,'\\',0U,'T',0U,'e',0U,'m',0U,'p',0U,'\\',0U,0U,0U};
+    std::array<std::uint8_t, 18U> actualTempPath{};
+    ok &= expect(tempPathResult.success && reg(state, cpu::Register64::rax) == 8U &&
+                     memory.readBytes(kTempPathOutput, actualTempPath) &&
+                     actualTempPath == expectedTempPath,
+                 "GetTempPathW returns a real directory in the guest VFS");
+
+    constexpr std::uint64_t kDriveStringsOutput = kStackBase + 0x780U;
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetLogicalDriveStringsW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, 5U);
+    setReg(state, cpu::Register64::rdx, kDriveStringsOutput);
+    const auto driveStringsResult = dispatcher.dispatch(
+        driveStrings.guestAddress, state, memory, kExitAddress);
+    const std::array<std::uint8_t, 10U> expectedDriveStrings{
+        'C',0U,':',0U,'\\',0U,0U,0U,0U,0U};
+    std::array<std::uint8_t, 10U> actualDriveStrings{};
+    ok &= expect(driveStringsResult.success && reg(state, cpu::Register64::rax) == 4U &&
+                     memory.readBytes(kDriveStringsOutput, actualDriveStrings) &&
+                     actualDriveStrings == expectedDriveStrings,
+                 "GetLogicalDriveStringsW exposes the guest C: drive");
+
     // Exercise every partial-registration boundary. Each injected failure must
     // leave no thunk mapping, dispatcher handler, or newly-created module.
     for (std::size_t failAt = 0U; failAt < runtime::kCoreWin32Api64Count * 3U; ++failAt) {
