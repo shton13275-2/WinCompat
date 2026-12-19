@@ -35,13 +35,13 @@ int main(){
  };
  const std::array<std::uint8_t,5> utf8{'h','i',0xE3,0x81,0x82};
  ok &= expect(memory.writeBytes(data,utf8),"writes UTF-8 input");
- auto required=invoke("MultiByteToWideChar",{65001U,0U,data,5U,0U,0U});
+ auto required=invoke("MultiByteToWideChar",{65001U,0U,data,5U},0U,0U);
  ok &= expect(required.first&&required.second==3U,"queries UTF-16 output length for UTF-8 input");
- auto converted=invoke("MultiByteToWideChar",{65001U,0U,data,5U,data+0x100U,8U});
+ auto converted=invoke("MultiByteToWideChar",{65001U,0U,data,5U},data+0x100U,8U);
  std::array<std::uint8_t,6> wide{};
  ok &= expect(converted.first&&converted.second==3U&&memory.readBytes(data+0x100U,wide)&&wide[0]=='h'&&wide[2]=='i'&&wide[4]==0x42U&&wide[5]==0x30U,"converts UTF-8 into UTF-16LE");
- auto backSize=invoke("WideCharToMultiByte",{65001U,0U,data+0x100U,3U,0U,0U});
- auto back=invoke("WideCharToMultiByte",{65001U,0U,data+0x100U,3U,data+0x200U,16U});
+ auto backSize=invoke("WideCharToMultiByte",{65001U,0U,data+0x100U,3U},0U,0U);
+ auto back=invoke("WideCharToMultiByte",{65001U,0U,data+0x100U,3U},data+0x200U,16U);
  std::array<std::uint8_t,5> roundtrip{};
  ok &= expect(backSize.first&&backSize.second==5U&&back.first&&back.second==5U&&memory.readBytes(data+0x200U,roundtrip)&&roundtrip==utf8,"round-trips UTF-16LE to UTF-8");
  const std::array<std::uint8_t,4> hello{'o','k','!','\n'};
