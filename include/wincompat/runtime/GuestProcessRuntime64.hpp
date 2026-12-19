@@ -151,6 +151,7 @@ private:
     bool memoryThunksMapped_{false};
     bool fileThunksMapped_{false};
     bool crtThunksMapped_{false};
+    bool crtDataMapped_{false};
     bool crtRegistryReleased_{false};
     bool user32RegistryReleased_{false};
     bool gdi32RegistryReleased_{false};
