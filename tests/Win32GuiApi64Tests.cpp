@@ -196,7 +196,7 @@ int main() {
         menuApiBase + 10U, {popupHandle, 0U, 1U, 0x1900U});
     std::uint32_t returnedMenuItemId = 0U;
     ok &= expect(getMenuItemInfo.first.success &&
-                     memory.read32(0x1910U, returnedMenuItemId) &&
+                     read32(memory, 0x1910U, returnedMenuItemId) &&
                      returnedMenuItemId == 123U,
                  "GetMenuItemInfoW returns the stored command ID");
     ok &= expect(write32(memory, 0x1904U, 0x1U) &&
@@ -224,7 +224,7 @@ int main() {
         menuApiBase + 10U, {popupHandle, 0U, 1U, 0x1900U});
     std::uint32_t returnedMenuItemState = 0U;
     ok &= expect(verifyCheckedState.first.success &&
-                     memory.read32(0x190cU, returnedMenuItemState) &&
+                     read32(memory, 0x190cU, returnedMenuItemState) &&
                      (returnedMenuItemState & 0x8U) != 0U,
                  "GetMenuItemInfoW returns the updated checked state");
     const auto menuCountAfterInsert = invoke(menuApiBase + 3U, {popupHandle, 0U, 0U, 0U});
