@@ -1845,6 +1845,99 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
             ret(cpu, resultValue);
             return true;
         },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            if (state->nextMenuId > kHwndIdMask) {
+                environment.setLastError(kErrorNoAccess); ret(cpu, 0U); return true;
+            }
+            const auto id = state->nextMenuId++;
+            try { state->menus.emplace(id, GuiWindowState::Menu{}); }
+            catch (...) { environment.setLastError(kErrorNoAccess); ret(cpu, 0U); return true; }
+            ret(cpu, kMenuTag | id); return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            if ((handle & 0xffff000000000000ULL) != kMenuTag ||
+                state->menus.erase(handle & kHwndIdMask) == 0U) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+            }
+            const auto id = handle & kHwndIdMask;
+            for (auto& [windowId, window] : state->windows) {
+                static_cast<void>(windowId);
+                if (window.menuId == id) window.menuId = 0U;
+            }
+            for (auto& [menuId, menu] : state->menus) {
+                static_cast<void>(menuId);
+                for (auto& item : menu.items) if (item.submenuId == id) item.submenuId = 0U;
+            }
+            ret(cpu, 1U); return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64& guest) {
+            const auto handle = arg(cpu, Register64::rcx);
+            const auto flags = static_cast<std::uint32_t>(arg(cpu, Register64::rdx));
+            const auto itemValue = arg(cpu, Register64::r8);
+            const auto textAddress = arg(cpu, Register64::r9);
+            if ((handle & 0xffff000000000000ULL) != kMenuTag) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+            }
+            const auto found = state->menus.find(handle & kHwndIdMask);
+            if (found == state->menus.end() || found->second.items.size() >= 4096U) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+            }
+            if ((flags & (kMfBitmap | kMfOwnerDraw)) != 0U) {
+                environment.setLastError(kErrorNotSupported); ret(cpu, 0U); return true;
+            }
+            GuiWindowState::MenuItem item{};
+            item.flags = flags;
+            if ((flags & kMfSeparator) == 0U) {
+                if ((flags & kMfPopup) != 0U) {
+                    if ((itemValue & 0xffff000000000000ULL) != kMenuTag ||
+                        !state->menus.contains(itemValue & kHwndIdMask)) {
+                        environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+                    }
+                    item.submenuId = itemValue & kHwndIdMask;
+                } else item.itemId = itemValue;
+                if (textAddress != 0U && !readWideString(guest, textAddress, item.text)) {
+                    environment.setLastError(kErrorNoAccess); ret(cpu, 0U); return true;
+                }
+            }
+            try { found->second.items.push_back(std::move(item)); }
+            catch (...) { environment.setLastError(kErrorNoAccess); ret(cpu, 0U); return true; }
+            ret(cpu, 1U); return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            const auto handle = arg(cpu, Register64::rcx);
+            if ((handle & 0xffff000000000000ULL) != kMenuTag) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, -1LL); return true;
+            }
+            const auto found = state->menus.find(handle & kHwndIdMask);
+            if (found == state->menus.end()) {
+                environment.setLastError(kErrorInvalidHandle); ret(cpu, -1LL); return true;
+            }
+            ret(cpu, static_cast<std::uint64_t>(found->second.items.size())); return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), window)) {
+                environment.setLastError(kErrorInvalidWindowHandle); ret(cpu, 0U); return true;
+            }
+            ret(cpu, window->menuId == 0U ? 0U : (kMenuTag | window->menuId)); return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), window)) {
+                environment.setLastError(kErrorInvalidWindowHandle); ret(cpu, 0U); return true;
+            }
+            const auto menuHandle = arg(cpu, Register64::rdx);
+            std::uint64_t menuId = 0U;
+            if (menuHandle != 0U) {
+                if ((menuHandle & 0xffff000000000000ULL) != kMenuTag ||
+                    !state->menus.contains(menuHandle & kHwndIdMask)) {
+                    environment.setLastError(kErrorInvalidHandle); ret(cpu, 0U); return true;
+                }
+                menuId = menuHandle & kHwndIdMask;
+            }
+            window->menuId = menuId; ret(cpu, 1U); return true;
+        },
         [&environment](CpuState64& cpu, Memory64& guest) {
             // INITCOMMONCONTROLSEX contains dwSize and dwICC.
             // This accepts the initialization request only; concrete common
