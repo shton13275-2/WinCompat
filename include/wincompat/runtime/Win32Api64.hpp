@@ -17,7 +17,7 @@ class GuestMemoryManager64;
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
 inline constexpr std::uint32_t kWin32ErrorNoAccess64 = 998U;
 inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
-inline constexpr std::size_t kCoreWin32Api64Count = 13U;
+inline constexpr std::size_t kCoreWin32Api64Count = 19U;
 
 class Win32ApiEnvironment64 {
 public:
