@@ -1,4 +1,6 @@
 #include "wincompat/runtime/Win32ConsoleApi64.hpp"
+#include "wincompat/runtime/Win32FileApi64.hpp"
+#include "wincompat/runtime/Win32FileApi.hpp"
 
 #include <array>
 #include <cstdint>
@@ -20,10 +22,13 @@ int main(){
  runtime::Win32ApiEnvironment64 env;
  std::string output;
  env.setStandardOutputHandler([&](std::string_view text){output.append(text);});
- constexpr std::uint64_t thunk=0x50004000ULL, stack=0x60000000ULL, exit=0x70000000ULL, data=0x60001000ULL;
+ constexpr std::uint64_t thunk=0x50004000ULL, fileThunk=0x50005000ULL, stack=0x60000000ULL, exit=0x70000000ULL, data=0x60001000ULL;
  ok &= expect(memory.map(stack,0x2000U,{true,true,false}),"maps guest stack and buffers");
  auto installed=runtime::registerConsoleWin32Apis64(registry,dispatcher,memory,env,thunk);
  ok &= expect(installed.success&&installed.apiCount==runtime::kConsoleWin32Api64Count,"registers console and conversion APIs");
+ runtime::VirtualFileSystem fileSystem;
+ auto fileInstalled=runtime::registerFileWin32Apis64(registry,dispatcher,memory,env,fileSystem,fileThunk);
+ ok &= expect(fileInstalled.success&&fileInstalled.apiCount==runtime::kFileWin32Api64Count,"registers the x64 file API used by CRT stdout");
  const auto invoke=[&](const char* name,const std::array<std::uint64_t,4>& args,std::uint64_t fifth=0U,std::uint64_t sixth=0U){
    pe::ImportedSymbol symbol{};symbol.name=name;const auto found=registry.resolve("kernel32.dll",symbol);
    if(found.status!=runtime::ApiLookupStatus::found)return std::pair<bool,std::uint64_t>{false,0U};
@@ -52,6 +57,8 @@ int main(){
  auto write=invoke("WriteConsoleA",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
  const auto written=read32(memory,data+0x400U);
  ok &= expect(handle.first&&handle.second==UINT64_MAX-10U&&write.first&&write.second==1U&&written==hello.size()&&output=="ok!\n","captures standard output through WriteConsoleA");
+ ok &= expect(memory.unmap(fileThunk,runtime::kFileWin32Api64Count*16U),"unmaps file API thunks");
+ for(std::size_t i=0;i<runtime::kFileWin32Api64Count;++i)static_cast<void>(dispatcher.unregisterHandler(fileThunk+i*16U));
  ok &= expect(memory.unmap(thunk,runtime::kConsoleWin32Api64Count*16U),"unmaps console API thunks");
  for(std::size_t i=0;i<runtime::kConsoleWin32Api64Count;++i)static_cast<void>(dispatcher.unregisterHandler(thunk+i*16U));
  ok &= expect(registry.unregisterModule("kernel32.dll")&&registry.unregisterModule("kernelbase.dll"),"cleans up API namespaces");
