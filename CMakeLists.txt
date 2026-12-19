@@ -300,6 +300,8 @@ if(BUILD_TESTING)
              COMMAND wincompat_win32_api64_tests)
     add_test(NAME wincompat_win32_crt_api64_tests
              COMMAND wincompat_win32_crt_api64_tests)
+    add_test(NAME wincompat_win32_console_api64_tests
+             COMMAND wincompat_win32_console_api64_tests)
     add_test(NAME wincompat_win32_module_api64_tests
              COMMAND wincompat_win32_module_api64_tests)
     add_test(NAME wincompat_win32_gui_api64_tests
