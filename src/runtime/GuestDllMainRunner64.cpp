@@ -39,7 +39,8 @@ GuestFunctionExecutionResult64 executeGuestFunction64(
         if (region.size == 0U ||
             region.size > std::numeric_limits<std::uint64_t>::max() - region.base ||
             (stackBase < region.base + region.size &&
-             region.base < stackBase + stackSize)) {
+             region.base < stackBase + stackSize) ||
+            (exitAddress >= region.base && exitAddress - region.base < region.size)) {
             result.error = "Guest function code regions are invalid or overlap its stack";
             return result;
         }
@@ -55,14 +56,12 @@ GuestFunctionExecutionResult64 executeGuestFunction64(
         result.error = "Guest function stack alignment is invalid";
         return result;
     }
-    const bool ownsStackMapping = !memory.canWrite(stackBase, static_cast<std::size_t>(stackSize));
-    if (ownsStackMapping &&
-        !memory.map(stackBase, stackSize, cpu::MemoryPermissions64{true, true, false})) {
-        result.error = "Could not reserve the guest function stack";
+    if (!memory.map(stackBase, stackSize, cpu::MemoryPermissions64{true, true, false})) {
+        result.error = "Could not reserve the isolated guest function stack";
         return result;
     }
     if (!memory.write64(initialRsp, exitAddress)) {
-        if (ownsStackMapping) static_cast<void>(memory.unmap(stackBase, stackSize));
+        static_cast<void>(memory.unmap(stackBase, stackSize));
         result.error = "Could not initialize the guest function return sentinel";
         return result;
     }
@@ -72,7 +71,7 @@ GuestFunctionExecutionResult64 executeGuestFunction64(
     initialState.registers[cpu::registerIndex(cpu::Register64::rsp)] = initialRsp;
     const auto execution = run64WithApiDispatch(
         memory, codeRegions, initialState, dispatcher, exitAddress, instructionLimit);
-    if (ownsStackMapping && !memory.unmap(stackBase, stackSize)) {
+    if (!memory.unmap(stackBase, stackSize)) {
         result.error = "Could not release the guest function stack";
         return result;
     }
