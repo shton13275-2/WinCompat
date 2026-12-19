@@ -980,7 +980,7 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
     const auto getLogicalDriveStringsW = [&environment](
         CpuState64& state, Memory64& guestMemory) {
         constexpr std::array<std::uint8_t, 10U> drives{
-            'C', 0U, ':', 0U, '\\\\', 0U, 0U, 0U, 0U, 0U};
+            'C', 0U, ':', 0U, '\\', 0U, 0U, 0U, 0U, 0U};
         constexpr std::uint64_t requiredCharacters = 5U;
         const auto capacity = argument(state, 0U);
         const auto output = argument(state, 1U);
