@@ -594,6 +594,10 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 static_cast<std::uint8_t>(argc >> 16U),
                 static_cast<std::uint8_t>(argc >> 24U)};
             initialized = initialized &&
+                guestMemory.write64(
+                    block + static_cast<std::uint64_t>(argc) * sizeof(std::uint64_t),
+                    0U) &&
+                guestMemory.write64(envpPointer, 0U) &&
                 guestMemory.writeBytes(argcAddress, argcBytes) &&
                 guestMemory.write64(argvAddress, block) &&
                 guestMemory.write64(envpAddress, envpPointer);
