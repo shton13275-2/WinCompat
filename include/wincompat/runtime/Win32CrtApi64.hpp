@@ -8,7 +8,7 @@
 
 namespace wincompat::runtime {
 
-inline constexpr std::size_t kCrtWin32Api64Count = 11U;
+inline constexpr std::size_t kCrtWin32Api64Count = 12U;
 
 [[nodiscard]] Win32ApiInstallResult64 registerCrtWin32Apis64(
     ApiRegistry& registry,

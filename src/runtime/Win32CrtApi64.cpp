@@ -86,7 +86,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
 
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
         "malloc", "free", "realloc", "memcpy", "memmove", "memset", "memcmp", "strlen",
-        "strcmp", "wcslen", "wcscmp"
+        "strcmp", "wcslen", "wcsstr", "wcscmp"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
@@ -331,6 +331,52 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             }
             environment.setLastError(kErrorNoAccess);
             setReturnValue(state, 0U);
+            return true;
+        }},
+        {"wcsstr", [&environment](CpuState64& state, Memory64& guestMemory) {
+            const auto haystack = argument(state, 0U);
+            const auto needle = argument(state, 1U);
+            if (haystack == 0U || needle == 0U) {
+                environment.setLastError(kErrorNoAccess);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            std::vector<std::uint16_t> hay;
+            std::vector<std::uint16_t> search;
+            const auto readWideString = [&guestMemory](std::uint64_t address,
+                    std::vector<std::uint16_t>& output) {
+                output.clear();
+                for (std::uint64_t index = 0U; index < kMaximumStringLength; ++index) {
+                    if (address > kMaximumUserAddress - index * 2U) return false;
+                    std::array<std::uint8_t, 2U> unit{};
+                    if (!guestMemory.readBytes(address + index * 2U, unit)) return false;
+                    const auto value = static_cast<std::uint16_t>(
+                        unit[0] | (static_cast<std::uint16_t>(unit[1]) << 8U));
+                    if (value == 0U) return true;
+                    output.push_back(value);
+                }
+                return false;
+            };
+            try {
+                if (!readWideString(haystack, hay) ||
+                    !readWideString(needle, search)) {
+                    environment.setLastError(kErrorNoAccess);
+                    setReturnValue(state, 0U);
+                    return true;
+                }
+            } catch (...) {
+                environment.setLastError(kErrorNotEnoughMemory);
+                setReturnValue(state, 0U);
+                return true;
+            }
+            if (search.empty()) {
+                setReturnValue(state, haystack);
+                return true;
+            }
+            const auto found = std::search(hay.begin(), hay.end(),
+                                           search.begin(), search.end());
+            setReturnValue(state, found == hay.end() ? 0U :
+                haystack + static_cast<std::uint64_t>(found - hay.begin()) * 2U);
             return true;
         }},
         {"wcscmp", [&environment](CpuState64& state, Memory64& guestMemory) {

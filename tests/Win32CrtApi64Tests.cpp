@@ -99,6 +99,20 @@ int main() {
     const auto wideLength = invoke("wcslen", grown.second + 32U, 0U, 0U);
     const auto wideOrder = invoke("wcscmp", grown.second + 32U,
                                   grown.second + 40U, 0U);
+    const std::array<std::uint8_t, 8U> wideHaystack{
+        'a', 0U, 'b', 0U, 'c', 0U, 0U, 0U};
+    const std::array<std::uint8_t, 6U> wideNeedle{
+        'b', 0U, 'c', 0U, 0U, 0U};
+    ok &= expect(memory.writeBytes(grown.second + 48U, wideHaystack) &&
+                     memory.writeBytes(grown.second + 64U, wideNeedle),
+                 "writes wide strings for wcsstr");
+    const auto wideFound = invoke("wcsstr", grown.second + 48U,
+                                  grown.second + 64U, 0U);
+    const auto wideMissing = invoke("wcsstr", grown.second + 48U,
+                                    grown.second + 40U, 0U);
+    ok &= expect(wideFound.first && wideFound.second == grown.second + 50U &&
+                     wideMissing.first && wideMissing.second == 0U,
+                 "wcsstr returns the matching UTF-16 substring or null");
     ok &= expect(wideLength.first && wideLength.second == 2U &&
                      wideOrder.first && static_cast<std::int64_t>(wideOrder.second) > 0,
                  "wcslen and wcscmp handle UTF-16 guest strings");
