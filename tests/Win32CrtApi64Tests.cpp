@@ -57,7 +57,7 @@ int main() {
             state.registers[cpu::registerIndex(cpu::Register64::rax)]};
     };
 
-    const auto allocation = invoke("malloc", 32U, 0U, 0U);
+    const auto allocation = invoke("malloc", 96U, 0U, 0U);
     ok &= expect(allocation.first && allocation.second != 0U,
                  "malloc returns a guest heap allocation");
     const auto fill = invoke("memset", allocation.second, 0x41U, 5U);
@@ -75,7 +75,6 @@ int main() {
     ok &= expect(length.first && length.second == 5U,
                  "strlen reads a bounded guest C string");
 
-    const std::array<std::uint8_t, 4U> alpha{'a', 'l', 'p', 'h'};
     const std::array<std::uint8_t, 2U> aEnd{'a', 0U};
     const std::array<std::uint8_t, 2U> bEnd{'b', 0U};
     ok &= expect(memory.writeBytes(allocation.second + 16U, aEnd) &&
