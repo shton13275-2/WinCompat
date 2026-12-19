@@ -1,6 +1,7 @@
 #include "wincompat/runtime/Win32CrtApi64.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <limits>
 #include <memory>
@@ -170,7 +171,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
         return result;
     }
 
-    const auto randomState = std::make_shared<std::uint32_t>(1U);
+    const auto randomState = std::make_shared<std::atomic<std::uint32_t>>(1U);
     const std::array<ApiDefinition, kCrtWin32Api64Count> definitions{{
         {"malloc", [&memoryManager, &environment](CpuState64& state, Memory64&) {
             std::uint64_t address = 0U;
@@ -375,12 +376,19 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
             return true;
         }},
         {"rand", [randomState](CpuState64& state, Memory64&) {
-            *randomState = *randomState * 214013U + 2531011U;
-            setReturnValue(state, (*randomState >> 16U) & 0x7FFFU);
+            auto previous = randomState->load(std::memory_order_relaxed);
+            std::uint32_t next = 0U;
+            do {
+                next = previous * 214013U + 2531011U;
+            } while (!randomState->compare_exchange_weak(
+                previous, next, std::memory_order_relaxed,
+                std::memory_order_relaxed));
+            setReturnValue(state, (next >> 16U) & 0x7FFFU);
             return true;
         }},
         {"srand", [randomState](CpuState64& state, Memory64&) {
-            *randomState = static_cast<std::uint32_t>(argument(state, 0U));
+            randomState->store(static_cast<std::uint32_t>(argument(state, 0U)),
+                               std::memory_order_relaxed);
             setReturnValue(state, 0U);
             return true;
         }},
