@@ -29,6 +29,11 @@ constexpr std::uint64_t kHdcTag = 0x4443000000000000ULL;
 constexpr std::uint64_t kBrushTag = 0x4243000000000000ULL;
 constexpr std::uint64_t kCursorTag = 0x4355000000000000ULL;
 constexpr std::uint64_t kImageListTag = 0x494c000000000000ULL;
+constexpr std::uint64_t kMenuTag = 0x4d4e000000000000ULL;
+constexpr std::uint32_t kMfPopup = 0x0010U;
+constexpr std::uint32_t kMfSeparator = 0x0800U;
+constexpr std::uint32_t kMfBitmap = 0x0004U;
+constexpr std::uint32_t kMfOwnerDraw = 0x0100U;
 constexpr std::uint64_t kArrowCursor = kCursorTag | 1U;
 constexpr std::uint64_t kHandCursor = kCursorTag | 2U;
 constexpr std::uint64_t kHwndIdMask = 0x0000ffffffffffffULL;
@@ -381,6 +386,7 @@ bool readGuestMessage(const Memory64& memory, std::uint64_t address,
 struct Window {
     std::uint64_t id{0U};
     std::uint64_t windowProcedure{0U};
+    std::uint64_t menuId{0U};
     std::uint64_t parentWindowId{0U};
     std::uint32_t controlId{0U};
     std::uint32_t style{0U};
@@ -418,10 +424,14 @@ public:
         std::uint32_t grow{1U};
     };
     std::map<std::uint64_t, ImageList> imageLists;
+    struct MenuItem { std::uint32_t flags{0U}; std::uint64_t itemId{0U}; std::string text; std::uint64_t submenuId{0U}; };
+    struct Menu { std::vector<MenuItem> items; };
+    std::map<std::uint64_t, Menu> menus;
     Win32GuiMessageQueue64 messages;
     std::uint64_t nextId{1U};
     std::uint64_t nextBrushId{1U};
     std::uint64_t nextImageListId{1U};
+    std::uint64_t nextMenuId{1U};
     std::uint64_t activeWindowId{0U};
     std::uint64_t focusedEditControlId{0U};
 };
@@ -701,7 +711,7 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
         "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW", "GetParent",
-        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
+        "GetDlgItem", "GetWindowTextLengthW", "SetDlgItemTextW", "SendMessageW", "CreatePopupMenu", "DestroyMenu", "AppendMenuW", "GetMenuItemCount", "GetMenu", "SetMenu", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
         "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
         "InitCommonControls"
     };
