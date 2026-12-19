@@ -17,7 +17,7 @@ class GuestMemoryManager64;
 inline constexpr std::uint32_t kWin32ErrorInvalidParameter64 = 87U;
 inline constexpr std::uint32_t kWin32ErrorNoAccess64 = 998U;
 inline constexpr std::uint64_t kGuestTeb64LastErrorValueOffset = 0x68U;
-inline constexpr std::size_t kCoreWin32Api64Count = 12U;
+inline constexpr std::size_t kCoreWin32Api64Count = 13U;
 
 class Win32ApiEnvironment64 {
 public:
@@ -40,6 +40,8 @@ public:
     [[nodiscard]] std::uint32_t processId() const noexcept;
     [[nodiscard]] std::uint32_t threadId() const noexcept;
     void setThreadId(std::uint32_t value) noexcept;
+    void setCommandLineAddress(std::uint64_t guestAddress) noexcept;
+    [[nodiscard]] std::uint64_t commandLineAddress() const noexcept;
     [[nodiscard]] std::uint64_t elapsedMilliseconds() const noexcept;
     [[nodiscard]] std::uint64_t queryPerformanceTicks() const noexcept;
     [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
@@ -53,6 +55,7 @@ private:
     std::map<std::uint32_t, ThreadLastErrorSlot> threadLastErrorSlots_;
     std::uint32_t processId_{1U};
     std::uint32_t threadId_{1U};
+    std::uint64_t commandLineAddress_{0U};
     std::chrono::steady_clock::time_point startTime_;
 };
 
