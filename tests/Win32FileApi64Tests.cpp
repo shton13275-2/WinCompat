@@ -42,18 +42,6 @@ std::uint64_t resolve(const ApiRegistry& registry, const char* name) {
     const auto result = registry.resolve("kernel32.dll", symbol);
     return result.status == ApiLookupStatus::found ? result.guestAddress : 0U;
 }
-ApiDispatchResult64 invoke(const ApiRegistry& registry,
-                           const GuestApiDispatcher64& dispatcher,
-                           Memory64& memory, const char* name,
-                           std::uint64_t first, std::uint64_t second) {
-    CpuState64 state{};
-    set(state, Register64::rsp, kStack + 0x100U);
-    set(state, Register64::rcx, first);
-    set(state, Register64::rdx, second);
-    static_cast<void>(memory.write64(kStack + 0x100U, kExit));
-    return dispatcher.dispatch(resolve(registry, name), state, memory, kExit);
-}
-}
 
 int main() {
     using namespace wincompat;
@@ -103,8 +91,6 @@ int main() {
                  "writes UTF-16 search pattern");
     auto first = invoke(registry, dispatcher, memory, "FindFirstFileW",
                         kData, kData + 0x400U);
-    const auto searchHandle = get(first.success ? CpuState64{} : CpuState64{},
-                                  Register64::rax);
     // Invoke directly once more to retain the returned CPU state.
     CpuState64 findState{};
     set(findState, Register64::rsp, kStack + 0x100U);
