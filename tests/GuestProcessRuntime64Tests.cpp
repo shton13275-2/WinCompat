@@ -228,8 +228,8 @@ int main() {
         const auto resolution = process.apiRegistry().resolve(
             "COMCTL32.dll", commonControlsOrdinal);
         const auto thunk = kGuestProcessRuntime64GuiThunkBase +
-            (kGuiWin32Api64Count - 1U) * 16U;
-        ok &= expect(resolution.status == ApiLookupStatus::found &&
+            (runtime::kGuiWin32Api64Count - 1U) * 16U;
+        ok &= expect(resolution.status == runtime::ApiLookupStatus::found &&
                          resolution.guestAddress == thunk &&
                          process.dispatcher().hasHandler(thunk) &&
                          memory.canExecute(thunk, 2U),
