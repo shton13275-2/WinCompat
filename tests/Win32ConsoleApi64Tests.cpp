@@ -57,6 +57,10 @@ int main(){
  auto write=invoke("WriteConsoleA",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
  const auto written=read32(memory,data+0x400U);
  ok &= expect(handle.first&&handle.second==UINT64_MAX-10U&&write.first&&write.second==1U&&written==hello.size()&&output=="ok!\n","captures standard output through WriteConsoleA");
+ output.clear();
+ auto fileWrite=invoke("WriteFile",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
+ const auto fileWritten=read32(memory,data+0x400U);
+ ok &= expect(fileWrite.first&&fileWrite.second==1U&&fileWritten==hello.size()&&output=="ok!\\n","routes WriteFile on STD_OUTPUT_HANDLE into the same output sink");
  ok &= expect(memory.unmap(fileThunk,runtime::kFileWin32Api64Count*16U),"unmaps file API thunks");
  for(std::size_t i=0;i<runtime::kFileWin32Api64Count;++i)static_cast<void>(dispatcher.unregisterHandler(fileThunk+i*16U));
  ok &= expect(memory.unmap(thunk,runtime::kConsoleWin32Api64Count*16U),"unmaps console API thunks");
