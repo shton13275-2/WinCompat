@@ -49,7 +49,8 @@ int main() {
     runtime::GuestCrtExecutionContext64 crtContext{
         &initializerRegions, initializerTeb, initializerStack, 0x1000U,
         initializerExit, 10000U};
-    crtContext.executablePath = "C:\\7-Zip\\7zFM.exe";
+    crtContext.executablePath = "C:\\7-Zip\\7za.exe";
+    crtContext.commandLineArguments = {"l", "archive.7z"};
 
     const auto installed = runtime::registerCrtWin32Apis64(
         registry, dispatcher, memory, environment, manager, 0x50003000ULL,
@@ -118,21 +119,31 @@ int main() {
     const auto mainArgs = invoke("__getmainargs",
         0x60006000ULL, 0x60006008ULL, 0x60006010ULL);
     std::array<std::uint8_t, 4U> argcBytes{};
-    std::uint64_t argv = 0U, envp = 0U, argv0 = 0U, argv1 = 1U, envp0 = 1U;
+    std::uint64_t argv = 0U, envp = 0U, argv0 = 0U, argv1 = 0U, argv2 = 0U;
+    std::uint64_t argvEnd = 1U, envp0 = 1U;
     std::array<std::uint8_t, 18U> executableName{};
+    std::array<std::uint8_t, 2U> listArgument{};
+    std::array<std::uint8_t, 11U> archiveArgument{};
     ok &= expect(mainArgs.first && mainArgs.second == 0U &&
                      memory.readBytes(0x60006000ULL, argcBytes) &&
-                     argcBytes == std::array<std::uint8_t, 4U>{1U, 0U, 0U, 0U} &&
+                     argcBytes == std::array<std::uint8_t, 4U>{3U, 0U, 0U, 0U} &&
                      memory.read64(0x60006008ULL, argv) &&
                      memory.read64(0x60006010ULL, envp) &&
                      memory.read64(argv, argv0) &&
-                     memory.read64(argv + 8U, argv1) && argv1 == 0U &&
+                     memory.read64(argv + 8U, argv1) &&
+                     memory.read64(argv + 16U, argv2) &&
+                     memory.read64(argv + 24U, argvEnd) && argvEnd == 0U &&
                      memory.read64(envp, envp0) && envp0 == 0U &&
                      memory.readBytes(argv0, executableName) &&
                      executableName.back() == 0U &&
                      std::string(executableName.begin(), executableName.end() - 1) ==
-                         "C:\\7-Zip\\7zFM.exe",
-                 "__getmainargs builds argv[0] and an empty environment for the loaded executable");
+                         "C:\\7-Zip\\7za.exe" &&
+                     memory.readBytes(argv1, listArgument) &&
+                     listArgument == std::array<std::uint8_t, 2U>{'l', 0U} &&
+                     memory.readBytes(argv2, archiveArgument) &&
+                     std::string(archiveArgument.begin(), archiveArgument.end() - 1) ==
+                         "archive.7z",
+                 "__getmainargs builds argv[0] plus supplied command-line arguments and an empty environment");
 
     const auto allocation = invoke("malloc", 96U, 0U, 0U);
     ok &= expect(allocation.first && allocation.second != 0U,
