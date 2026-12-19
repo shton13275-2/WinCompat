@@ -142,10 +142,10 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
         return result;
     }
     dataMapping.active = true;
+    constexpr std::array<std::uint8_t, 8U> defaultModes{};
     constexpr std::array<std::uint8_t, 1U> emptyCommandLine{0U};
     if (!memory.write64(dataBase, dataBase + 0x100U) ||
-        !memory.write32(dataBase + 8U, 0U) ||
-        !memory.write32(dataBase + 12U, 0U) ||
+        !memory.writeBytes(dataBase + 8U, defaultModes) ||
         !memory.writeBytes(dataBase + 0x100U, emptyCommandLine)) {
         result.error = "Could not initialize x64 C runtime data exports";
         return result;
