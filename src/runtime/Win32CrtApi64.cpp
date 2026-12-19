@@ -513,15 +513,48 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 !guestMemory.canWrite(argcAddress, sizeof(std::uint32_t)) ||
                 !guestMemory.canWrite(argvAddress, sizeof(std::uint64_t)) ||
                 !guestMemory.canWrite(envpAddress, sizeof(std::uint64_t)) ||
-                executionContext->executablePath.size() >
-                    kMaximumStringLength - 25U) {
+                executionContext->commandLineArguments.size() >=
+                    static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
                 environment.setLastError(kCrtErrorNoAccess);
                 setReturnValue(state, static_cast<std::uint64_t>(-1LL));
                 return true;
             }
-            const auto stringBytes = executionContext->executablePath.size() + 1U;
-            const auto allocationSize = 24U +
-                static_cast<std::uint64_t>(stringBytes);
+
+            std::vector<std::string> arguments;
+            std::uint64_t stringBytes = 0U;
+            try {
+                arguments.reserve(executionContext->commandLineArguments.size() + 1U);
+                arguments.push_back(executionContext->executablePath);
+                for (const auto& value : executionContext->commandLineArguments) {
+                    if (value.find('\0') != std::string::npos ||
+                        value.size() > kMaximumStringLength ||
+                        stringBytes > kMaximumStringLength - value.size() - 1U) {
+                        environment.setLastError(kCrtErrorNoAccess);
+                        setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                        return true;
+                    }
+                    arguments.push_back(value);
+                    stringBytes += static_cast<std::uint64_t>(value.size()) + 1U;
+                }
+                stringBytes += static_cast<std::uint64_t>(
+                    executionContext->executablePath.size()) + 1U;
+            } catch (...) {
+                environment.setLastError(kErrorNotEnoughMemory);
+                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                return true;
+            }
+
+            const auto argc = static_cast<std::uint32_t>(arguments.size());
+            const auto pointerBytes = (static_cast<std::uint64_t>(argc) + 2U) *
+                sizeof(std::uint64_t);
+            if (stringBytes > kMaximumStringLength ||
+                pointerBytes > kMaximumStringLength ||
+                stringBytes > kMaximumStringLength - pointerBytes) {
+                environment.setLastError(kCrtErrorNoAccess);
+                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
+                return true;
+            }
+            const auto allocationSize = pointerBytes + stringBytes;
             std::uint64_t block = 0U;
             std::uint32_t error = 0U;
             if (!memoryManager.heapAlloc(memoryManager.processHeapHandle(), 0U,
@@ -530,35 +563,39 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
                 setReturnValue(state, static_cast<std::uint64_t>(-1LL));
                 return true;
             }
-            const auto stringAddress = block + 24U;
-            std::vector<std::uint8_t> pathBytes;
-            try {
-                pathBytes.reserve(stringBytes);
-                for (const char value : executionContext->executablePath) {
-                    pathBytes.push_back(static_cast<std::uint8_t>(
-                        static_cast<unsigned char>(value)));
+
+            bool initialized = true;
+            auto stringAddress = block + pointerBytes;
+            for (std::size_t index = 0U; index < arguments.size() && initialized; ++index) {
+                const auto& value = arguments[index];
+                std::vector<std::uint8_t> bytes;
+                try {
+                    bytes.reserve(value.size() + 1U);
+                    for (const char character : value) {
+                        bytes.push_back(static_cast<std::uint8_t>(
+                            static_cast<unsigned char>(character)));
+                    }
+                    bytes.push_back(0U);
+                } catch (...) {
+                    initialized = false;
+                    error = kErrorNotEnoughMemory;
+                    break;
                 }
-                pathBytes.push_back(0U);
-            } catch (...) {
-                static_cast<void>(memoryManager.heapFree(
-                    memoryManager.processHeapHandle(), 0U, block, error));
-                environment.setLastError(kErrorNotEnoughMemory);
-                setReturnValue(state, static_cast<std::uint64_t>(-1LL));
-                return true;
+                initialized = guestMemory.write64(
+                    block + static_cast<std::uint64_t>(index) * sizeof(std::uint64_t),
+                    stringAddress) && guestMemory.writeBytes(stringAddress, bytes);
+                stringAddress += static_cast<std::uint64_t>(bytes.size());
             }
-            constexpr std::array<std::uint8_t, 4U> one{1U, 0U, 0U, 0U};
-            const bool initialized =
-                guestMemory.write64(block, stringAddress) &&
-                guestMemory.write64(block + 8U, 0U) &&
-                guestMemory.write64(block + 16U, 0U) &&
-                guestMemory.writeBytes(stringAddress, pathBytes) &&
-                guestMemory.writeBytes(argcAddress, one) &&
+            const auto envpPointer = block +
+                (static_cast<std::uint64_t>(argc) + 1U) * sizeof(std::uint64_t);
+            initialized = initialized &&
+                guestMemory.write64(argcAddress, argc) &&
                 guestMemory.write64(argvAddress, block) &&
-                guestMemory.write64(envpAddress, block + 16U);
+                guestMemory.write64(envpAddress, envpPointer);
             if (!initialized) {
                 static_cast<void>(memoryManager.heapFree(
                     memoryManager.processHeapHandle(), 0U, block, error));
-                environment.setLastError(kCrtErrorNoAccess);
+                environment.setLastError(error == 0U ? kCrtErrorNoAccess : error);
                 setReturnValue(state, static_cast<std::uint64_t>(-1LL));
                 return true;
             }
