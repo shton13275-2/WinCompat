@@ -106,7 +106,7 @@ Win32ApiInstallResult64 registerCrtWin32Apis64(
 
     constexpr std::array<const char*, kCrtWin32Api64Count> names{
         "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "strlen",
-        "strcmp", "wcslen", "wcscmp", "rand", "srand", "wcsstr", "_initterm"
+        "strcmp", "wcslen", "wcscmp", "rand", "srand", "_initterm", "wcsstr"
     };
     for (std::size_t index = 0U; index < names.size(); ++index) {
         pe::ImportedSymbol symbol{};
