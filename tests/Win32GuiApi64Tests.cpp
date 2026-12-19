@@ -29,6 +29,15 @@ bool write32(cpu::Memory64& memory, std::uint64_t address, std::uint32_t value) 
         static_cast<std::uint8_t>(value >> 24U)};
     return memory.writeBytes(address, bytes);
 }
+bool read32(const cpu::Memory64& memory, std::uint64_t address, std::uint32_t& value) {
+    std::array<std::uint8_t, 4U> bytes{};
+    if (!memory.readBytes(address, bytes)) return false;
+    value = static_cast<std::uint32_t>(bytes[0U]) |
+        (static_cast<std::uint32_t>(bytes[1U]) << 8U) |
+        (static_cast<std::uint32_t>(bytes[2U]) << 16U) |
+        (static_cast<std::uint32_t>(bytes[3U]) << 24U);
+    return true;
+}
 bool writeWide(cpu::Memory64& memory, std::uint64_t address, const std::string& text) {
     std::vector<std::uint8_t> bytes;
     for (const auto character : text) {
@@ -242,9 +251,6 @@ int main() {
                      "registers the additional USER32 query API");
     }
 
-    pe::ImportedSymbol initCommonControlsOrdinal{};
-    initCommonControlsOrdinal.byOrdinal = true;
-    initCommonControlsOrdinal.ordinal = 17U;
     ok &= expect(registry.resolve("comctl32.dll", initCommonControlsOrdinal).status ==
                      runtime::ApiLookupStatus::found,
                  "resolves COMCTL32 ordinal 17 as InitCommonControls");
