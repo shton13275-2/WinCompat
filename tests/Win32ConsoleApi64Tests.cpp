@@ -9,6 +9,7 @@
 
 namespace {
 bool expect(bool value,const char* message){if(!value)std::cerr<<"FAIL: "<<message<<'\n';return value;}
+std::uint32_t read32(wincompat::cpu::Memory64& m,std::uint64_t p){std::array<std::uint8_t,4U>b{};if(!m.readBytes(p,b))return 0U;return static_cast<std::uint32_t>(b[0])|(static_cast<std::uint32_t>(b[1])<<8U)|(static_cast<std::uint32_t>(b[2])<<16U)|(static_cast<std::uint32_t>(b[3])<<24U);}
 }
 int main(){
  using namespace wincompat;
@@ -49,7 +50,7 @@ int main(){
  ok &= expect(memory.writeBytes(data+0x300U,hello),"writes console test text");
  auto handle=invoke("GetStdHandle",{static_cast<std::uint64_t>(static_cast<std::int64_t>(-11)),0U,0U,0U});
  auto write=invoke("WriteConsoleA",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
- std::uint32_t written=0U;ok &= expect(memory.read32(data+0x400U,written),"reads console write count");
+ const auto written=read32(memory,data+0x400U);
  ok &= expect(handle.first&&handle.second==UINT64_MAX-10U&&write.first&&write.second==1U&&written==hello.size()&&output=="ok!\n","captures standard output through WriteConsoleA");
  ok &= expect(memory.unmap(thunk,runtime::kConsoleWin32Api64Count*16U),"unmaps console API thunks");
  for(std::size_t i=0;i<runtime::kConsoleWin32Api64Count;++i)static_cast<void>(dispatcher.unregisterHandler(thunk+i*16U));
