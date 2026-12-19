@@ -10,6 +10,7 @@
 #include "wincompat/runtime/Win32GuiApi64.hpp"
 #include "wincompat/runtime/Win32MemoryApi64.hpp"
 #include "wincompat/runtime/Win32CrtApi64.hpp"
+#include "wincompat/runtime/Win32ConsoleApi64.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,8 @@ inline constexpr std::uint64_t kGuestProcessRuntime64FileThunkBase =
     0x0000000050002800ULL;
 inline constexpr std::uint64_t kGuestProcessRuntime64CrtThunkBase =
     0x0000000050003000ULL;
+inline constexpr std::uint64_t kGuestProcessRuntime64ConsoleThunkBase =
+    0x0000000050003800ULL;
 
 enum class GuestProcessRuntimeState64 {
     uninitialized,
@@ -56,6 +59,7 @@ struct GuestProcessRuntimeOptions64 {
     std::uint64_t memoryThunkBase{kGuestProcessRuntime64MemoryThunkBase};
     std::uint64_t fileThunkBase{kGuestProcessRuntime64FileThunkBase};
     std::uint64_t crtThunkBase{kGuestProcessRuntime64CrtThunkBase};
+    std::uint64_t consoleThunkBase{kGuestProcessRuntime64ConsoleThunkBase};
     GuestProcessBootstrapOptions64 bootstrap{};
     std::uint64_t workerStackSize{64U * 1024U};
     std::uint64_t firstWorkerStackBase{0x0000000074000000ULL};
@@ -106,6 +110,8 @@ public:
     [[nodiscard]] ApiRegistry& apiRegistry() noexcept;
     [[nodiscard]] GuestApiDispatcher64& dispatcher() noexcept;
     [[nodiscard]] Win32ApiEnvironment64& environment() noexcept;
+    [[nodiscard]] const std::string& standardOutput() const noexcept;
+    void clearStandardOutput() noexcept;
     [[nodiscard]] GuestModuleManager64& moduleManager() noexcept;
     [[nodiscard]] platform::GuiBridge& guiBridge() noexcept;
     [[nodiscard]] const GuestProcessBootstrapResult64& bootstrap() const noexcept;
@@ -143,6 +149,7 @@ private:
     std::unique_ptr<GuestProcessThreadCoordinator64> coordinator_;
 
     std::string error_;
+    std::string standardOutput_;
     std::size_t registeredApiCount_{0U};
     bool coreThunksMapped_{false};
     bool moduleThunksMapped_{false};
@@ -151,6 +158,7 @@ private:
     bool memoryThunksMapped_{false};
     bool fileThunksMapped_{false};
     bool crtThunksMapped_{false};
+    bool consoleThunksMapped_{false};
     bool crtRegistryReleased_{false};
     bool user32RegistryReleased_{false};
     bool gdi32RegistryReleased_{false};

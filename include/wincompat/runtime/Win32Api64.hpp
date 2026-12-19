@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <string_view>
 #include <map>
 #include <string>
 
@@ -43,6 +45,8 @@ public:
     [[nodiscard]] std::uint64_t elapsedMilliseconds() const noexcept;
     [[nodiscard]] std::uint64_t queryPerformanceTicks() const noexcept;
     [[nodiscard]] static std::uint64_t systemTimeAsFileTime() noexcept;
+    void setStandardOutputHandler(std::function<void(std::string_view)> handler);
+    [[nodiscard]] bool writeStandardOutput(std::string_view text) noexcept;
 
 private:
     struct ThreadLastErrorSlot {
@@ -54,6 +58,7 @@ private:
     std::uint32_t processId_{1U};
     std::uint32_t threadId_{1U};
     std::chrono::steady_clock::time_point startTime_;
+    std::function<void(std::string_view)> standardOutputHandler_;
 };
 
 struct Win32ApiInstallResult64 {

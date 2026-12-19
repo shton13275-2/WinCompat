@@ -8,6 +8,7 @@
 #include <new>
 #include <ratio>
 #include <vector>
+#include <utility>
 
 namespace wincompat::runtime {
 namespace {
@@ -271,6 +272,21 @@ std::uint64_t Win32ApiEnvironment64::systemTimeAsFileTime() noexcept {
             : kFileTimeUnixEpochOffset - magnitude;
     }
     return kFileTimeUnixEpochOffset + static_cast<std::uint64_t>(unixTicks);
+}
+
+void Win32ApiEnvironment64::setStandardOutputHandler(
+    std::function<void(std::string_view)> handler) {
+    standardOutputHandler_ = std::move(handler);
+}
+
+bool Win32ApiEnvironment64::writeStandardOutput(std::string_view text) noexcept {
+    if (!standardOutputHandler_) return false;
+    try {
+        standardOutputHandler_(text);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 Win32ApiInstallResult64 registerCoreWin32Apis64(

@@ -36,6 +36,16 @@ page-backed and bounded by the guest memory capacity; partial-range operations
 and the full Windows heap are not modeled. See [the x64 memory API notes](docs/WC-088-x64-memory-heap-apis.md)
 for the supported flags and behavior.
 
+## x64 console output and text conversion
+
+The PE32+ runtime now provides `GetStdHandle`, `WriteConsoleA/W`,
+`MultiByteToWideChar`, and `WideCharToMultiByte`. UTF-8 (code page 65001)
+is supported, and code page 0 (`CP_ACP`) maps to UTF-8 for the iOS host.
+Console text is captured by the process runtime for the host UI; `WriteFile`
+also forwards writes to standard-output/error pseudo-handles. Legacy code
+pages and interactive standard input remain unsupported. See
+[the x64 console and encoding notes](docs/WC-133-console-encoding.md).
+
 ## x64 file API subset
 
 The PE32+ runtime exposes synchronous file APIs backed by its bounded,
