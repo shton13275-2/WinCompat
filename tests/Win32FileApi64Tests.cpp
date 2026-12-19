@@ -17,7 +17,7 @@ constexpr std::uint64_t kStack = 0x0000000070000000ULL;
 constexpr std::uint64_t kExit = 0x0000000040000000ULL;
 
 bool expect(bool value, const char* message) {
-    if (!value) std::cerr << "FAILED: " << message << '\\n';
+    if (!value) std::cerr << "FAILED: " << message << '\n';
     return value;
 }
 std::uint64_t get(const CpuState64& state, Register64 reg) {
@@ -143,6 +143,6 @@ int main() {
     static_cast<void>(fileSystem.closeHandle(fileHandle, closeError));
     static_cast<void>(fileSystem.closeHandle(secondHandle, closeError));
     if (!ok) return 1;
-    std::cout << "x64 file enumeration API tests passed\\n";
+    std::cout << "x64 file enumeration API tests passed\n";
     return 0;
 }
