@@ -700,8 +700,8 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
         "PostMessageW", "UpdateWindow", "GetDC", "ReleaseDC",
         "BeginPaint", "EndPaint", "FillRect", "InvalidateRect",
         "TextOutW", "Rectangle", "CreateSolidBrush", "DeleteObject",
-        "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW",
-        "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
+        "SetTextColor", "LoadCursorW", "SetCursor", "GetWindowTextW", "GetParent",
+        "GetDlgItem", "GetWindowTextLengthW", "InitCommonControlsEx", "ImageList_Create", "ImageList_Destroy",
         "ImageList_GetImageCount", "ImageList_AddMasked", "ImageList_ReplaceIcon",
         "InitCommonControls"
     };
@@ -1712,6 +1712,49 @@ Win32ApiInstallResult64 registerGuiWin32Apis64(
                 return true;
             }
             ret(cpu, copied);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            ret(cpu, window->parentWindowId == 0U
+                ? 0U : (kHwndTag | window->parentWindowId));
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            Window* parent = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), parent)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto requestedId = static_cast<std::uint32_t>(
+                arg(cpu, Register64::rdx));
+            for (const auto& [id, child] : state->windows) {
+                if (child.parentWindowId == parent->id &&
+                    child.controlId == requestedId) {
+                    ret(cpu, kHwndTag | id);
+                    return true;
+                }
+            }
+            ret(cpu, 0U);
+            return true;
+        },
+        [state, &environment](CpuState64& cpu, Memory64&) {
+            Window* window = nullptr;
+            if (!windowFromHandle(*state, arg(cpu, Register64::rcx), window)) {
+                environment.setLastError(kErrorInvalidWindowHandle);
+                ret(cpu, 0U);
+                return true;
+            }
+            const auto length = window->editControl
+                ? window->editText.size()
+                : utf8ToUtf16(window->title).size();
+            ret(cpu, static_cast<std::uint64_t>(length));
             return true;
         },
         [&environment](CpuState64& cpu, Memory64& guest) {
