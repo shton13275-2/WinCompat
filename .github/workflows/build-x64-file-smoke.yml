@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - wc-132-Codex2
+      - wc-135-crt-string-random
     paths:
       - "samples/X64FileApiSmokeTest/**"
       - "src/**"
