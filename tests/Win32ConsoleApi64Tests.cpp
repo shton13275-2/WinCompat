@@ -50,9 +50,6 @@ int main(){
  auto write=invoke("WriteConsoleA",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
  std::uint32_t written=0U;ok &= expect(memory.read32(data+0x400U,written),"reads console write count");
  ok &= expect(handle.first&&handle.second==UINT64_MAX-10U&&write.first&&write.second==1U&&written==hello.size()&&output=="ok!\n","captures standard output through WriteConsoleA");
- output.clear();
- auto writeFile=invoke("WriteFile",{handle.second,data+0x300U,hello.size(),data+0x400U},0U);
- ok &= expect(writeFile.first&&writeFile.second==0U,"WriteFile API is separately tested through file API integration");
  ok &= expect(memory.unmap(thunk,runtime::kConsoleWin32Api64Count*16U),"unmaps console API thunks");
  for(std::size_t i=0;i<runtime::kConsoleWin32Api64Count;++i)static_cast<void>(dispatcher.unregisterHandler(thunk+i*16U));
  ok &= expect(registry.unregisterModule("kernel32.dll")&&registry.unregisterModule("kernelbase.dll"),"cleans up API namespaces");
