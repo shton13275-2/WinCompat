@@ -287,7 +287,7 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         const auto bytesReadAddress = argument(state, 3U);
         std::uint64_t overlapped = 0U;
         if (!readStackArgument(state, guestMemory, 0x28U, overlapped) ||
-            (rawHandle > std::numeric_limits<std::uint32_t>::max() && rawHandle != UINT64_MAX - 10U && rawHandle != UINT64_MAX - 11U) ||
+            rawHandle > std::numeric_limits<std::uint32_t>::max() ||
             requested > kMaximumTransferBytes || bytesReadAddress == 0U ||
             !guestMemory.canWrite(bytesReadAddress, sizeof(std::uint32_t)) ||
             (requested != 0U && (buffer == 0U ||
@@ -337,7 +337,7 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
         const auto bytesWrittenAddress = argument(state, 3U);
         std::uint64_t overlapped = 0U;
         if (!readStackArgument(state, guestMemory, 0x28U, overlapped) ||
-            rawHandle > std::numeric_limits<std::uint32_t>::max() ||
+            (rawHandle > std::numeric_limits<std::uint32_t>::max() && rawHandle != UINT64_MAX - 10U && rawHandle != UINT64_MAX - 11U) ||
             requested > kMaximumTransferBytes || bytesWrittenAddress == 0U ||
             !guestMemory.canWrite(bytesWrittenAddress, sizeof(std::uint32_t)) ||
             (requested != 0U && (buffer == 0U ||
@@ -362,8 +362,10 @@ Win32ApiInstallResult64 registerFileWin32Apis64(
             constexpr std::uint64_t stdoutHandle = UINT64_MAX - 10U;
             constexpr std::uint64_t stderrHandle = UINT64_MAX - 11U;
             if (rawHandle == stdoutHandle || rawHandle == stderrHandle) {
-                const std::string_view output(
-                    reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                const std::string_view output = bytes.empty()
+                    ? std::string_view{}
+                    : std::string_view(
+                        reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 if (!environment.writeStandardOutput(output)) {
                     environment.setLastError(kErrorNoAccess);
                     setReturnValue(state, 0U);
