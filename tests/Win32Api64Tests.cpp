@@ -35,6 +35,7 @@ int main() {
     runtime::ApiRegistry registry;
     runtime::GuestApiDispatcher64 dispatcher;
     runtime::Win32ApiEnvironment64 environment(42U, 7U);
+    constexpr std::uint64_t kCommandLine = 0x0000000060000800ULL;
     constexpr std::uint64_t kThunkBase = 0x0000000050000000ULL;
     constexpr std::uint64_t kStackBase = 0x0000000060000000ULL;
     constexpr std::uint64_t kExitAddress = 0x0000000070000000ULL;
@@ -151,6 +152,23 @@ int main() {
                      reg(state, cpu::Register64::rax) == 1U &&
                      memory.read64(kOutput, counter) && counter > 0U,
                  "writes QueryPerformanceCounter output through the guest pointer");
+
+    const std::array<std::uint8_t, 12U> commandLineBytes{'7', 0U, 'z', 0U, 'a', 0U, '.', 0U, 'e', 0U, 0U, 0U};
+    ok &= expect(memory.writeBytes(kCommandLine, commandLineBytes),
+                 "writes a UTF-16 command line buffer for GetCommandLineW");
+    environment.setCommandLineAddress(kCommandLine);
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for GetCommandLineW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    pe::ImportedSymbol commandLineSymbol{};
+    commandLineSymbol.name = "GetCommandLineW";
+    const auto getCommandLine = registry.resolve("kernel32.dll", commandLineSymbol);
+    const auto commandLineResult = dispatcher.dispatch(
+        getCommandLine.guestAddress, state, memory, kExitAddress);
+    ok &= expect(commandLineResult.success &&
+                     reg(state, cpu::Register64::rax) == kCommandLine,
+                 "returns the process-owned UTF-16 command line from GetCommandLineW");
 
     // Exercise every partial-registration boundary. Each injected failure must
     // leave no thunk mapping, dispatcher handler, or newly-created module.
