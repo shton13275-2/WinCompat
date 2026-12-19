@@ -119,6 +119,29 @@ int main() {
             dispatched, state};
     };
 
+    const auto getParentInvalid = invoke(30U, {0U, 0U, 0U, 0U});
+    ok &= expect(getParentInvalid.first.success &&
+                     getParentInvalid.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "GetParent safely rejects an invalid HWND");
+    const auto getDlgItemInvalid = invoke(31U, {0U, 1U, 0U, 0U});
+    ok &= expect(getDlgItemInvalid.first.success &&
+                     getDlgItemInvalid.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "GetDlgItem safely rejects an invalid parent HWND");
+    const auto getWindowTextLengthInvalid = invoke(32U, {0U, 0U, 0U, 0U});
+    ok &= expect(getWindowTextLengthInvalid.first.success &&
+                     getWindowTextLengthInvalid.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 0U,
+                 "GetWindowTextLengthW safely rejects an invalid HWND");
+    for (const auto* name : {"GetParent", "GetDlgItem", "GetWindowTextLengthW"}) {
+        pe::ImportedSymbol symbol{};
+        symbol.name = name;
+        ok &= expect(registry.resolve("user32.dll", symbol).status ==
+                         runtime::ApiLookupStatus::found,
+                     "registers the additional USER32 query API");
+    }
+
     pe::ImportedSymbol initCommonControlsOrdinal{};
     initCommonControlsOrdinal.byOrdinal = true;
     initCommonControlsOrdinal.ordinal = 17U;
