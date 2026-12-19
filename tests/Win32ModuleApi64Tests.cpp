@@ -62,18 +62,22 @@ int main(){
  const std::array<std::uint8_t,11> loadedName{'s','a','m','p','l','e','.','d','l','l',0};
  ok&=check(memory.writeBytes(wideName,wideDllName)&&memory.writeBytes(exportName,sampleExport)&&memory.writeBytes(name+0x300U,loadedName),"write positive lookup strings");
  auto installed=runtime::registerModuleWin32Apis64(registry,dispatcher,memory,env,modules,thunk);
- ok&=check(installed.success&&installed.apiCount==5U,"register five x64 module APIs");
+ ok&=check(installed.success&&installed.apiCount==7U,"register seven x64 module APIs");
  pe::ImportedSymbol getA{};getA.name="GetModuleHandleA";
  pe::ImportedSymbol getW{};getW.name="GetModuleHandleW";
  pe::ImportedSymbol getProc{};getProc.name="GetProcAddress";
  pe::ImportedSymbol getFileA{};getFileA.name="GetModuleFileNameA";
  pe::ImportedSymbol getFileW{};getFileW.name="GetModuleFileNameW";
+ pe::ImportedSymbol loadW{};loadW.name="LoadLibraryW";
+ pe::ImportedSymbol freeLibrary{};freeLibrary.name="FreeLibrary";
  const auto a=registry.resolve("kernel32.dll",getA);
  const auto w=registry.resolve("kernelbase.dll",getW);
  const auto p=registry.resolve("kernel32.dll",getProc);
  const auto fileA=registry.resolve("kernel32.dll",getFileA);
  const auto fileW=registry.resolve("kernelbase.dll",getFileW);
- ok&=check(a.status==runtime::ApiLookupStatus::found&&w.status==runtime::ApiLookupStatus::found&&p.status==runtime::ApiLookupStatus::found&&fileA.status==runtime::ApiLookupStatus::found&&fileW.status==runtime::ApiLookupStatus::found,"publish APIs through kernel32/kernelbase");
+ const auto loadLibrary=registry.resolve("kernel32.dll",loadW);
+ const auto freeLibraryApi=registry.resolve("kernelbase.dll",freeLibrary);
+ ok&=check(a.status==runtime::ApiLookupStatus::found&&w.status==runtime::ApiLookupStatus::found&&p.status==runtime::ApiLookupStatus::found&&fileA.status==runtime::ApiLookupStatus::found&&fileW.status==runtime::ApiLookupStatus::found&&loadLibrary.status==runtime::ApiLookupStatus::found&&freeLibraryApi.status==runtime::ApiLookupStatus::found,"publish APIs through kernel32/kernelbase");
  cpu::CpuState64 state{};
  constexpr std::uint64_t rsp=stack+0x100U;
  ok&=check(memory.write64(rsp,exit),"write return sentinel");
@@ -134,6 +138,22 @@ int main(){
            env.lastError()==runtime::kErrorInsufficientBuffer64&&
            memory.readBytes(filenameBuffer,shortFilename)&&shortFilename==expectedShort,
            "GetModuleFileNameA reports a bounded, null-terminated truncated path");
+ const std::array<std::uint8_t,36U> fullPathWide{
+     'C',0U,':',0U,'/',0U,'a',0U,'p',0U,'p',0U,'/',0U,
+     's',0U,'a',0U,'m',0U,'p',0U,'l',0U,'e',0U,'.',0U,
+     'd',0U,'l',0U,'l',0U,0U,0U};
+ constexpr std::uint64_t loadPathWide=name+0x700U;
+ ok&=check(memory.writeBytes(loadPathWide,fullPathWide),"write a wide DLL path for LoadLibraryW");
+ state={};ok&=check(memory.write64(rsp,exit),"write return sentinel for LoadLibraryW");
+ set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,loadPathWide);
+ result=dispatcher.dispatch(loadLibrary.guestAddress,state,memory,exit);
+ ok&=check(result.success&&get(state,cpu::Register64::rax)==loadedBase,
+           "LoadLibraryW returns the mapped DLL base");
+ state={};ok&=check(memory.write64(rsp,exit),"write return sentinel for FreeLibrary");
+ set(state,cpu::Register64::rsp,rsp);set(state,cpu::Register64::rcx,loadedBase);
+ result=dispatcher.dispatch(freeLibraryApi.guestAddress,state,memory,exit);
+ ok&=check(result.success&&get(state,cpu::Register64::rax)==1U,
+           "FreeLibrary releases a mapped DLL by module handle");
  runtime::Win32ApiInstallResult64 duplicate=runtime::registerModuleWin32Apis64(registry,dispatcher,memory,env,modules,thunk);
  ok&=check(!duplicate.success,"reject duplicate x64 module API registration");
  return ok?EXIT_SUCCESS:EXIT_FAILURE;
