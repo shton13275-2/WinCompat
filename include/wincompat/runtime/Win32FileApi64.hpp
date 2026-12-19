@@ -9,7 +9,7 @@ namespace wincompat::runtime {
 
 class VirtualFileSystem;
 
-inline constexpr std::size_t kFileWin32Api64Count = 30U;
+inline constexpr std::size_t kFileWin32Api64Count = 33U;
 
 [[nodiscard]] Win32ApiInstallResult64 registerFileWin32Apis64(
     ApiRegistry& registry,
