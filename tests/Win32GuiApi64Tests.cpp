@@ -199,6 +199,20 @@ int main() {
                      insertMenuItem.second.registers[
                          cpu::registerIndex(cpu::Register64::rax)] == 1U,
                  "InsertMenuItemW inserts an item at a position");
+    ok &= expect(write32(memory, 0x1904U, 0x1U),
+                 "prepares MENUITEMINFOW state query");
+    const auto verifyCheckedState = invoke(
+        menuApiBase + 10U, {popupHandle, 0U, 1U, 0x1900U});
+    std::uint32_t returnedMenuItemState = 0U;
+    ok &= expect(verifyCheckedState.first.success &&
+                     memory.read32(0x190cU, returnedMenuItemState) &&
+                     (returnedMenuItemState & 0x8U) != 0U,
+                 "GetMenuItemInfoW returns the updated checked state");
+    const auto menuCountAfterInsert = invoke(menuApiBase + 3U, {popupHandle, 0U, 0U, 0U});
+    ok &= expect(menuCountAfterInsert.first.success &&
+                     menuCountAfterInsert.second.registers[
+                         cpu::registerIndex(cpu::Register64::rax)] == 2U,
+                 "InsertMenuItemW increases the menu item count");
     const auto destroyPopupMenu = invoke(menuApiBase + 1U, {popupHandle, 0U, 0U, 0U});
     ok &= expect(destroyPopupMenu.first.success &&
                      destroyPopupMenu.second.registers[
