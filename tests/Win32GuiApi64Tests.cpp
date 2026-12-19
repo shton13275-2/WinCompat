@@ -119,11 +119,22 @@ int main() {
             dispatched, state};
     };
 
-    constexpr std::size_t imageListCreateIndex = runtime::kGuiWin32Api64Count - 5U;
-    constexpr std::size_t imageListDestroyIndex = runtime::kGuiWin32Api64Count - 4U;
-    constexpr std::size_t imageListCountIndex = runtime::kGuiWin32Api64Count - 3U;
-    constexpr std::size_t imageListAddMaskedIndex = runtime::kGuiWin32Api64Count - 2U;
-    constexpr std::size_t imageListReplaceIconIndex = runtime::kGuiWin32Api64Count - 1U;
+    pe::ImportedSymbol initCommonControlsOrdinal{};
+    initCommonControlsOrdinal.byOrdinal = true;
+    initCommonControlsOrdinal.ordinal = 17U;
+    ok &= expect(registry.resolve("comctl32.dll", initCommonControlsOrdinal).status ==
+                     runtime::ApiLookupStatus::found,
+                 "resolves COMCTL32 ordinal 17 as InitCommonControls");
+    const auto initCommonControls = invoke(
+        runtime::kGuiWin32Api64Count - 1U, {0U, 0U, 0U, 0U});
+    ok &= expect(initCommonControls.first.success,
+                 "InitCommonControls ordinal 17 dispatches without parameters");
+
+    constexpr std::size_t imageListCreateIndex = runtime::kGuiWin32Api64Count - 6U;
+    constexpr std::size_t imageListDestroyIndex = runtime::kGuiWin32Api64Count - 5U;
+    constexpr std::size_t imageListCountIndex = runtime::kGuiWin32Api64Count - 4U;
+    constexpr std::size_t imageListAddMaskedIndex = runtime::kGuiWin32Api64Count - 3U;
+    constexpr std::size_t imageListReplaceIconIndex = runtime::kGuiWin32Api64Count - 2U;
     const auto imageListCreated = invoke(imageListCreateIndex, {16U, 16U, 0x21U, 0U},
                                          {4U});
     const auto imageList = imageListCreated.second.registers[
