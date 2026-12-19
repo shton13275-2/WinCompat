@@ -355,6 +355,51 @@ int main() {
     ok &= expect(findCloseResult.success && reg(state, cpu::Register64::rax) == 1U,
                  "FindClose releases the VFS search handle");
 
+    pe::ImportedSymbol findFirstStreamSymbol{};
+    findFirstStreamSymbol.name = "FindFirstStreamW";
+    pe::ImportedSymbol findNextStreamSymbol{};
+    findNextStreamSymbol.name = "FindNextStreamW";
+    const auto findFirstStream = registry.resolve("kernel32.dll", findFirstStreamSymbol);
+    const auto findNextStream = registry.resolve("kernelbase.dll", findNextStreamSymbol);
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for FindFirstStreamW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, kFindPattern);
+    setReg(state, cpu::Register64::rdx, 0U);
+    setReg(state, cpu::Register64::r8, kFindData);
+    setReg(state, cpu::Register64::r9, 0U);
+    const auto findFirstStreamResult = dispatcher.dispatch(
+        findFirstStream.guestAddress, state, memory, kExitAddress);
+    const auto streamHandle = reg(state, cpu::Register64::rax);
+    std::uint64_t streamSize = 0U;
+    ok &= expect(findFirstStreamResult.success && streamHandle != 0xFFFFFFFFU &&
+                     memory.read64(kFindData, streamSize) &&
+                     streamSize == archiveBytes.size(),
+                 "FindFirstStreamW exposes the default data stream and its size");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for FindNextStreamW");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, streamHandle);
+    setReg(state, cpu::Register64::rdx, kFindData);
+    const auto findNextStreamResult = dispatcher.dispatch(
+        findNextStream.guestAddress, state, memory, kExitAddress);
+    ok &= expect(findNextStreamResult.success && reg(state, cpu::Register64::rax) == 0U &&
+                     environment.lastError() == 38U,
+                 "FindNextStreamW reports that the file has no additional streams");
+
+    state = {};
+    ok &= expect(memory.write64(kRsp, kExitAddress),
+                 "writes a return sentinel for stream FindClose");
+    setReg(state, cpu::Register64::rsp, kRsp);
+    setReg(state, cpu::Register64::rcx, streamHandle);
+    const auto closeStreamResult = dispatcher.dispatch(
+        findClose.guestAddress, state, memory, kExitAddress);
+    ok &= expect(closeStreamResult.success && reg(state, cpu::Register64::rax) == 1U,
+                 "FindClose releases the stream enumeration handle");
+
     pe::ImportedSymbol diskSpaceExSymbol{};
     diskSpaceExSymbol.name = "GetDiskFreeSpaceExW";
     pe::ImportedSymbol tempPathSymbol{};
